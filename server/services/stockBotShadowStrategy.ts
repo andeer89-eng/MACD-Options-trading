@@ -97,7 +97,7 @@ export function createStockBotShadowStrategy(deps: StockBotShadowDependencies) {
 
     const symbols = normalizeSymbols(portfolio.symbols);
     const scanErrors: Array<{ symbol: string; error: string }> = [];
-    const marketDataEvidence: Array<{ symbol: string; candleCount: number; firstTimestamp: number; lastTimestamp: number; candleAsOfMs: number; fetchedAtMs: number; candles: any[] }> = [];
+    const marketDataEvidence = new Map<string, { symbol: string; candleCount: number; firstTimestamp: number; lastTimestamp: number; candleAsOfMs: number; fetchedAtMs: number; candles: any[] }>();
     const marketItems = (await Promise.all(symbols.map(async (symbol) => {
       try {
         throwIfAborted();
@@ -114,7 +114,7 @@ export function createStockBotShadowStrategy(deps: StockBotShadowDependencies) {
         const volatility = getLatestVolatilityMetrics(candles, 14);
         const last = candles[candles.length - 1];
         const fetchedAtMs = now();
-        marketDataEvidence.push({
+        marketDataEvidence.set(symbol, {
           symbol,
           candleCount: candles.length,
           firstTimestamp: Number(candles[0].timestamp),
@@ -189,7 +189,7 @@ export function createStockBotShadowStrategy(deps: StockBotShadowDependencies) {
     const brokerSnapshotInput = buildShadowBrokerSnapshot(overview, 'STOCK');
     const marketDataInput = {
       provider: 'YAHOO_FINANCE',
-      symbols: marketDataEvidence.sort((a, b) => a.symbol.localeCompare(b.symbol)),
+      symbols: symbols.map((symbol) => marketDataEvidence.get(symbol)).filter((item) => item !== undefined),
       errors: [...scanErrors].sort((a, b) => a.symbol.localeCompare(b.symbol)),
       evaluationTimes: { riskNowMs, candidateNowMs },
     };
