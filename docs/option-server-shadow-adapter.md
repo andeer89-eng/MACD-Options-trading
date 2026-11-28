@@ -37,7 +37,7 @@ Each evaluated OPTION cycle stores its sanitized, versioned configuration, white
 ## Current limitations
 
 - Strategy scope is short puts only; calls, spreads, collars, covered calls, and other multi-leg strategies remain unsupported by this adapter.
-- It does not yet reproduce TradingWarz setup grading, underlying market-structure filters, or the browser bot's full learning-memory logic; `tradingWarzStrictFilter` is captured but not yet applied by the server engine.
+- It does not yet reproduce the browser bot's full learning-memory logic or all UI-only setup annotations; TradingWarz and the primary market-structure gates are now enforced server-side.
 - Profit-target and expiry exits are proposed, but full OCC lifecycle handling for assignment, exercise, early exercise, and resulting equity positions remains incomplete.
 - The adapter depends on Alpaca OPRA snapshots and the current Alpaca contract directory. Missing/invalid quote data is rejected rather than replaced with indicative or Yahoo data.
 - This is a shadow-evaluation slice, not authorization to run autonomous OPTION execution.
@@ -46,6 +46,10 @@ Each evaluated OPTION cycle stores its sanitized, versioned configuration, white
 
 Unit tests cover Paper unavailability, incomplete broker history, OPRA-only quote selection, fresh quote requirements, authenticated owner-scoped portfolio loading, and the OPTION lease namespace. The standard P0, P1.4 portfolio-risk, and options-accounting workflows remain mandatory before merge.
 
+
+## TradingWarz and market-structure gates
+
+OPTION shadow V3 now fetches and snapshots the same six underlying daily-candle inputs used by the browser options flow. It applies TradingWarz setup grading, the configurable strict A/A+ filter, the CAUTIOUS-market A+ requirement, volume-gap and heavy-MTF-selling exclusions, and the structural recommended-put-floor anchor before querying OCC contracts. OCC queries are bounded by the anchored maximum strike and a 12-contract limit. Underlying candle provenance is included in the replay manifest.
 
 ## Exit and entry risk gates
 
