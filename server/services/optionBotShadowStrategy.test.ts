@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createOptionBotShadowStrategy } from './optionBotShadowStrategy.ts';
 import { replayOptionShadowRun } from './optionBotShadowReplay.ts';
-import { digestShadowInput } from './shadowInputManifest.ts';
+import { createShadowInputManifest, digestShadowInput } from './shadowInputManifest.ts';
 
 const nowMs = Date.parse('2026-11-28T12:00:00.000Z');
 const fetchedAt = new Date(nowMs).toISOString();
@@ -207,7 +207,26 @@ test('OPTION shadow replay reproduces the exact journaled result from its immuta
 
   const tamperedSnapshot = structuredClone(replayInputs) as any;
   tamperedSnapshot.marketData.snapshots[0].bidPrice = 1.0;
-  const tamperedReplay = await replayOptionShadowRun(record, tamperedSnapshot as any);
+  const tamperedManifest = createShadowInputManifest({
+    assetClass: 'OPTION',
+    strategyVersion: tamperedSnapshot.strategyVersion,
+    capturedAt: tamperedSnapshot.capturedAt,
+    config: tamperedSnapshot.config,
+    brokerSnapshot: tamperedSnapshot.brokerSnapshot,
+    marketData: tamperedSnapshot.marketData,
+    marketHealth: tamperedSnapshot.marketHealth,
+  });
+  const tamperedJournalResult = {
+    ...journalResult,
+    configDigest: tamperedManifest.configDigest,
+    inputManifest: tamperedManifest,
+  };
+  const tamperedRecord = {
+    ...record,
+    result: tamperedJournalResult,
+    resultDigest: digestShadowInput(tamperedJournalResult),
+  };
+  const tamperedReplay = await replayOptionShadowRun(tamperedRecord, tamperedSnapshot);
   assert.equal(tamperedReplay.matched, false);
-  assert.notEqual(tamperedReplay.replayResultDigest, record.resultDigest);
+  assert.notEqual(tamperedReplay.replayResultDigest, tamperedRecord.resultDigest);
 });
