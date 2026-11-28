@@ -15,7 +15,7 @@ export interface ShadowInputManifest {
 
 /** Stable JSON encoding used only for provenance hashes; object key order is irrelevant. */
 export function canonicalShadowJson(value: unknown): string {
-  if (value === null || typeof value !== 'object') return JSON.stringify(value);
+  if (value === undefined || value === null || typeof value !== 'object') return JSON.stringify(value) ?? 'null';
   if (Array.isArray(value)) return '[' + value.map(canonicalShadowJson).join(',') + ']';
   const object = value as Record<string, unknown>;
   return '{' + Object.keys(object).sort().filter((key) => object[key] !== undefined)
