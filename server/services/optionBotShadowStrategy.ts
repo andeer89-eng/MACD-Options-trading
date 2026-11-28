@@ -1,6 +1,7 @@
 import { createShadowInputManifest } from './shadowInputManifest.ts';
 import { buildShadowBrokerSnapshot, buildShadowReplayInputs } from './shadowReplaySnapshot.ts';
-import { evaluatePortfolioRisk } from '../../src/utils/portfolioRiskEngine.ts';
+import { evaluatePortfolioRisk, evaluateShortPutOrderRisk } from '../../src/utils/portfolioRiskEngine.ts';
+import { alpacaPositionsToOptionsPositions } from '../../src/utils/alpacaJournalSync.ts';
 import {
   validateShortPutEntryQuote,
 } from './optionQuotePolicy.ts';
@@ -119,8 +120,14 @@ export function createOptionBotShadowStrategy(deps: OptionBotShadowDependencies)
     const profitTakePercent = Math.max(10, Math.min(95, Number(portfolio.profitTakePercent) || 75));
     const underlyings = normalizeUnderlyings(portfolio.symbols);
     const positions = Array.isArray(overview.optionPositions) ? overview.optionPositions : [];
-    const riskNowMs = now();
     const orders = Array.isArray(overview.orders) ? overview.orders : [];
+    const riskNowMs = now();
+    const currentOpenPositions = alpacaPositionsToOptionsPositions(
+      positions,
+      orders,
+      profitTakePercent,
+      riskNowMs,
+    );
     const risk = evaluatePortfolioRisk({
       account: overview.account,
       positions: [...(overview.equityPositions || []), ...positions],
@@ -130,14 +137,28 @@ export function createOptionBotShadowStrategy(deps: OptionBotShadowDependencies)
       now: new Date(riskNowMs),
     });
 
-    const openUnderlyings = new Set(positions.map((position: any) => {
-      const match = String(position.symbol || '').toUpperCase().match(/^([A-Z]{1,6})\\d{6}[CP]\\d{8}$/);
-      return match?.[1] || '';
-    }).filter(Boolean));
+    const openUnderlyings = new Set(currentOpenPositions.map((position) => position.ticker).filter(Boolean));
     const pendingSymbols = new Set(orders
       .filter((order: any) => ['new', 'accepted', 'pending_new', 'partially_filled'].includes(String(order.status).toLowerCase()))
       .map((order: any) => String(order.symbol || '').toUpperCase()));
-    const openSlots = Math.max(0, maxOpenPositions - positions.length);
+    const openSlots = Math.max(0, maxOpenPositions - currentOpenPositions.length);
+    const workingOrderStatuses = new Set(['new', 'accepted', 'pending_new', 'partially_filled']);
+    const positionsToClose = currentOpenPositions
+      .filter((position) => position.unrealizedPnLPercent >= profitTakePercent || position.dteDaysRemaining <= 0)
+      .map((position) => ({
+        symbol: position.contract,
+        underlying: position.ticker,
+        closeSide: position.boughtSold === 'Sold' ? 'buy' : 'sell',
+        quantity: position.contractsCount,
+        reason: position.unrealizedPnLPercent >= profitTakePercent ? 'PROFIT_TARGET' : 'EXPIRATION',
+        unrealizedPnLPercent: position.unrealizedPnLPercent,
+        dteDaysRemaining: position.dteDaysRemaining,
+        cancelOrderIds: orders
+          .filter((order: any) => String(order.symbol || '').toUpperCase() === position.contract.toUpperCase() &&
+            workingOrderStatuses.has(String(order.status || '').toLowerCase()))
+          .map((order: any) => String(order.id || ''))
+          .filter(Boolean),
+      }));
     const optionsLevel = Number(overview.account.options_approved_level || 0);
     const crashHalted = Boolean(marketHealth?.current &&
       (marketHealth.current.safetyStatus === 'CRASH_DEFENSE' || !marketHealth.current.allowNewEntries));
@@ -232,9 +253,60 @@ export function createOptionBotShadowStrategy(deps: OptionBotShadowDependencies)
         (a.spreadPercent || 100) - (b.spreadPercent || 100)
       );
 
-    const selected = risk.allowNewEntries && optionsLevel >= 2 && !crashHalted
-      ? candidates.slice(0, openSlots)
-      : [];
+    const candidateEntries: Array<Record<string, unknown>> = [];
+    const skippedByRiskGates: Array<{ symbol: string; gate: string; reason: string }> = [];
+    if (risk.allowNewEntries && optionsLevel >= 2 && !crashHalted && openSlots > 0) {
+      for (const candidate of candidates) {
+        if (candidateEntries.length >= openSlots) break;
+        const proposedPortfolioRisk = evaluatePortfolioRisk({
+          account: overview.account,
+          positions: [...(overview.equityPositions || []), ...positions],
+          openOrders: [
+            ...orders,
+            { symbol: candidate.symbol, asset_class: 'us_option', side: 'sell', qty: 1, status: 'new' },
+          ],
+          equityHistory: overview.portfolioHistory || [],
+          fetchedAt: overview.fetchedAt,
+          now: new Date(riskNowMs),
+        });
+        if (!proposedPortfolioRisk.allowNewEntries) {
+          skippedByRiskGates.push({
+            symbol: candidate.symbol,
+            gate: 'PROPOSED_PORTFOLIO_RISK',
+            reason: (proposedPortfolioRisk.reasons || ['PROPOSED_PORTFOLIO_RISK_BLOCK']).join(' '),
+          });
+          continue;
+        }
+        const orderRisk = evaluateShortPutOrderRisk({
+          symbol: candidate.symbol,
+          contracts: 1,
+          premiumPerShare: candidate.bid ?? 0,
+          equity: risk.equity,
+        });
+        if (!orderRisk.allowed) {
+          skippedByRiskGates.push({
+            symbol: candidate.symbol,
+            gate: 'SINGLE_TRADE_RISK',
+            reason: orderRisk.reason || 'SINGLE_TRADE_RISK_BLOCK',
+          });
+          continue;
+        }
+        candidateEntries.push({
+          ...candidate,
+          proposedPortfolioRisk: {
+            status: proposedPortfolioRisk.status,
+            allowNewEntries: proposedPortfolioRisk.allowNewEntries,
+            reasons: proposedPortfolioRisk.reasons,
+            equity: proposedPortfolioRisk.equity,
+          },
+          orderRisk: {
+            allowed: orderRisk.allowed,
+            maxLossUsd: orderRisk.maxLossUsd,
+            maxLossPct: orderRisk.maxLossPct,
+          },
+        });
+      }
+    }
     const completedAt = now();
     const capturedAt = new Date(completedAt).toISOString();
     const configInput = {
@@ -258,7 +330,7 @@ export function createOptionBotShadowStrategy(deps: OptionBotShadowDependencies)
     };
     const inputManifest = createShadowInputManifest({
       assetClass: 'OPTION',
-      strategyVersion: 'SERVER_OPTION_SHADOW_V1',
+      strategyVersion: 'SERVER_OPTION_SHADOW_V2',
       capturedAt,
       config: configInput,
       brokerSnapshot: brokerSnapshotInput,
@@ -279,7 +351,7 @@ export function createOptionBotShadowStrategy(deps: OptionBotShadowDependencies)
     return {
       mode: 'SHADOW' as const,
       assetClass: 'OPTION' as const,
-      source: 'SERVER_OPTION_SHADOW_V1' as const,
+      source: 'SERVER_OPTION_SHADOW_V2' as const,
       status: 'EVALUATED' as const,
       startedAt: new Date(startedAt).toISOString(),
       completedAt: new Date(completedAt).toISOString(),
@@ -294,7 +366,7 @@ export function createOptionBotShadowStrategy(deps: OptionBotShadowDependencies)
         snapshotCount: snapshots.snapshots.length,
       },
       portfolio: {
-        openOptionPositions: positions.length,
+        openOptionPositions: currentOpenPositions.length,
         maxOpenPositions,
         openSlots,
         optionsApprovalLevel: optionsLevel,
@@ -315,7 +387,9 @@ export function createOptionBotShadowStrategy(deps: OptionBotShadowDependencies)
       decisions: {
         strategy: 'CASH_SECURED_SHORT_PUT',
         entryBlockReasons,
-        candidateEntries: selected,
+        positionsToClose,
+        candidateEntries,
+        skippedByRiskGates,
         rejectedCandidateCount: Math.max(0, contracts.length - candidates.length),
       },
       execution: { ordersSubmitted: 0, brokerSideEffects: false },
