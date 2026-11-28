@@ -1,5 +1,6 @@
 import { createHash, createSign } from 'node:crypto';
 import { canTransitionOrderIntent, OrderIntentState } from './orderIntent.ts';
+import { digestShadowInput } from './shadowInputManifest.ts';
 import {
   createDefaultTradingControlState,
   normalizeTradingControlState,
@@ -467,6 +468,9 @@ export function createExecutionLedger(options: ExecutionLedgerOptions) {
     return `/alpacaExecutionShadowRuns_${ownerKey}_${botId}`;
   }
 
+  const MAX_SHADOW_REPLAY_SNAPSHOT_BYTES = 4 * 1024 * 1024;
+  const SHADOW_REPLAY_CHUNK_BYTES = 128 * 1024;
+
   async function recordBotShadowRun(input: {
     ownerId: string;
     botId: 'STOCK' | 'OPTION';
@@ -476,6 +480,7 @@ export function createExecutionLedger(options: ExecutionLedgerOptions) {
     fencingToken: number;
     portfolioVersion: number;
     result: Record<string, unknown>;
+    inputSnapshot?: Record<string, unknown>;
   }): Promise<Record<string, unknown>> {
     if (!/^[A-Za-z0-9_-]{1,128}$/.test(String(input.runId || '')) ||
         !Number.isInteger(input.fencingToken) || input.fencingToken < 1 ||
@@ -484,13 +489,54 @@ export function createExecutionLedger(options: ExecutionLedgerOptions) {
         !input.result || typeof input.result !== 'object' || Array.isArray(input.result)) {
       throw new Error('Invalid bot shadow run record.');
     }
-    const serialized = JSON.stringify(input.result);
-    if (Buffer.byteLength(serialized, 'utf8') > 512 * 1024) {
+    const serializedResult = JSON.stringify(input.result);
+    if (Buffer.byteLength(serializedResult, 'utf8') > 512 * 1024) {
       throw new Error('Bot shadow result exceeds the 512 KiB journal safety limit.');
     }
-    const result = JSON.parse(serialized) as Record<string, unknown>;
+    const result = JSON.parse(serializedResult) as Record<string, unknown>;
+    let snapshotBytes: Buffer | null = null;
+    let snapshotDigest: string | null = null;
+    let snapshotChunkCount = 0;
+    if (input.inputSnapshot !== undefined) {
+      if (!input.inputSnapshot || typeof input.inputSnapshot !== 'object' || Array.isArray(input.inputSnapshot)) {
+        throw new Error('Invalid bot shadow replay input snapshot.');
+      }
+      try {
+        const normalizedSnapshot = JSON.parse(JSON.stringify(input.inputSnapshot)) as Record<string, unknown>;
+        const canonicalSnapshot = canonical(normalizedSnapshot);
+        snapshotBytes = Buffer.from(canonicalSnapshot, 'utf8');
+      } catch {
+        throw new Error('Bot shadow replay input snapshot is not valid JSON data.');
+      }
+      if (snapshotBytes.byteLength > MAX_SHADOW_REPLAY_SNAPSHOT_BYTES) {
+        throw new Error('Bot shadow replay input snapshot exceeds the 4 MiB safety limit.');
+      }
+      const manifest = result.inputManifest as Record<string, unknown> | undefined;
+      if (!manifest ||
+          manifest.schemaVersion !== 1 ||
+          manifest.assetClass !== input.botId ||
+          manifest.configDigest !== digestShadowInput(input.inputSnapshot.config) ||
+          manifest.brokerSnapshotDigest !== digestShadowInput(input.inputSnapshot.brokerSnapshot) ||
+          manifest.marketDataDigest !== digestShadowInput(input.inputSnapshot.marketData) ||
+          manifest.marketHealthDigest !== digestShadowInput(input.inputSnapshot.marketHealth)) {
+        throw new Error('Bot shadow replay input snapshot does not match its input manifest.');
+      }
+      snapshotDigest = createHash('sha256').update(snapshotBytes).digest('hex');
+      snapshotChunkCount = Math.ceil(snapshotBytes.byteLength / SHADOW_REPLAY_CHUNK_BYTES);
+    }
+
     const collection = botShadowRunsCollectionPath(input.ownerId, input.botId);
     const runId = input.runId;
+    const replaySnapshot = snapshotBytes && snapshotDigest
+      ? {
+          schemaVersion: 1,
+          encoding: 'base64-utf8-json',
+          byteLength: snapshotBytes.byteLength,
+          chunkCount: snapshotChunkCount,
+          chunkBytes: SHADOW_REPLAY_CHUNK_BYTES,
+          digest: snapshotDigest,
+        }
+      : null;
     const record = {
       schemaVersion: 1,
       runId,
@@ -504,20 +550,104 @@ export function createExecutionLedger(options: ExecutionLedgerOptions) {
       portfolioVersion: input.portfolioVersion,
       inputDigest: typeof result.configDigest === 'string' ? result.configDigest : null,
       resultDigest: createHash('sha256').update(canonical(result)).digest('hex'),
+      replaySnapshot,
       result,
     };
-    const response = await request(':commit', {
-      method: 'POST',
-      body: JSON.stringify({ writes: [{
-        update: { name: databaseRoot + collection + '/' + encodeURIComponent(runId), fields: fields(record) },
-        currentDocument: { exists: false },
-      }] }),
-    });
+    const writes: any[] = [{
+      update: { name: databaseRoot + collection + '/' + encodeURIComponent(runId), fields: fields(record) },
+      currentDocument: { exists: false },
+    }];
+    if (snapshotBytes && snapshotDigest) {
+      for (let index = 0; index < snapshotChunkCount; index++) {
+        const chunk = snapshotBytes.subarray(
+          index * SHADOW_REPLAY_CHUNK_BYTES,
+          Math.min(snapshotBytes.byteLength, (index + 1) * SHADOW_REPLAY_CHUNK_BYTES),
+        );
+        const chunkId = String(index).padStart(4, '0');
+        writes.push({
+          update: {
+            name: databaseRoot + collection + '/' + encodeURIComponent(runId) + '/inputSnapshots/' + chunkId,
+            fields: fields({
+              runId,
+              chunkIndex: index,
+              chunkCount: snapshotChunkCount,
+              snapshotDigest,
+              payloadBase64: chunk.toString('base64'),
+            }),
+          },
+          currentDocument: { exists: false },
+        });
+      }
+    }
+    const response = await request(':commit', { method: 'POST', body: JSON.stringify({ writes }) });
     if (response.status === 400 || response.status === 409 || response.status === 412) {
-      throw new ExecutionLedgerConflictError('Shadow run ID already exists; refusing to overwrite the immutable journal.');
+      throw new ExecutionLedgerConflictError('Shadow run ID or replay snapshot chunk already exists; refusing to overwrite the immutable journal.');
     }
     if (!response.ok) throw new ExecutionLedgerUnavailableError('Bot shadow run could not be journaled.');
     return record;
+  }
+
+  async function getBotShadowReplayInputs(ownerId: string, botId: 'STOCK' | 'OPTION', runId: string): Promise<{
+    record: Record<string, unknown>;
+    inputSnapshot: Record<string, unknown>;
+  } | null> {
+    if (!/^[A-Za-z0-9_-]{1,128}$/.test(String(runId || ''))) throw new Error('Invalid shadow run ID.');
+    const collection = botShadowRunsCollectionPath(ownerId, botId);
+    const runPath = '/' + collection + '/' + encodeURIComponent(runId);
+    const runResponse = await request(runPath);
+    if (runResponse.status === 404) return null;
+    if (!runResponse.ok) throw new ExecutionLedgerUnavailableError('Shadow run could not be read.');
+    const record = fromDocument(await runResponse.json());
+    if (record.botId !== botId || record.runId !== runId) return null;
+    const metadata = record.replaySnapshot as Record<string, unknown> | null;
+    if (!metadata || metadata.schemaVersion !== 1) return null;
+    const chunkCount = Number(metadata.chunkCount);
+    const byteLength = Number(metadata.byteLength);
+    const chunkBytes = Number(metadata.chunkBytes);
+    const expectedDigest = String(metadata.digest || '');
+    if (!Number.isInteger(chunkCount) || chunkCount < 1 || chunkCount > 32 ||
+        !Number.isInteger(byteLength) || byteLength < 1 || byteLength > MAX_SHADOW_REPLAY_SNAPSHOT_BYTES ||
+        chunkBytes !== SHADOW_REPLAY_CHUNK_BYTES || !/^[a-f0-9]{64}$/.test(expectedDigest)) {
+      throw new ExecutionLedgerUnavailableError('Shadow replay snapshot metadata is invalid.');
+    }
+    const chunks: Buffer[] = [];
+    for (let index = 0; index < chunkCount; index++) {
+      const chunkId = String(index).padStart(4, '0');
+      const response = await request(runPath + '/inputSnapshots/' + chunkId);
+      if (!response.ok) throw new ExecutionLedgerUnavailableError('Shadow replay snapshot is incomplete.');
+      const chunk = fromDocument(await response.json());
+      if (chunk.runId !== runId || Number(chunk.chunkIndex) !== index ||
+          Number(chunk.chunkCount) !== chunkCount || chunk.snapshotDigest !== expectedDigest ||
+          typeof chunk.payloadBase64 !== 'string') {
+        throw new ExecutionLedgerUnavailableError('Shadow replay snapshot chunk metadata is inconsistent.');
+      }
+      const decoded = Buffer.from(chunk.payloadBase64, 'base64');
+      if (decoded.byteLength > SHADOW_REPLAY_CHUNK_BYTES) {
+        throw new ExecutionLedgerUnavailableError('Shadow replay snapshot chunk exceeds its size limit.');
+      }
+      chunks.push(decoded);
+    }
+    const snapshotBytes = Buffer.concat(chunks);
+    if (snapshotBytes.byteLength !== byteLength ||
+        createHash('sha256').update(snapshotBytes).digest('hex') !== expectedDigest) {
+      throw new ExecutionLedgerUnavailableError('Shadow replay snapshot integrity verification failed.');
+    }
+    let inputSnapshot: Record<string, unknown>;
+    try {
+      inputSnapshot = JSON.parse(snapshotBytes.toString('utf8')) as Record<string, unknown>;
+    } catch {
+      throw new ExecutionLedgerUnavailableError('Shadow replay snapshot is not valid JSON.');
+    }
+    const manifest = record.result?.inputManifest as Record<string, unknown> | undefined;
+    if (!manifest || inputSnapshot.schemaVersion !== 1 || inputSnapshot.assetClass !== botId ||
+        inputSnapshot.strategyVersion !== manifest.strategyVersion ||
+        manifest.configDigest !== digestShadowInput(inputSnapshot.config) ||
+        manifest.brokerSnapshotDigest !== digestShadowInput(inputSnapshot.brokerSnapshot) ||
+        manifest.marketDataDigest !== digestShadowInput(inputSnapshot.marketData) ||
+        manifest.marketHealthDigest !== digestShadowInput(inputSnapshot.marketHealth)) {
+      throw new ExecutionLedgerUnavailableError('Shadow replay snapshot does not match its signed input manifest.');
+    }
+    return { record, inputSnapshot };
   }
 
   async function listBotShadowRuns(ownerId: string, botId: 'STOCK' | 'OPTION', limit = 20): Promise<Record<string, unknown>[]> {
@@ -1091,5 +1221,5 @@ export function createExecutionLedger(options: ExecutionLedgerOptions) {
     throw new ExecutionLedgerUnavailableError('Tracked execution order index exceeded the safe pagination limit.');
   }
 
-  return { append, readEvents, listTrackedOrders, listTrackedOrdersPage, recordIntegrityAudit, listIntegrityAudits, recordCoverageAudit, listCoverageAudits, backfillTrackedOrderIndex, getTradingControl, setTradingControl, getBotPortfolioState, setBotPortfolioState, recordBotShadowRun, listBotShadowRuns, acquireTradingCycleLease, renewTradingCycleLease, isTradingCycleLeaseValid, releaseTradingCycleLease, acquireReconciliationLease, renewReconciliationLease, releaseReconciliationLease, recordReconciliationRun, listReconciliationRuns, upsertOperationalAlert, resolveOperationalAlert, listOperationalAlerts };
+  return { append, readEvents, listTrackedOrders, listTrackedOrdersPage, recordIntegrityAudit, listIntegrityAudits, recordCoverageAudit, listCoverageAudits, backfillTrackedOrderIndex, getTradingControl, setTradingControl, getBotPortfolioState, setBotPortfolioState, recordBotShadowRun, listBotShadowRuns, getBotShadowReplayInputs, acquireTradingCycleLease, renewTradingCycleLease, isTradingCycleLeaseValid, releaseTradingCycleLease, acquireReconciliationLease, renewReconciliationLease, releaseReconciliationLease, recordReconciliationRun, listReconciliationRuns, upsertOperationalAlert, resolveOperationalAlert, listOperationalAlerts };
 }
