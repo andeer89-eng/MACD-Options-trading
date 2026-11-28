@@ -839,6 +839,8 @@ describe('Alpaca Paper Trading Enforcement & Proxy Routes', () => {
       const stockReplay = await fetch(`${baseUrl}/api/alpaca/bot/cycles/STOCK/shadow/${body.journal.runId}/replay`, { headers });
       assert.equal(stockReplay.status, 200);
       assert.equal(((await stockReplay.json()) as any).integrity.verified, true);
+      const unsupportedStockReplay = await fetch(`${baseUrl}/api/alpaca/bot/cycles/STOCK/shadow/${body.journal.runId}/replay/verify`, { headers });
+      assert.equal(unsupportedStockReplay.status, 422);
       const anonymousReplay = await fetch(`${baseUrl}/api/alpaca/bot/cycles/STOCK/shadow/${body.journal.runId}/replay`);
       assert.equal(anonymousReplay.status, 401);
 
