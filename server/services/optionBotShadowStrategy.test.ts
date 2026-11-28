@@ -34,8 +34,8 @@ function overview(overrides: Record<string, unknown> = {}) {
     orders: [],
     fills: [],
     portfolioHistory: [
-      { timestamp: nowMs - 31 * 86_400_000, equity: 100_000 },
-      { timestamp: nowMs - 8 * 86_400_000, equity: 100_000 },
+      { timestamp: Math.floor((nowMs - 31 * 86_400_000) / 1000), equity: 100_000 },
+      { timestamp: Math.floor((nowMs - 8 * 86_400_000) / 1000), equity: 100_000 },
     ],
     orderHistoryComplete: true,
     portfolioHistoryComplete: true,
