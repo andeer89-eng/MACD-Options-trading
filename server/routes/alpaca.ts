@@ -10,6 +10,7 @@ import { ExecutionLedgerConflictError, ExecutionLedgerUnavailableError } from '.
 import { createOrderIntent, OrderIntentValidationError, type OrderIntentSource } from '../services/orderIntent.ts';
 type ExecutionLedger = ReturnType<typeof createExecutionLedger>;
 type StockBotShadowRunner = (ownerId: string, portfolio: any) => Promise<any>;
+type OptionBotShadowRunner = (ownerId: string, portfolio: any) => Promise<any>;
 
 function handleAlpacaError(res: Response, err: unknown) {
   if (err instanceof ExecutionLedgerUnavailableError) {
@@ -33,7 +34,8 @@ export function createAlpacaRouter(
   reconciliationWorker?: { getStatus: () => unknown },
   botExecutionEnabled = false,
   botKillSwitchEnabled = false,
-  stockBotShadowRunner?: StockBotShadowRunner
+  stockBotShadowRunner?: StockBotShadowRunner,
+  optionBotShadowRunner?: OptionBotShadowRunner
 ): Router {
   const router = Router();
   router.use('/api/alpaca', createFirebaseAlpacaAuthMiddleware(authOptions));
@@ -75,6 +77,29 @@ export function createAlpacaRouter(
         return;
       }
       if (cycle?.status === 'aborted') {
+        res.status(409).json({ mode: 'PAPER', ownerId, cycle });
+        return;
+      }
+      res.json({ mode: 'PAPER', ownerId, cycle });
+    } catch (err) {
+      handleAlpacaError(res, err);
+    }
+  });
+
+  router.post('/api/alpaca/bot/cycles/OPTION/shadow', async (req: Request, res: Response) => {
+    if (!executionLedger || !optionBotShadowRunner) {
+      res.status(503).json({ error: 'Server-side OPTION shadow strategy is not configured.', mode: 'PAPER' });
+      return;
+    }
+    const ownerId = (req as Request & { alpacaUid?: string }).alpacaUid || '';
+    if (!ownerId) {
+      res.status(401).json({ error: 'Verified Alpaca owner identity is missing.', mode: 'PAPER' });
+      return;
+    }
+    try {
+      const stored = await executionLedger.getBotPortfolioState(ownerId, 'OPTION');
+      const cycle = await optionBotShadowRunner(ownerId, stored.portfolio || {});
+      if (cycle?.status === 'skipped' || cycle?.status === 'aborted') {
         res.status(409).json({ mode: 'PAPER', ownerId, cycle });
         return;
       }

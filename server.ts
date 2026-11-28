@@ -21,6 +21,7 @@ import { createPredictionCalibrationRouter } from './server/routes/predictionCal
 import { createExecutionLedger } from './server/services/executionLedger.ts';
 import { createExecutionReconciliationWorker } from './server/services/executionReconciliationWorker.ts';
 import { createStockBotShadowStrategy } from './server/services/stockBotShadowStrategy.ts';
+import { createOptionBotShadowStrategy } from './server/services/optionBotShadowStrategy.ts';
 import { createTradingOrchestrator } from './server/services/tradingOrchestrator.ts';
 
 const PORT = process.env.PORT ? parseInt(process.env.PORT, 10) : 3000;
@@ -45,6 +46,7 @@ export interface CreateAppOptions extends MarketDataServiceOptions {
   firebaseServiceAccountJsonOverride?: string;
   executionLedgerOverride?: ReturnType<typeof createExecutionLedger>;
   stockBotShadowStrategyOverride?: { evaluate: (portfolio: any, options?: { signal?: AbortSignal }) => Promise<any> };
+  optionBotShadowStrategyOverride?: { evaluate: (portfolio: any, options?: { signal?: AbortSignal }) => Promise<any> };
 }
 
 export async function createApp(options: CreateAppOptions = {}): Promise<{ app: Express; startBackgroundWorkers: () => void }> {
@@ -121,6 +123,30 @@ export async function createApp(options: CreateAppOptions = {}): Promise<{ app: 
     fetchCandles: (symbol) => marketData.fetchYahooData(symbol, '1d', '6mo', 30),
     getMarketHealth: () => marketData.fetchMarketHealthReport(false),
   });
+  const optionBotShadowStrategy = options.optionBotShadowStrategyOverride ?? createOptionBotShadowStrategy({
+    getOverview: () => alpaca.getOverview(),
+    getOptionContracts: (params) => alpaca.getOptionContracts(params),
+    getOptionSnapshots: (params) => alpaca.getOptionSnapshots(params),
+    getMarketHealth: () => marketData.fetchMarketHealthReport(false),
+  });
+  const optionBotShadowOrchestrator = executionLedger
+    ? createTradingOrchestrator({ leaseStore: executionLedger })
+    : undefined;
+  const runOptionBotShadowCycle = optionBotShadowOrchestrator
+    ? (ownerId: string, portfolio: any) => optionBotShadowOrchestrator.runCycle({
+        ownerId,
+        botId: 'OPTION',
+        // Shadow mode is read-only and never submits broker orders; it does not require trading arming.
+        isArmed: async () => true,
+        execute: async ({ signal, assertLease, verifyLease, fencingToken }) => {
+          assertLease();
+          const result = await optionBotShadowStrategy.evaluate(portfolio, { signal });
+          await verifyLease();
+          return { result, fencingToken };
+        },
+      })
+    : undefined;
+
   const stockBotShadowOrchestrator = executionLedger
     ? createTradingOrchestrator({ leaseStore: executionLedger })
     : undefined;
@@ -143,7 +169,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<{ app: 
     projectId: firebaseProjectId,
     allowedUids: allowedAlpacaUids,
     fetchImpl: options.firebaseAuthFetchOverride,
-  }, executionLedger, executionLedgerRequired, reconciliationWorker, botExecutionEnabled, botKillSwitchEnabled, runStockBotShadowCycle));
+  }, executionLedger, executionLedgerRequired, reconciliationWorker, botExecutionEnabled, botKillSwitchEnabled, runStockBotShadowCycle, runOptionBotShadowCycle));
 
   // Ensure unmatched /api/* routes and API parse errors always return JSON, never Vite SPA index.html
   app.use('/api', (_req, res) => {

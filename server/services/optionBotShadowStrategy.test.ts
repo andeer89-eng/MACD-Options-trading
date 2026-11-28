@@ -1,0 +1,154 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createOptionBotShadowStrategy } from './optionBotShadowStrategy.ts';
+
+const nowMs = Date.parse('2026-11-28T12:00:00.000Z');
+const fetchedAt = new Date(nowMs).toISOString();
+
+function overview(overrides: Record<string, unknown> = {}) {
+  return {
+    configured: true,
+    mode: 'PAPER',
+    fetchedAt,
+    account: {
+      id: 'paper-account',
+      account_number: 'PA-TEST',
+      status: 'ACTIVE',
+      currency: 'USD',
+      cash: 100_000,
+      buying_power: 100_000,
+      options_buying_power: 100_000,
+      options_approved_level: 2,
+      equity: 100_000,
+      last_equity: 100_000,
+      day_pnl: 0,
+      day_pnl_pct: 0,
+      pattern_day_trader: false,
+      trading_blocked: false,
+      account_blocked: false,
+      trade_suspended_by_user: false,
+    },
+    positions: [],
+    equityPositions: [],
+    optionPositions: [],
+    orders: [],
+    fills: [],
+    portfolioHistory: [
+      { timestamp: Math.floor((nowMs - 31 * 86_400_000) / 1000), equity: 100_000 },
+      { timestamp: Math.floor((nowMs - 8 * 86_400_000) / 1000), equity: 100_000 },
+    ],
+    orderHistoryComplete: true,
+    portfolioHistoryComplete: true,
+    fillHistoryComplete: true,
+    ...overrides,
+  };
+}
+
+const contract = {
+  id: 'contract-1',
+  symbol: 'AAPL261218P00180000',
+  name: 'AAPL 2026-12-18 180 Put',
+  underlying_symbol: 'AAPL',
+  expiration_date: '2026-12-18',
+  type: 'put' as const,
+  strike_price: 180,
+  close_price: 2.5,
+  open_interest: 1000,
+  tradable: true,
+};
+
+const quote = {
+  symbol: contract.symbol,
+  feed: 'opra' as const,
+  bidPrice: 2.4,
+  askPrice: 2.6,
+  bidSize: 10,
+  askSize: 12,
+  quoteTimestamp: fetchedAt,
+  quoteAgeMs: 1000,
+  spreadPercent: 8,
+  delta: -0.12,
+  gamma: 0.01,
+  theta: -0.03,
+  vega: 0.08,
+  impliedVolatility: 0.28,
+  tradePrice: 2.5,
+  tradeSize: 1,
+  tradeTimestamp: fetchedAt,
+  quoteStatus: 'FRESH' as const,
+  isUsable: true,
+};
+
+test('option shadow blocks when Alpaca Paper is unavailable', async () => {
+  const strategy = createOptionBotShadowStrategy({
+    getOverview: async () => overview({ configured: false, account: null }),
+    getOptionContracts: async () => [contract],
+    getOptionSnapshots: async () => ({ feed: 'opra', fetchedAt, snapshots: [quote] }),
+    getMarketHealth: async () => null,
+    now: () => nowMs,
+  });
+  const result = await strategy.evaluate({});
+  assert.equal(result.status, 'BLOCKED');
+  assert.equal(result.reason, 'ALPACA_PAPER_UNAVAILABLE');
+  assert.equal(result.execution.ordersSubmitted, 0);
+});
+
+test('option shadow fails closed when any broker history is incomplete', async () => {
+  let contractCalls = 0;
+  const strategy = createOptionBotShadowStrategy({
+    getOverview: async () => overview({ fillHistoryComplete: false }),
+    getOptionContracts: async () => { contractCalls++; return [contract]; },
+    getOptionSnapshots: async () => ({ feed: 'opra', fetchedAt, snapshots: [quote] }),
+    getMarketHealth: async () => null,
+    now: () => nowMs,
+  });
+  const result = await strategy.evaluate({});
+  assert.equal(result.status, 'BLOCKED');
+  assert.equal(result.reason, 'INCOMPLETE_BROKER_SNAPSHOT');
+  assert.equal(contractCalls, 0);
+});
+
+test('option shadow requires fresh OPRA quotes and remains read-only', async () => {
+  const requested: string[] = [];
+  const strategy = createOptionBotShadowStrategy({
+    getOverview: async () => overview(),
+    getOptionContracts: async (params) => {
+      requested.push(params.underlying);
+      return [contract];
+    },
+    getOptionSnapshots: async (params) => {
+      assert.deepEqual(params.symbols, [contract.symbol]);
+      assert.equal(params.feed, 'opra');
+      return { feed: 'opra', fetchedAt, snapshots: [quote] };
+    },
+    getMarketHealth: async () => null,
+    now: () => nowMs,
+  });
+  const result = await strategy.evaluate({ symbols: ['aapl', 'AAPL', 'bad symbol'] });
+  assert.deepEqual(requested, ['AAPL']);
+  assert.equal(result.mode, 'SHADOW');
+  assert.equal(result.assetClass, 'OPTION');
+  assert.equal(result.decisions!.strategy, 'CASH_SECURED_SHORT_PUT');
+  assert.equal(result.execution.ordersSubmitted, 0);
+  assert.equal(result.execution.brokerSideEffects, false);
+  assert.equal(result.configDigest!.length, 64);
+  assert.equal(result.decisions!.candidateEntries.length, 1);
+});
+
+test('option shadow rejects stale or invalid quote snapshots', async () => {
+  const strategy = createOptionBotShadowStrategy({
+    getOverview: async () => overview(),
+    getOptionContracts: async () => [contract],
+    getOptionSnapshots: async () => ({
+      feed: 'opra',
+      fetchedAt,
+      snapshots: [{ ...quote, quoteStatus: 'STALE', isUsable: false }],
+    }),
+    getMarketHealth: async () => null,
+    now: () => nowMs,
+  });
+  const result = await strategy.evaluate({ symbols: ['AAPL'] });
+  assert.equal(result.status, 'EVALUATED');
+  assert.equal(result.decisions!.candidateEntries.length, 0);
+  assert.equal(result.decisions!.rejectedCandidateCount, 1);
+});
