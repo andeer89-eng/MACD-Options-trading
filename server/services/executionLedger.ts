@@ -512,9 +512,16 @@ export function createExecutionLedger(options: ExecutionLedgerOptions) {
         throw new Error('Bot shadow replay input snapshot exceeds the 4 MiB safety limit.');
       }
       const manifest = result.inputManifest as Record<string, unknown> | undefined;
-      if (!manifest ||
+      if (input.inputSnapshot.schemaVersion !== 1 ||
+          input.inputSnapshot.assetClass !== input.botId ||
+          typeof input.inputSnapshot.strategyVersion !== 'string' ||
+          !Number.isFinite(Date.parse(String(input.inputSnapshot.capturedAt || ''))) ||
+          !['config', 'brokerSnapshot', 'marketData', 'marketHealth'].every((key) =>
+            Object.prototype.hasOwnProperty.call(input.inputSnapshot, key)) ||
+          !manifest ||
           manifest.schemaVersion !== 1 ||
           manifest.assetClass !== input.botId ||
+          manifest.strategyVersion !== input.inputSnapshot.strategyVersion ||
           manifest.configDigest !== digestShadowInput(input.inputSnapshot.config) ||
           manifest.brokerSnapshotDigest !== digestShadowInput(input.inputSnapshot.brokerSnapshot) ||
           manifest.marketDataDigest !== digestShadowInput(input.inputSnapshot.marketData) ||
@@ -605,6 +612,9 @@ export function createExecutionLedger(options: ExecutionLedgerOptions) {
     }
     const metadata = record.replaySnapshot as Record<string, unknown> | null;
     if (!metadata || metadata.schemaVersion !== 1) return null;
+    if (metadata.encoding !== 'base64-utf8-json') {
+      throw new ExecutionLedgerUnavailableError('Shadow replay snapshot encoding is unsupported.');
+    }
     const chunkCount = Number(metadata.chunkCount);
     const byteLength = Number(metadata.byteLength);
     const chunkBytes = Number(metadata.chunkBytes);
@@ -646,6 +656,7 @@ export function createExecutionLedger(options: ExecutionLedgerOptions) {
     }
     const manifest = record.result?.inputManifest as Record<string, unknown> | undefined;
     if (!manifest || inputSnapshot.schemaVersion !== 1 || inputSnapshot.assetClass !== botId ||
+        !Number.isFinite(Date.parse(String(inputSnapshot.capturedAt || ''))) ||
         inputSnapshot.strategyVersion !== manifest.strategyVersion ||
         manifest.configDigest !== digestShadowInput(inputSnapshot.config) ||
         manifest.brokerSnapshotDigest !== digestShadowInput(inputSnapshot.brokerSnapshot) ||
