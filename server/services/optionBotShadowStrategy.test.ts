@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import { createOptionBotShadowStrategy } from './optionBotShadowStrategy.ts';
 import { replayOptionShadowRun } from './optionBotShadowReplay.ts';
 import { createShadowInputManifest, digestShadowInput } from './shadowInputManifest.ts';
+import { analyzeTradingWarzSetup } from '../../src/utils/tradingWarzEngine.ts';
+import { analyzeMarketStructuralContext } from '../../src/utils/marketStructuralContext.ts';
 
 const nowMs = Date.parse('2026-11-28T12:00:00.000Z');
 const underlyingCandles = (() => {
@@ -368,4 +370,69 @@ test('OPTION shadow applies single-trade risk before proposing a short-put entry
   assert.equal(result.decisions!.skippedByRiskGates[0].gate, 'SINGLE_TRADE_RISK');
   assert.equal(result.execution.ordersSubmitted, 0);
   assert.equal(result.execution.brokerSideEffects, false);
+});
+
+
+test('OPTION shadow enforces the TradingWarz strict filter before querying contracts', async () => {
+  const weakCandles = underlyingCandles.map((bar) => ({ ...bar }));
+  for (const index of [87, 88, 89]) {
+    weakCandles[index] = {
+      ...weakCandles[index],
+      open: 100,
+      high: 101,
+      low: 99,
+      close: 100,
+      volume: 12_000_000,
+    };
+  }
+  const setup = analyzeTradingWarzSetup(
+    weakCandles.map(({ open, high, low, close }) => ({ open, high, low, close })),
+    100,
+  );
+  const structural = analyzeMarketStructuralContext({ symbol: 'AAPL', dailyCandles: weakCandles });
+  assert.notEqual(setup.setupGrade, 'A+');
+  assert.notEqual(setup.setupGrade, 'A');
+  assert.notEqual(structural?.regime, 'IN_VOLUME_GAP');
+  assert.ok(!(structural && structural.mtfVolumeSentiment <= -6 && !structural.isChurnAbsorption));
+
+  let contractCalls = 0;
+  const strategy = createTestStrategy({
+    getOverview: async () => overview(),
+    getUnderlyingCandles: async () => weakCandles,
+    getOptionContracts: async () => { contractCalls += 1; return [contract]; },
+    getOptionSnapshots: async () => ({ feed: 'opra', fetchedAt, snapshots: [quote] }),
+    getMarketHealth: async () => null,
+    now: () => nowMs,
+  });
+  const result = await strategy.evaluate({ symbols: ['AAPL'], tradingWarzStrictFilter: true });
+  assert.equal(result.status, 'EVALUATED');
+  assert.equal(contractCalls, 0);
+  assert.ok(result.decisions!.skippedByStrategyFilters.some((item) => item.gate === 'TRADINGWARZ_STRICT_FILTER'));
+});
+
+test('OPTION shadow requires an A+ TradingWarz setup when market health is CAUTIOUS', async () => {
+  const weakCandles = underlyingCandles.map((bar) => ({ ...bar }));
+  for (const index of [87, 88, 89]) {
+    weakCandles[index] = {
+      ...weakCandles[index],
+      open: 100,
+      high: 101,
+      low: 99,
+      close: 100,
+      volume: 12_000_000,
+    };
+  }
+  let contractCalls = 0;
+  const strategy = createTestStrategy({
+    getOverview: async () => overview(),
+    getUnderlyingCandles: async () => weakCandles,
+    getOptionContracts: async () => { contractCalls += 1; return [contract]; },
+    getOptionSnapshots: async () => ({ feed: 'opra', fetchedAt, snapshots: [quote] }),
+    getMarketHealth: async () => ({ current: { safetyStatus: 'CAUTIOUS', allowNewEntries: true } }) as any,
+    now: () => nowMs,
+  });
+  const result = await strategy.evaluate({ symbols: ['AAPL'] });
+  assert.equal(result.status, 'EVALUATED');
+  assert.equal(contractCalls, 0);
+  assert.ok(result.decisions!.skippedByStrategyFilters.some((item) => item.gate === 'CAUTIOUS_REQUIRES_A_PLUS'));
 });
