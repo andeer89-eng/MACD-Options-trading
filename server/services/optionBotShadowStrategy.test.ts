@@ -145,6 +145,8 @@ test('option shadow requires fresh OPRA quotes and remains read-only', async () 
   assert.equal((result.replayInputs!.marketData as any).snapshots.length, 1);
   assert.equal((result.replayInputs!.brokerSnapshot as any).account.account_number, undefined);
   assert.equal(result.decisions!.candidateEntries.length, 1);
+  assert.equal((result.decisions!.candidateEntries[0] as any).orderRisk.allowed, true);
+  assert.ok((result.decisions!.candidateEntries[0] as any).orderRisk.maxLossPct <= 1);
 });
 
 test('option shadow rejects stale or invalid quote snapshots', async () => {
@@ -335,6 +337,7 @@ test('OPTION shadow applies single-trade risk before proposing a short-put entry
   assert.equal(result.status, 'EVALUATED');
   assert.equal(result.decisions!.candidateEntries.length, 0);
   assert.ok(result.decisions!.skippedByRiskGates.length > 0);
+  assert.equal(result.decisions!.skippedByRiskGates[0].gate, 'SINGLE_TRADE_RISK');
   assert.equal(result.execution.ordersSubmitted, 0);
   assert.equal(result.execution.brokerSideEffects, false);
 });
