@@ -336,21 +336,27 @@ describe('Alpaca Paper Trading Enforcement & Proxy Routes', () => {
         recordBotShadowRun: async (input: any) => {
           const key = input.ownerId + ':' + input.botId;
           const rows = shadowRuns.get(key) || [];
-          if (rows.some((row: any) => row.runId === input.runId)) throw new Error('duplicate shadow run');
+          if (rows.some((row: any) => row.record?.runId === input.runId)) throw new Error('duplicate shadow run');
+          const { inputSnapshot, ...safeInput } = input;
           const record = {
-            schemaVersion: 1, ...input,
+            schemaVersion: 1, ...safeInput,
             source: input.botId === 'STOCK' ? 'SERVER_STOCK_SHADOW_V1' : 'SERVER_OPTION_SHADOW_V1',
             cycleStatus: 'COMPLETED',
             resultStatus: String(input.result?.status || 'UNKNOWN'),
             inputDigest: input.result?.configDigest || null,
             resultDigest: 'a'.repeat(64),
+            replaySnapshot: inputSnapshot ? { digest: 'b'.repeat(64) } : null,
           };
-          rows.push(record);
+          rows.push({ record, inputSnapshot });
           shadowRuns.set(key, rows);
           return record;
         },
         listBotShadowRuns: async (ownerId: string, botId: 'STOCK' | 'OPTION', limit = 20) =>
-          (shadowRuns.get(ownerId + ':' + botId) || []).slice(-Math.max(1, Math.min(100, limit))).reverse(),
+          (shadowRuns.get(ownerId + ':' + botId) || []).slice(-Math.max(1, Math.min(100, limit))).reverse().map((row: any) => row.record),
+        getBotShadowReplayInputs: async (ownerId: string, botId: 'STOCK' | 'OPTION', runId: string) => {
+          const row = (shadowRuns.get(ownerId + ':' + botId) || []).find((item: any) => item.record.runId === runId);
+          return row?.inputSnapshot ? { record: row.record, inputSnapshot: row.inputSnapshot } : null;
+        },
         acquireTradingCycleLease: async (input: any) => {
           const key = input.ownerId + ':' + input.botId;
           const current = cycleLeases.get(key);
@@ -417,6 +423,15 @@ describe('Alpaca Paper Trading Enforcement & Proxy Routes', () => {
         stockBotShadowStrategyOverride: {
           evaluate: async (portfolio: Record<string, unknown>) => ({
             mode: 'SHADOW', status: 'EVALUATED', assetClass: 'STOCK',
+            source: 'SERVER_STOCK_SHADOW_V1',
+            startedAt: '2026-11-28T12:00:00.000Z',
+            completedAt: '2026-11-28T12:00:01.000Z',
+            configDigest: 'a'.repeat(64),
+            inputManifest: { schemaVersion: 1, assetClass: 'STOCK', strategyVersion: 'SERVER_STOCK_SHADOW_V1' },
+            replayInputs: {
+              schemaVersion: 1, assetClass: 'STOCK', strategyVersion: 'SERVER_STOCK_SHADOW_V1',
+              capturedAt: '2026-11-28T12:00:01.000Z', config: {}, brokerSnapshot: {}, marketData: {}, marketHealth: null,
+            },
             receivedPortfolio: portfolio,
             execution: { ordersSubmitted: 0, brokerSideEffects: false },
           }),
@@ -424,6 +439,15 @@ describe('Alpaca Paper Trading Enforcement & Proxy Routes', () => {
         optionBotShadowStrategyOverride: {
           evaluate: async (portfolio: Record<string, unknown>) => ({
             mode: 'SHADOW', status: 'EVALUATED', assetClass: 'OPTION',
+            source: 'SERVER_OPTION_SHADOW_V1',
+            startedAt: '2026-11-28T12:00:00.000Z',
+            completedAt: '2026-11-28T12:00:01.000Z',
+            configDigest: 'c'.repeat(64),
+            inputManifest: { schemaVersion: 1, assetClass: 'OPTION', strategyVersion: 'SERVER_OPTION_SHADOW_V1' },
+            replayInputs: {
+              schemaVersion: 1, assetClass: 'OPTION', strategyVersion: 'SERVER_OPTION_SHADOW_V1',
+              capturedAt: '2026-11-28T12:00:01.000Z', config: {}, brokerSnapshot: {}, marketData: {}, marketHealth: null,
+            },
             receivedPortfolio: portfolio,
             execution: { ordersSubmitted: 0, brokerSideEffects: false },
           }),
@@ -805,12 +829,18 @@ describe('Alpaca Paper Trading Enforcement & Proxy Routes', () => {
       assert.equal(body.cycle.value.result.receivedPortfolio.isAutoPilotActive, false);
       assert.equal(body.cycle.value.result.execution.ordersSubmitted, 0);
       assert.equal(body.cycle.value.result.execution.brokerSideEffects, false);
+      assert.equal(body.cycle.value.result.replayInputs, undefined);
       assert.equal(Number.isInteger(body.cycle.value.fencingToken), true);
       assert.equal(body.journal.botId, 'STOCK');
       assert.equal(body.journal.resultDigest.length, 64);
       const stockHistory = await fetch(`${baseUrl}/api/alpaca/bot/cycles/STOCK/shadow?limit=5`, { headers });
       assert.equal(stockHistory.status, 200);
       assert.equal(((await stockHistory.json()) as any).runs.length, 1);
+      const stockReplay = await fetch(`${baseUrl}/api/alpaca/bot/cycles/STOCK/shadow/${body.journal.runId}/replay`, { headers });
+      assert.equal(stockReplay.status, 200);
+      assert.equal(((await stockReplay.json()) as any).integrity.verified, true);
+      const anonymousReplay = await fetch(`${baseUrl}/api/alpaca/bot/cycles/STOCK/shadow/${body.journal.runId}/replay`);
+      assert.equal(anonymousReplay.status, 401);
 
       const anonymous = await fetch(`${baseUrl}/api/alpaca/bot/cycles/STOCK/shadow`, { method: 'POST' });
       assert.equal(anonymous.status, 401);
@@ -845,6 +875,9 @@ describe('Alpaca Paper Trading Enforcement & Proxy Routes', () => {
       const optionHistory = await fetch(`${baseUrl}/api/alpaca/bot/cycles/OPTION/shadow?limit=5`, { headers });
       assert.equal(optionHistory.status, 200);
       assert.equal(((await optionHistory.json()) as any).runs.length, 1);
+      const optionReplay = await fetch(`${baseUrl}/api/alpaca/bot/cycles/OPTION/shadow/${body.journal.runId}/replay`, { headers });
+      assert.equal(optionReplay.status, 200);
+      assert.equal(((await optionReplay.json()) as any).integrity.verified, true);
 
       const anonymous = await fetch(`${baseUrl}/api/alpaca/bot/cycles/OPTION/shadow`, { method: 'POST' });
       assert.equal(anonymous.status, 401);

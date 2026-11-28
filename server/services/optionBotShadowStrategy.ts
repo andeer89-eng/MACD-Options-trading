@@ -1,4 +1,5 @@
 import { createShadowInputManifest } from './shadowInputManifest.ts';
+import { buildShadowBrokerSnapshot, buildShadowReplayInputs } from './shadowReplaySnapshot.ts';
 import { evaluatePortfolioRisk } from '../../src/utils/portfolioRiskEngine.ts';
 import {
   validateShortPutEntryQuote,
@@ -118,6 +119,7 @@ export function createOptionBotShadowStrategy(deps: OptionBotShadowDependencies)
     const profitTakePercent = Math.max(10, Math.min(95, Number(portfolio.profitTakePercent) || 75));
     const underlyings = normalizeUnderlyings(portfolio.symbols);
     const positions = Array.isArray(overview.optionPositions) ? overview.optionPositions : [];
+    const riskNowMs = now();
     const orders = Array.isArray(overview.orders) ? overview.orders : [];
     const risk = evaluatePortfolioRisk({
       account: overview.account,
@@ -125,7 +127,7 @@ export function createOptionBotShadowStrategy(deps: OptionBotShadowDependencies)
       openOrders: orders,
       equityHistory: overview.portfolioHistory || [],
       fetchedAt: overview.fetchedAt,
-      now: new Date(now()),
+      now: new Date(riskNowMs),
     });
 
     const openUnderlyings = new Set(positions.map((position: any) => {
@@ -145,6 +147,7 @@ export function createOptionBotShadowStrategy(deps: OptionBotShadowDependencies)
     if (crashHalted) entryBlockReasons.push('MARKET_HEALTH_ENTRY_HALT');
 
     const scanErrors: Array<{ underlying: string; error: string }> = [];
+    const contractEvaluationNowMs = now();
     const contracts: AlpacaOptionContractItem[] = [];
     if (openSlots > 0 && entryBlockReasons.length === 0) {
       for (const underlying of underlyings) {
@@ -164,7 +167,7 @@ export function createOptionBotShadowStrategy(deps: OptionBotShadowDependencies)
             contract.underlying_symbol.toUpperCase() === underlying &&
             !pendingSymbols.has(contract.symbol.toUpperCase()) &&
             Number(contract.strike_price) > 0 &&
-            daysToExpiry(contract.expiration_date, now()) >= minDte
+            daysToExpiry(contract.expiration_date, contractEvaluationNowMs) >= minDte
           ).slice(0, 12));
         } catch (error) {
           scanErrors.push({ underlying, error: safeError(error) });
@@ -191,6 +194,7 @@ export function createOptionBotShadowStrategy(deps: OptionBotShadowDependencies)
       };
     }
 
+    const decisionNowMs = now();
     const bySymbol = new Map(snapshots.snapshots.map((snapshot) => [snapshot.symbol.toUpperCase(), snapshot]));
     const candidates = contracts
       .map((contract) => {
@@ -205,7 +209,7 @@ export function createOptionBotShadowStrategy(deps: OptionBotShadowDependencies)
           underlying: contract.underlying_symbol,
           symbol: contract.symbol,
           expiration: contract.expiration_date,
-          dte: daysToExpiry(contract.expiration_date, now()),
+          dte: daysToExpiry(contract.expiration_date, decisionNowMs),
           strike: Number(contract.strike_price),
           targetDelta,
           observedDelta: Number(quote.delta),
@@ -231,37 +235,42 @@ export function createOptionBotShadowStrategy(deps: OptionBotShadowDependencies)
       ? candidates.slice(0, openSlots)
       : [];
     const completedAt = now();
+    const capturedAt = new Date(completedAt).toISOString();
+    const configInput = {
+      underlyings,
+      targetDelta,
+      minDte,
+      maxDte: minDte + 14,
+      maxOpenPositions,
+      profitTakePercent,
+      tradingWarzStrictFilter: Boolean(portfolio.tradingWarzStrictFilter),
+    };
+    const brokerSnapshotInput = buildShadowBrokerSnapshot(overview, 'OPTION');
+    const marketDataInput = {
+      provider: 'ALPACA_OPTIONS',
+      feed: snapshots.feed,
+      fetchedAt: snapshots.fetchedAt,
+      contracts,
+      snapshots: snapshots.snapshots,
+      errors: [...scanErrors].sort((a, b) => a.underlying.localeCompare(b.underlying)),
+      evaluationTimes: { riskNowMs, contractEvaluationNowMs, decisionNowMs },
+    };
     const inputManifest = createShadowInputManifest({
       assetClass: 'OPTION',
       strategyVersion: 'SERVER_OPTION_SHADOW_V1',
-      capturedAt: new Date(completedAt).toISOString(),
-      config: {
-        underlyings,
-        targetDelta,
-        minDte,
-        maxDte: minDte + 14,
-        maxOpenPositions,
-        profitTakePercent,
-        tradingWarzStrictFilter: Boolean(portfolio.tradingWarzStrictFilter),
-      },
-      brokerSnapshot: {
-        fetchedAt: overview.fetchedAt || null,
-        account: overview.account,
-        equityPositions: overview.equityPositions || [],
-        optionPositions: positions,
-        orders,
-        portfolioHistory: overview.portfolioHistory || [],
-        orderHistoryComplete: overview.orderHistoryComplete,
-        portfolioHistoryComplete: overview.portfolioHistoryComplete,
-        fillHistoryComplete: overview.fillHistoryComplete,
-      },
-      marketData: {
-        provider: 'ALPACA_OPTIONS',
-        feed: snapshots.feed,
-        fetchedAt: snapshots.fetchedAt,
-        contracts,
-        snapshots: snapshots.snapshots,
-      },
+      capturedAt,
+      config: configInput,
+      brokerSnapshot: brokerSnapshotInput,
+      marketData: marketDataInput,
+      marketHealth,
+    });
+    const replayInputs = buildShadowReplayInputs({
+      assetClass: 'OPTION',
+      strategyVersion: 'SERVER_OPTION_SHADOW_V1',
+      capturedAt,
+      config: configInput,
+      brokerSnapshot: brokerSnapshotInput,
+      marketData: marketDataInput,
       marketHealth,
     });
     const configDigest = inputManifest.configDigest;
@@ -276,6 +285,7 @@ export function createOptionBotShadowStrategy(deps: OptionBotShadowDependencies)
       durationMs: Math.max(0, completedAt - startedAt),
       configDigest,
       inputManifest,
+      replayInputs,
       marketData: {
         provider: 'ALPACA_OPTIONS',
         feed: 'OPRA',

@@ -1,4 +1,5 @@
 import { createShadowInputManifest } from './shadowInputManifest.ts';
+import { buildShadowBrokerSnapshot, buildShadowReplayInputs } from './shadowReplaySnapshot.ts';
 import {
   selectAlpacaEquityCandidates,
   type AlpacaOverviewDTO,
@@ -96,37 +97,43 @@ export function createStockBotShadowStrategy(deps: StockBotShadowDependencies) {
 
     const symbols = normalizeSymbols(portfolio.symbols);
     const scanErrors: Array<{ symbol: string; error: string }> = [];
-    const marketDataEvidence: Array<{ symbol: string; candleCount: number; firstTimestamp: number; lastTimestamp: number; candles: any[] }> = [];
+    const marketDataEvidence = new Map<string, { symbol: string; sector: string; candleCount: number; firstTimestamp: number; lastTimestamp: number; candleAsOfMs: number; fetchedAtMs: number; candles: any[] }>();
     const marketItems = (await Promise.all(symbols.map(async (symbol) => {
       try {
         throwIfAborted();
         const rawCandles = await deps.fetchCandles(symbol);
         throwIfAborted();
-        const candles = selectClosedValidDailyCandles(rawCandles, now());
+        const candleAsOfMs = now();
+        const candles = selectClosedValidDailyCandles(rawCandles, candleAsOfMs);
         if (candles.length < 30) {
           scanErrors.push({ symbol, error: 'INSUFFICIENT_CANDLES' });
           return null;
         }
-        marketDataEvidence.push({
-          symbol,
-          candleCount: candles.length,
-          firstTimestamp: Number(candles[0].timestamp),
-          lastTimestamp: Number(candles[candles.length - 1].timestamp),
-          candles,
-        });
         const indicators = calculateIndicators(candles);
         const setups = filterActiveDivergences(detectDivergences(symbol, '1d', indicators), candles);
         const volatility = getLatestVolatilityMetrics(candles, 14);
         const last = candles[candles.length - 1];
+        const fetchedAtMs = now();
         const universeItem = SP500_UNIVERSE.find((item) => item.symbol === symbol);
+        const sector = universeItem?.sector || 'ETFs & Index';
+        marketDataEvidence.set(symbol, {
+          symbol,
+          sector,
+          candleCount: candles.length,
+          firstTimestamp: Number(candles[0].timestamp),
+          lastTimestamp: Number(candles[candles.length - 1].timestamp),
+          candleAsOfMs,
+          fetchedAtMs,
+          candles,
+        });
         return {
           symbol,
-          sector: universeItem?.sector || 'ETFs & Index',
+          sector,
           currentPrice: Number(last.close),
           atr: volatility.atr,
           atrPercent: volatility.atrPercent,
           setups,
-          fetchedAtMs: now(),
+          fetchedAtMs,
         };
       } catch (error) {
         scanErrors.push({
@@ -145,21 +152,23 @@ export function createStockBotShadowStrategy(deps: StockBotShadowDependencies) {
       maxRiskPerTradePct: Number(portfolio.riskPerTradePercent || DEFAULT_SETTINGS.maxRiskPerTradePct),
     });
     const maxOpenPositions = Math.max(1, Math.min(25, Math.floor(Number(portfolio.maxOpenPositions) || 5)));
+    const riskNowMs = now();
     const risk = evaluatePortfolioRisk({
       account: overview.account,
       positions: overview.positions || [],
       openOrders: overview.orders || [],
       equityHistory: overview.portfolioHistory || [],
       fetchedAt: overview.fetchedAt,
-      now: new Date(now()),
+      now: new Date(riskNowMs),
     });
+    const candidateNowMs = now();
     const candidates = selectAlpacaEquityCandidates(
       overview as AlpacaOverviewDTO,
       marketItems,
       settings,
       maxOpenPositions,
       {
-        nowMs: now(),
+        nowMs: candidateNowMs,
         marketHealth,
         queuedCandidates: (portfolio.queuedCandidates || []) as any[],
         activeMemory: (portfolio.activeMemory || null) as any,
@@ -170,32 +179,38 @@ export function createStockBotShadowStrategy(deps: StockBotShadowDependencies) {
     const reversalRequests = risk.allowNewEntries ? candidates.reversalRequests : [];
     throwIfAborted();
     const completedAt = now();
+    const capturedAt = new Date(completedAt).toISOString();
+    const configInput = {
+      symbols,
+      maxOpenPositions,
+      riskPerTradePercent: settings.maxRiskPerTradePct,
+      masterPlanSettings: settings,
+      queuedCandidates: portfolio.queuedCandidates || [],
+      activeMemory: portfolio.activeMemory || null,
+    };
+    const brokerSnapshotInput = buildShadowBrokerSnapshot(overview, 'STOCK');
+    const marketDataInput = {
+      provider: 'YAHOO_FINANCE',
+      symbols: symbols.map((symbol) => marketDataEvidence.get(symbol)).filter((item) => item !== undefined),
+      errors: [...scanErrors].sort((a, b) => a.symbol.localeCompare(b.symbol)),
+      evaluationTimes: { riskNowMs, candidateNowMs },
+    };
     const inputManifest = createShadowInputManifest({
       assetClass: 'STOCK',
       strategyVersion: 'SERVER_STOCK_SHADOW_V1',
-      capturedAt: new Date(completedAt).toISOString(),
-      config: {
-        symbols,
-        maxOpenPositions,
-        riskPerTradePercent: settings.maxRiskPerTradePct,
-        masterPlanSettings: settings,
-        queuedCandidates: portfolio.queuedCandidates || [],
-        activeMemory: portfolio.activeMemory || null,
-      },
-      brokerSnapshot: {
-        fetchedAt: overview.fetchedAt || null,
-        account: overview.account,
-        positions: overview.positions || [],
-        orders: overview.orders || [],
-        portfolioHistory: overview.portfolioHistory || [],
-        orderHistoryComplete: overview.orderHistoryComplete,
-        portfolioHistoryComplete: overview.portfolioHistoryComplete,
-      },
-      marketData: {
-        provider: 'YAHOO_FINANCE',
-        symbols: marketDataEvidence.sort((a, b) => a.symbol.localeCompare(b.symbol)),
-        errors: [...scanErrors].sort((a, b) => a.symbol.localeCompare(b.symbol)),
-      },
+      capturedAt,
+      config: configInput,
+      brokerSnapshot: brokerSnapshotInput,
+      marketData: marketDataInput,
+      marketHealth,
+    });
+    const replayInputs = buildShadowReplayInputs({
+      assetClass: 'STOCK',
+      strategyVersion: 'SERVER_STOCK_SHADOW_V1',
+      capturedAt,
+      config: configInput,
+      brokerSnapshot: brokerSnapshotInput,
+      marketData: marketDataInput,
       marketHealth,
     });
     const configDigest = inputManifest.configDigest;
@@ -210,6 +225,7 @@ export function createStockBotShadowStrategy(deps: StockBotShadowDependencies) {
       durationMs: Math.max(0, completedAt - startedAt),
       configDigest,
       inputManifest,
+      replayInputs,
       marketDataSource: 'YAHOO_FINANCE' as const,
       brokerSnapshotAt: String(overview.fetchedAt || ''),
       marketHealthAvailable: Boolean(marketHealth),

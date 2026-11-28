@@ -2,6 +2,7 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash, generateKeyPairSync } from 'node:crypto';
 import { createExecutionLedger, verifyExecutionLedgerChain } from './services/executionLedger.ts';
+import { createShadowInputManifest } from './services/shadowInputManifest.ts';
 
 function decode(value: any): any {
   if ('stringValue' in value) return value.stringValue;
@@ -439,6 +440,95 @@ describe('Persistent Firestore execution ledger', () => {
       startedAt: new Date(clock).toISOString(), completedAt: new Date(clock + 900).toISOString(),
       fencingToken: 1, portfolioVersion: 0, result: { payload: 'x'.repeat(512 * 1024) },
     }), /512 KiB/);
+  });
+
+
+  it('stores chunked owner-scoped replay snapshots atomically and verifies their digest and manifest', async () => {
+    const keys = generateKeyPairSync('rsa', { modulusLength: 2048 });
+    const privateKey = keys.privateKey.export({ type: 'pkcs8', format: 'pem' }).toString();
+    const mock = createFirestoreMock();
+    const clock = Date.UTC(2026, 10, 28, 12, 0, 0);
+    const ledger = createExecutionLedger({
+      projectId: 'test-project',
+      serviceAccountJson: JSON.stringify({ client_email: 'ledger@test-project.iam.gserviceaccount.com', private_key: privateKey }),
+      fetchImpl: mock.fetchImpl,
+      now: () => clock,
+    });
+    const inputSnapshot = {
+      schemaVersion: 1,
+      assetClass: 'STOCK',
+      strategyVersion: 'SERVER_STOCK_SHADOW_V1',
+      capturedAt: new Date(clock).toISOString(),
+      config: { symbols: ['AAPL'] },
+      brokerSnapshot: { account: { equity: 100_000 } },
+      marketData: { provider: 'YAHOO_FINANCE', payload: 'x'.repeat(160_000) },
+      marketHealth: null,
+    };
+    const inputManifest = createShadowInputManifest({
+      assetClass: 'STOCK',
+      strategyVersion: 'SERVER_STOCK_SHADOW_V1',
+      capturedAt: inputSnapshot.capturedAt,
+      config: inputSnapshot.config,
+      brokerSnapshot: inputSnapshot.brokerSnapshot,
+      marketData: inputSnapshot.marketData,
+      marketHealth: inputSnapshot.marketHealth,
+    });
+    const record = await ledger.recordBotShadowRun({
+      ownerId: 'owner-a', botId: 'STOCK', runId: 'stock-replay-001',
+      startedAt: new Date(clock).toISOString(), completedAt: new Date(clock + 500).toISOString(),
+      fencingToken: 2, portfolioVersion: 4,
+      result: { status: 'EVALUATED', configDigest: inputManifest.configDigest, inputManifest },
+      inputSnapshot,
+    });
+    assert.equal((record.replaySnapshot as any).chunkCount, 2);
+    const replay = await ledger.getBotShadowReplayInputs('owner-a', 'STOCK', 'stock-replay-001');
+    assert.ok(replay);
+    assert.deepEqual(replay.inputSnapshot, inputSnapshot);
+    assert.equal((replay.record.replaySnapshot as any).digest, (record.replaySnapshot as any).digest);
+    assert.equal(await ledger.getBotShadowReplayInputs('owner-b', 'STOCK', 'stock-replay-001'), null);
+    assert.equal(await ledger.getBotShadowReplayInputs('owner-a', 'OPTION', 'stock-replay-001'), null);
+
+    const ownerKey = createHash('sha256').update('owner-a').digest('hex');
+    const root = 'https://firestore.googleapis.com/v1/projects/test-project/databases/(default)/documents';
+    const runName = root + '/alpacaExecutionShadowRuns_' + ownerKey + '_STOCK/stock-replay-001';
+    const runDocument = mock.documents.get(runName)!;
+    mock.documents.set(runName, {
+      ...runDocument,
+      fields: { ...runDocument.fields, resultDigest: { stringValue: '0'.repeat(64) } },
+    });
+    await assert.rejects(
+      () => ledger.getBotShadowReplayInputs('owner-a', 'STOCK', 'stock-replay-001'),
+      /result integrity verification failed/,
+    );
+    mock.documents.set(runName, runDocument);
+    const chunkName = root + '/alpacaExecutionShadowRuns_' + ownerKey + '_STOCK/stock-replay-001/inputSnapshots/0000';
+    const chunk = mock.documents.get(chunkName)!;
+    const originalPayload = (chunk.fields.payloadBase64 as any).stringValue as string;
+    const alteredPayload = (originalPayload[0] === 'A' ? 'B' : 'A') + originalPayload.slice(1);
+    const alteredFields = { ...chunk.fields, payloadBase64: { stringValue: alteredPayload } };
+    mock.documents.set(chunkName, { ...chunk, fields: alteredFields });
+    await assert.rejects(
+      () => ledger.getBotShadowReplayInputs('owner-a', 'STOCK', 'stock-replay-001'),
+      /integrity verification failed/,
+    );
+  });
+
+  it('rejects oversized shadow replay snapshots before any Firestore write', async () => {
+    const keys = generateKeyPairSync('rsa', { modulusLength: 2048 });
+    const privateKey = keys.privateKey.export({ type: 'pkcs8', format: 'pem' }).toString();
+    const mock = createFirestoreMock();
+    const ledger = createExecutionLedger({
+      projectId: 'test-project',
+      serviceAccountJson: JSON.stringify({ client_email: 'ledger@test-project.iam.gserviceaccount.com', private_key: privateKey }),
+      fetchImpl: mock.fetchImpl,
+    });
+    const snapshot = { payload: 'x'.repeat(4 * 1024 * 1024 + 1) };
+    await assert.rejects(() => ledger.recordBotShadowRun({
+      ownerId: 'owner-a', botId: 'STOCK', runId: 'oversized-replay',
+      startedAt: '2026-11-28T12:00:00.000Z', completedAt: '2026-11-28T12:00:01.000Z',
+      fencingToken: 1, portfolioVersion: 0, result: { status: 'EVALUATED' }, inputSnapshot: snapshot,
+    }), /4 MiB safety limit/);
+    assert.equal(mock.documents.size, 0);
   });
 
 });

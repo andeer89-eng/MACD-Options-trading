@@ -30,6 +30,10 @@ Each evaluated run includes an inputManifest with schemaVersion 1, strategy vers
 
 The manifest stores digests and metadata, not raw broker or market-data payloads. It is therefore provenance evidence, not a replay package. Deterministic replay requires a later bounded, sanitized snapshot store for contracts, OPRA quotes, and broker-risk inputs.
 
+## Replay snapshot
+
+Each evaluated OPTION cycle stores its sanitized, versioned configuration, whitelisted broker risk inputs, OCC contract directory results, OPRA quote snapshots, market-health input, and evaluation timestamps in immutable Firestore chunks. The owner-authenticated replay-input endpoint is documented in `docs/shadow-replay-snapshots.md`. The snapshot is integrity-verified on write/read; deterministic re-execution is the next milestone.
+
 ## Current limitations
 
 - Strategy scope is short puts only; calls, spreads, collars, covered calls, and other multi-leg strategies remain unsupported by this adapter.
@@ -45,7 +49,6 @@ Unit tests cover Paper unavailability, incomplete broker history, OPRA-only quot
 
 ## Next steps
 
-1. Persist bounded, sanitized immutable broker, OCC contract and OPRA quote snapshots keyed by the input manifest.
-2. Add deterministic OPTION replay using the recorded snapshot and pinned strategy version.
-3. Add browser/server decision parity reporting for the supported short-put subset.
-4. Extend lifecycle modeling for exits, expiration, assignment and exercise before considering autonomous execution.
+1. Extract a pure OPTION evaluateFromSnapshot function and prove replay result hashes match the original journal.
+2. Add browser/server decision parity reporting for the supported short-put subset.
+3. Extend lifecycle modeling for exits, expiration, assignment and exercise before considering autonomous execution.
