@@ -599,6 +599,10 @@ export function createExecutionLedger(options: ExecutionLedgerOptions) {
     if (!runResponse.ok) throw new ExecutionLedgerUnavailableError('Shadow run could not be read.');
     const record = fromDocument(await runResponse.json());
     if (record.botId !== botId || record.runId !== runId) return null;
+    if (!record.result || typeof record.result !== 'object' ||
+        createHash('sha256').update(canonical(record.result)).digest('hex') !== record.resultDigest) {
+      throw new ExecutionLedgerUnavailableError('Shadow run result integrity verification failed.');
+    }
     const metadata = record.replaySnapshot as Record<string, unknown> | null;
     if (!metadata || metadata.schemaVersion !== 1) return null;
     const chunkCount = Number(metadata.chunkCount);
