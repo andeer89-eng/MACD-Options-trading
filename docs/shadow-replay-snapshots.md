@@ -34,3 +34,8 @@ Returns the verified input snapshot and integrity metadata. It does not execute 
 ## Validation boundary
 
 This slice captures and verifies replay inputs; it does not yet execute deterministic replay or compare browser/server decisions. The next step is to extract pure `evaluateFromSnapshot` functions for STOCK and OPTION, pin strategy versions, and prove replay output hashes match the original journaled result. Replay remains read-only and Paper-only.
+
+
+## Deterministic replay status
+
+OPTION replay verification is available at `GET /api/alpaca/bot/cycles/OPTION/shadow/{runId}/replay/verify`. It re-runs the supported short-put evaluator with the captured timestamps and compares the canonical result SHA-256 with the immutable journal. HTTP 200 means exact match; HTTP 409 means the replay output differs. STOCK snapshot retrieval is available, but deterministic STOCK re-execution is still pending. Neither path submits or cancels broker orders.
