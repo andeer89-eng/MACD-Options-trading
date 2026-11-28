@@ -219,3 +219,29 @@ test('STOCK shadow replay reproduces the exact journaled result from its immutab
   const mismatch = await replayStockShadowRun(tamperedRecord, tamperedSnapshot);
   assert.equal(mismatch.matched, false);
 });
+
+
+test('STOCK replay preserves recorded per-symbol provider failures without refetching', async () => {
+  const base = Date.parse('2026-11-28T12:00:00.000Z');
+  const times = [base, base + 1_000, base + 2_000, base + 3_000];
+  let clockIndex = 0;
+  const strategy = createStockBotShadowStrategy({
+    getOverview: async () => overview(),
+    fetchCandles: async () => { throw new Error('provider timeout'); },
+    getMarketHealth: async () => null,
+    now: () => times[clockIndex++],
+  });
+  const evaluated = await strategy.evaluate({ symbols: ['AAPL'] });
+  assert.equal(evaluated.status, 'EVALUATED');
+  assert.deepEqual(evaluated.scan.errors, [{ symbol: 'AAPL', error: 'provider timeout' }]);
+  const replayInputs = evaluated.replayInputs!;
+  const { replayInputs: _replayInputs, ...journalResult } = evaluated;
+  const record = {
+    startedAt: evaluated.startedAt,
+    resultDigest: digestShadowInput(journalResult),
+    result: journalResult,
+  };
+  const replay = await replayStockShadowRun(record, replayInputs as any);
+  assert.equal(replay.matched, true);
+  assert.deepEqual(replay.result, journalResult);
+});
