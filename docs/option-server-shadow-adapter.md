@@ -24,6 +24,12 @@ It is deliberately separate from the STOCK shadow cycle and uses the `OPTION` po
 
 Every completed OPTION shadow cycle is persisted as an immutable, owner-scoped Firestore run record with portfolio version, lease fencing token, strategy source, timestamps, configuration digest when available, and canonical result SHA-256. Authenticated history is available from `GET /api/alpaca/bot/cycles/OPTION/shadow?limit=20`; the API bounds history requests to 100 records. A journal persistence failure prevents the endpoint from reporting a successful audited cycle.
 
+## Versioned input provenance
+
+Each evaluated run includes an inputManifest with schemaVersion 1, strategy version, and independent SHA-256 digests for normalized OPTION configuration, the broker risk snapshot, the OCC contract/OPRA quote inputs, and market-health input. This makes the exact input domains comparable across runs and prevents a config-only digest from hiding quote or broker-snapshot changes.
+
+The manifest stores digests and metadata, not raw broker or market-data payloads. It is therefore provenance evidence, not a replay package. Deterministic replay requires a later bounded, sanitized snapshot store for contracts, OPRA quotes, and broker-risk inputs.
+
 ## Current limitations
 
 - Strategy scope is short puts only; calls, spreads, collars, covered calls, and other multi-leg strategies remain unsupported by this adapter.
@@ -35,3 +41,11 @@ Every completed OPTION shadow cycle is persisted as an immutable, owner-scoped F
 ## Validation
 
 Unit tests cover Paper unavailability, incomplete broker history, OPRA-only quote selection, fresh quote requirements, authenticated owner-scoped portfolio loading, and the OPTION lease namespace. The standard P0, P1.4 portfolio-risk, and options-accounting workflows remain mandatory before merge.
+
+
+## Next steps
+
+1. Persist bounded, sanitized immutable broker, OCC contract and OPRA quote snapshots keyed by the input manifest.
+2. Add deterministic OPTION replay using the recorded snapshot and pinned strategy version.
+3. Add browser/server decision parity reporting for the supported short-put subset.
+4. Extend lifecycle modeling for exits, expiration, assignment and exercise before considering autonomous execution.
