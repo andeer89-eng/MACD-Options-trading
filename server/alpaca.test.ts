@@ -787,6 +787,11 @@ describe('Alpaca Paper Trading Enforcement & Proxy Routes', () => {
       assert.equal(body.cycle.value.result.execution.ordersSubmitted, 0);
       assert.equal(body.cycle.value.result.execution.brokerSideEffects, false);
       assert.equal(Number.isInteger(body.cycle.value.fencingToken), true);
+      assert.equal(body.journal.botId, 'STOCK');
+      assert.equal(body.journal.resultDigest.length, 64);
+      const stockHistory = await fetch(`${baseUrl}/api/alpaca/bot/cycles/STOCK/shadow?limit=5`, { headers });
+      assert.equal(stockHistory.status, 200);
+      assert.equal(((await stockHistory.json()) as any).runs.length, 1);
 
       const anonymous = await fetch(`${baseUrl}/api/alpaca/bot/cycles/STOCK/shadow`, { method: 'POST' });
       assert.equal(anonymous.status, 401);
@@ -816,6 +821,11 @@ describe('Alpaca Paper Trading Enforcement & Proxy Routes', () => {
       assert.equal(body.cycle.value.result.execution.ordersSubmitted, 0);
       assert.equal(body.cycle.value.result.execution.brokerSideEffects, false);
       assert.equal(Number.isInteger(body.cycle.value.fencingToken), true);
+      assert.equal(body.journal.botId, 'OPTION');
+      assert.equal(body.journal.resultDigest.length, 64);
+      const optionHistory = await fetch(`${baseUrl}/api/alpaca/bot/cycles/OPTION/shadow?limit=5`, { headers });
+      assert.equal(optionHistory.status, 200);
+      assert.equal(((await optionHistory.json()) as any).runs.length, 1);
 
       const anonymous = await fetch(`${baseUrl}/api/alpaca/bot/cycles/OPTION/shadow`, { method: 'POST' });
       assert.equal(anonymous.status, 401);
