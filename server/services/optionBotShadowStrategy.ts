@@ -152,7 +152,7 @@ export function createOptionBotShadowStrategy(deps: OptionBotShadowDependencies)
         };
       });
       const latestClose = Number(normalizedCandles[normalizedCandles.length - 1]?.close);
-      let error = fetched.error;
+      let error = 'error' in fetched ? fetched.error : undefined;
       if (!error && normalizedCandles.length < 5) error = 'INSUFFICIENT_UNDERLYING_CANDLES';
       if (!error && (!Number.isFinite(latestClose) || latestClose <= 0)) error = 'INVALID_UNDERLYING_PRICE';
       if (error) {
