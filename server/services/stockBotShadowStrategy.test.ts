@@ -197,26 +197,24 @@ test('STOCK shadow replay reproduces the exact journaled result from its immutab
 
   const tamperedSnapshot = structuredClone(replayInputs) as any;
   tamperedSnapshot.marketData.evaluationTimes.candidateNowMs += 1;
-  const tamperedManifest = createShadowInputManifest({
-    assetClass: 'STOCK',
-    strategyVersion: tamperedSnapshot.strategyVersion,
-    capturedAt: tamperedSnapshot.capturedAt,
-    config: tamperedSnapshot.config,
-    brokerSnapshot: tamperedSnapshot.brokerSnapshot,
-    marketData: tamperedSnapshot.marketData,
-    marketHealth: tamperedSnapshot.marketHealth,
-  });
-  const tamperedJournalResult = {
+  await assert.rejects(
+    () => replayStockShadowRun(record, tamperedSnapshot),
+    /failed integrity verification/,
+  );
+
+  const alteredJournalResult = {
     ...journalResult,
-    configDigest: tamperedManifest.configDigest,
-    inputManifest: tamperedManifest,
+    decisions: {
+      ...(journalResult.decisions as any),
+      ordersToPlace: [{ symbol: 'MSFT', side: 'buy' }],
+    },
   };
-  const tamperedRecord = {
+  const alteredRecord = {
     ...record,
-    result: tamperedJournalResult,
-    resultDigest: digestShadowInput(tamperedJournalResult),
+    result: alteredJournalResult,
+    resultDigest: digestShadowInput(alteredJournalResult),
   };
-  const mismatch = await replayStockShadowRun(tamperedRecord, tamperedSnapshot);
+  const mismatch = await replayStockShadowRun(alteredRecord, replayInputs as any);
   assert.equal(mismatch.matched, false);
 });
 
