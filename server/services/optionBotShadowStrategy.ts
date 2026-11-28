@@ -176,12 +176,13 @@ export function createOptionBotShadowStrategy(deps: OptionBotShadowDependencies)
     }
 
     throwIfAborted();
+    const snapshotFallbackNowMs = contracts.length > 0 ? null : now();
     const snapshots = contracts.length > 0
       ? await deps.getOptionSnapshots({
           symbols: [...new Set(contracts.map((contract) => contract.symbol.toUpperCase()))].slice(0, 100),
           feed: 'opra',
         })
-      : { feed: 'opra' as const, fetchedAt: new Date(now()).toISOString(), snapshots: [] };
+      : { feed: 'opra' as const, fetchedAt: new Date(snapshotFallbackNowMs as number).toISOString(), snapshots: [] };
     if (snapshots.feed !== 'opra') {
       return {
         mode: 'SHADOW' as const,
@@ -253,7 +254,7 @@ export function createOptionBotShadowStrategy(deps: OptionBotShadowDependencies)
       contracts,
       snapshots: snapshots.snapshots,
       errors: [...scanErrors].sort((a, b) => a.underlying.localeCompare(b.underlying)),
-      evaluationTimes: { riskNowMs, contractEvaluationNowMs, decisionNowMs },
+      evaluationTimes: { riskNowMs, contractEvaluationNowMs, snapshotFallbackNowMs, decisionNowMs },
     };
     const inputManifest = createShadowInputManifest({
       assetClass: 'OPTION',
