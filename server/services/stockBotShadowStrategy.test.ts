@@ -84,7 +84,7 @@ test('stock shadow strategy evaluates only normalized symbols and remains read-o
   assert.equal(result.configDigest.length, 64);
   assert.equal(result.inputManifest!.schemaVersion, 1);
   assert.equal(result.inputManifest!.assetClass, 'STOCK');
-  assert.equal(result.inputManifest!.strategyVersion, 'SERVER_STOCK_SHADOW_V1');
+  assert.equal(result.inputManifest!.strategyVersion, 'SERVER_STOCK_SHADOW_V2');
   assert.equal(result.inputManifest!.configDigest, result.configDigest);
   assert.equal(result.inputManifest!.marketDataDigest.length, 64);
   assert.equal(result.inputManifest!.brokerSnapshotDigest.length, 64);
