@@ -125,7 +125,7 @@ test('option shadow blocks when Alpaca Paper is unavailable', async () => {
 
 test('option shadow fails closed when any broker history is incomplete', async () => {
   let contractCalls = 0;
-  const strategy = createOptionBotShadowStrategy({
+  const strategy = createTestStrategy({
     getOverview: async () => overview({ fillHistoryComplete: false }),
     getOptionContracts: async () => { contractCalls++; return [contract]; },
     getOptionSnapshots: async () => ({ feed: 'opra', fetchedAt, snapshots: [quote] }),
@@ -140,7 +140,7 @@ test('option shadow fails closed when any broker history is incomplete', async (
 
 test('option shadow requires fresh OPRA quotes and remains read-only', async () => {
   const requested: string[] = [];
-  const strategy = createOptionBotShadowStrategy({
+  const strategy = createTestStrategy({
     getOverview: async () => overview(),
     getOptionContracts: async (params) => {
       requested.push(params.underlying);
@@ -178,7 +178,7 @@ test('option shadow requires fresh OPRA quotes and remains read-only', async () 
 });
 
 test('option shadow rejects stale or invalid quote snapshots', async () => {
-  const strategy = createOptionBotShadowStrategy({
+  const strategy = createTestStrategy({
     getOverview: async () => overview(),
     getOptionContracts: async () => [contract],
     getOptionSnapshots: async () => ({
@@ -197,7 +197,7 @@ test('option shadow rejects stale or invalid quote snapshots', async () => {
 
 
 test('option input manifest changes when normalized strategy configuration changes', async () => {
-  const strategy = createOptionBotShadowStrategy({
+  const strategy = createTestStrategy({
     getOverview: async () => overview(),
     getOptionContracts: async () => [contract],
     getOptionSnapshots: async () => ({ feed: 'opra', fetchedAt, snapshots: [quote] }),
@@ -214,7 +214,7 @@ test('option input manifest changes when normalized strategy configuration chang
 test('OPTION shadow replay reproduces the exact journaled result from its immutable snapshot', async () => {
   const times = [nowMs, nowMs + 500, nowMs + 1_000, nowMs + 2_000, nowMs + 3_000, nowMs + 4_000];
   let clockIndex = 0;
-  const strategy = createOptionBotShadowStrategy({
+  const strategy = createTestStrategy({
     getOverview: async () => overview(),
     getOptionContracts: async () => [contract],
     getOptionSnapshots: async () => ({ feed: 'opra', fetchedAt, snapshots: [quote] }),
@@ -265,7 +265,7 @@ test('OPTION shadow replay reproduces the exact journaled result from its immuta
 test('OPTION replay preserves the fallback clock when no eligible contracts are returned', async () => {
   const times = [nowMs, nowMs + 500, nowMs + 1_000, nowMs + 2_000, nowMs + 3_000, nowMs + 4_000, nowMs + 5_000];
   let clockIndex = 0;
-  const strategy = createOptionBotShadowStrategy({
+  const strategy = createTestStrategy({
     getOverview: async () => overview(),
     getOptionContracts: async () => [],
     getOptionSnapshots: async () => {
@@ -313,7 +313,7 @@ test('OPTION shadow proposes risk-reducing profit exits and working-order cancel
     filled_qty: 0,
     status: 'new',
   };
-  const strategy = createOptionBotShadowStrategy({
+  const strategy = createTestStrategy({
     getOverview: async () => overview({ optionPositions: [position], orders: [workingOrder] }),
     getOptionContracts: async () => { throw new Error('No new contract query expected for an open underlying.'); },
     getOptionSnapshots: async () => { throw new Error('No quote query expected when there are no new contracts.'); },
@@ -354,7 +354,7 @@ test('OPTION shadow applies single-trade risk before proposing a short-put entry
     strike_price: 180,
   };
   const highRiskQuote = { ...quote, symbol: highRiskContract.symbol };
-  const strategy = createOptionBotShadowStrategy({
+  const strategy = createTestStrategy({
     getOverview: async () => overview(),
     getOptionContracts: async () => [highRiskContract],
     getOptionSnapshots: async () => ({ feed: 'opra', fetchedAt, snapshots: [highRiskQuote] }),
