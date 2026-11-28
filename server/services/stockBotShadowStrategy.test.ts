@@ -80,12 +80,12 @@ test('stock shadow strategy evaluates only normalized symbols and remains read-o
   assert.equal(result.execution.brokerSideEffects, false);
   assert.equal(result.scan.evaluatedSymbols, 2);
   assert.equal(result.configDigest.length, 64);
-  assert.equal(result.inputManifest.schemaVersion, 1);
-  assert.equal(result.inputManifest.assetClass, 'STOCK');
-  assert.equal(result.inputManifest.strategyVersion, 'SERVER_STOCK_SHADOW_V1');
-  assert.equal(result.inputManifest.configDigest, result.configDigest);
-  assert.equal(result.inputManifest.marketDataDigest.length, 64);
-  assert.equal(result.inputManifest.brokerSnapshotDigest.length, 64);
+  assert.equal(result.inputManifest!.schemaVersion, 1);
+  assert.equal(result.inputManifest!.assetClass, 'STOCK');
+  assert.equal(result.inputManifest!.strategyVersion, 'SERVER_STOCK_SHADOW_V1');
+  assert.equal(result.inputManifest!.configDigest, result.configDigest);
+  assert.equal(result.inputManifest!.marketDataDigest.length, 64);
+  assert.equal(result.inputManifest!.brokerSnapshotDigest.length, 64);
 });
 
 test('stock shadow strategy isolates per-symbol data failures', async () => {
@@ -155,7 +155,7 @@ test('stock input manifest fingerprints queue and active-memory inputs omitted b
     symbols: ['AAPL'],
     activeMemory: { version: 2, regimes: { TRENDING: { sampleSize: 12 } } },
   });
-  assert.notEqual(baseline.inputManifest.configDigest, queued.inputManifest.configDigest);
-  assert.notEqual(baseline.inputManifest.configDigest, memory.inputManifest.configDigest);
-  assert.equal(baseline.inputManifest.marketDataDigest, queued.inputManifest.marketDataDigest);
+  assert.notEqual(baseline.inputManifest!.configDigest, queued.inputManifest!.configDigest);
+  assert.notEqual(baseline.inputManifest!.configDigest, memory.inputManifest!.configDigest);
+  assert.equal(baseline.inputManifest!.marketDataDigest, queued.inputManifest!.marketDataDigest);
 });
