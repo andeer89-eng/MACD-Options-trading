@@ -185,6 +185,10 @@ export function createAlpacaRouter(
       res.status(400).json({ error: 'botId must be STOCK or OPTION.', mode: 'PAPER' });
       return;
     }
+    if (!/^[A-Za-z0-9_-]{1,128}$/.test(runId)) {
+      res.status(400).json({ error: 'runId is invalid.', mode: 'PAPER' });
+      return;
+    }
     try {
       const replay = await executionLedger.getBotShadowReplayInputs(ownerId, botId, runId);
       if (!replay) {
