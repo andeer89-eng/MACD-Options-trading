@@ -128,7 +128,7 @@ test('option shadow requires fresh OPRA quotes and remains read-only', async () 
   assert.deepEqual(requested, ['AAPL']);
   assert.equal(result.mode, 'SHADOW');
   assert.equal(result.assetClass, 'OPTION');
-  assert.equal(result.decisions.strategy, 'CASH_SECURED_SHORT_PUT');
+  assert.equal(result.decisions!.strategy, 'CASH_SECURED_SHORT_PUT');
   assert.equal(result.execution.ordersSubmitted, 0);
   assert.equal(result.execution.brokerSideEffects, false);
   assert.equal(result.configDigest!.length, 64);
@@ -149,6 +149,6 @@ test('option shadow rejects stale or invalid quote snapshots', async () => {
   });
   const result = await strategy.evaluate({ symbols: ['AAPL'] });
   assert.equal(result.status, 'EVALUATED');
-  assert.equal(result.decisions.candidateEntries.length, 0);
+  assert.equal(result.decisions!.candidateEntries.length, 0);
   assert.equal(result.decisions!.rejectedCandidateCount, 1);
 });
