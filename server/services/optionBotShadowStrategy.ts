@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { createShadowInputManifest } from './shadowInputManifest.ts';
 import { evaluatePortfolioRisk } from '../../src/utils/portfolioRiskEngine.ts';
 import {
   validateShortPutEntryQuote,
@@ -231,9 +231,40 @@ export function createOptionBotShadowStrategy(deps: OptionBotShadowDependencies)
       ? candidates.slice(0, openSlots)
       : [];
     const completedAt = now();
-    const configDigest = createHash('sha256').update(JSON.stringify({
-      underlyings, targetDelta, minDte, maxOpenPositions, profitTakePercent,
-    })).digest('hex');
+    const inputManifest = createShadowInputManifest({
+      assetClass: 'OPTION',
+      strategyVersion: 'SERVER_OPTION_SHADOW_V1',
+      capturedAt: new Date(completedAt).toISOString(),
+      config: {
+        underlyings,
+        targetDelta,
+        minDte,
+        maxDte: minDte + 14,
+        maxOpenPositions,
+        profitTakePercent,
+        tradingWarzStrictFilter: Boolean(portfolio.tradingWarzStrictFilter),
+      },
+      brokerSnapshot: {
+        fetchedAt: overview.fetchedAt || null,
+        account: overview.account,
+        equityPositions: overview.equityPositions || [],
+        optionPositions: positions,
+        orders,
+        portfolioHistory: overview.portfolioHistory || [],
+        orderHistoryComplete: overview.orderHistoryComplete,
+        portfolioHistoryComplete: overview.portfolioHistoryComplete,
+        fillHistoryComplete: overview.fillHistoryComplete,
+      },
+      marketData: {
+        provider: 'ALPACA_OPTIONS',
+        feed: snapshots.feed,
+        fetchedAt: snapshots.fetchedAt,
+        contracts,
+        snapshots: snapshots.snapshots,
+      },
+      marketHealth,
+    });
+    const configDigest = inputManifest.configDigest;
 
     return {
       mode: 'SHADOW' as const,
@@ -244,6 +275,7 @@ export function createOptionBotShadowStrategy(deps: OptionBotShadowDependencies)
       completedAt: new Date(completedAt).toISOString(),
       durationMs: Math.max(0, completedAt - startedAt),
       configDigest,
+      inputManifest,
       marketData: {
         provider: 'ALPACA_OPTIONS',
         feed: 'OPRA',
