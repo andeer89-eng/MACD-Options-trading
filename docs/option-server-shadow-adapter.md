@@ -47,8 +47,12 @@ Each evaluated OPTION cycle stores its sanitized, versioned configuration, white
 Unit tests cover Paper unavailability, incomplete broker history, OPRA-only quote selection, fresh quote requirements, authenticated owner-scoped portfolio loading, and the OPTION lease namespace. The standard P0, P1.4 portfolio-risk, and options-accounting workflows remain mandatory before merge.
 
 
+## Deterministic replay
+
+OPTION now supports owner-authenticated read-only verification at `GET /api/alpaca/bot/cycles/OPTION/shadow/{runId}/replay/verify`. The replay reconstructs the original clock sequence and re-runs the supported short-put evaluator against the immutable broker, OCC and OPRA snapshot. It compares the canonical replay result digest with the journaled result digest; mismatches return HTTP 409 and do not trigger broker actions.
+
 ## Next steps
 
-1. Extract a pure OPTION evaluateFromSnapshot function and prove replay result hashes match the original journal.
+1. Implement deterministic STOCK replay, including injected time for all legacy equity-position/session helpers.
 2. Add browser/server decision parity reporting for the supported short-put subset.
 3. Extend lifecycle modeling for exits, expiration, assignment and exercise before considering autonomous execution.

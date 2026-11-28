@@ -8,6 +8,7 @@ import { buildPositionReconciliation } from '../services/positionReconciliation.
 import { getBotOrderBlockReason, getBotOptionCapabilityViolation } from '../services/tradingControl.ts';
 import { ExecutionLedgerConflictError, ExecutionLedgerUnavailableError } from '../services/executionLedger.ts';
 import { createOrderIntent, OrderIntentValidationError, type OrderIntentSource } from '../services/orderIntent.ts';
+import { replayOptionShadowRun } from '../services/optionBotShadowReplay.ts';
 type ExecutionLedger = ReturnType<typeof createExecutionLedger>;
 type StockBotShadowRunner = (ownerId: string, portfolio: any) => Promise<any>;
 type OptionBotShadowRunner = (ownerId: string, portfolio: any) => Promise<any>;
@@ -205,6 +206,55 @@ export function createAlpacaRouter(
           snapshotDigest: (replay.record.replaySnapshot as any)?.digest || null,
           inputManifest: (replay.record.result as any)?.inputManifest || null,
         },
+      });
+    } catch (err) {
+      handleAlpacaError(res, err);
+    }
+  });
+
+  router.get('/api/alpaca/bot/cycles/:botId/shadow/:runId/replay/verify', async (req: Request, res: Response) => {
+    if (!executionLedger) {
+      res.status(503).json({ error: 'Persistent shadow replay storage is required.', mode: 'PAPER' });
+      return;
+    }
+    const ownerId = (req as Request & { alpacaUid?: string }).alpacaUid || '';
+    const botId = String(req.params.botId || '').toUpperCase();
+    const runId = String(req.params.runId || '');
+    if (!ownerId) {
+      res.status(401).json({ error: 'Verified Alpaca owner identity is missing.', mode: 'PAPER' });
+      return;
+    }
+    if (botId !== 'STOCK' && botId !== 'OPTION') {
+      res.status(400).json({ error: 'botId must be STOCK or OPTION.', mode: 'PAPER' });
+      return;
+    }
+    if (!/^[A-Za-z0-9_-]{1,128}$/.test(runId)) {
+      res.status(400).json({ error: 'runId is invalid.', mode: 'PAPER' });
+      return;
+    }
+    if (botId !== 'OPTION') {
+      res.status(501).json({ error: 'Deterministic replay is not yet available for STOCK.', mode: 'PAPER' });
+      return;
+    }
+    try {
+      const replay = await executionLedger.getBotShadowReplayInputs(ownerId, 'OPTION', runId);
+      if (!replay) {
+        res.status(404).json({ error: 'OPTION shadow replay snapshot was not found for this owner and run.', mode: 'PAPER' });
+        return;
+      }
+      const verification = await replayOptionShadowRun(
+        replay.record as any,
+        replay.inputSnapshot as any,
+      );
+      res.status(verification.matched ? 200 : 409).json({
+        mode: 'PAPER',
+        botId: 'OPTION',
+        runId,
+        status: verification.matched ? 'MATCH' : 'MISMATCH',
+        matched: verification.matched,
+        expectedResultDigest: verification.expectedResultDigest,
+        replayResultDigest: verification.replayResultDigest,
+        result: verification.result,
       });
     } catch (err) {
       handleAlpacaError(res, err);
