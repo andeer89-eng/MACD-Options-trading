@@ -47,9 +47,13 @@ Each evaluated OPTION cycle stores its sanitized, versioned configuration, white
 Unit tests cover Paper unavailability, incomplete broker history, OPRA-only quote selection, fresh quote requirements, authenticated owner-scoped portfolio loading, and the OPTION lease namespace. The standard P0, P1.4 portfolio-risk, and options-accounting workflows remain mandatory before merge.
 
 
+## Exit and entry risk gates
+
+OPTION shadow V2 now emits read-only exit proposals for positions reaching the configured profit-take threshold or expiration. Each proposal includes close side, quantity, reason, and working-order IDs that must be cancelled before close. These exits are risk-reducing and are not blocked by entry-risk halts. New short-put entries must pass both a proposed-portfolio risk evaluation and `evaluateShortPutOrderRisk` before appearing in `candidateEntries`.
+
 ## Deterministic replay
 
-OPTION now supports owner-authenticated read-only verification at `GET /api/alpaca/bot/cycles/OPTION/shadow/{runId}/replay/verify`. The replay reconstructs the original clock sequence and re-runs the supported short-put evaluator against the immutable broker, OCC and OPRA snapshot. It compares the canonical replay result digest with the journaled result digest; mismatches return HTTP 409 and do not trigger broker actions.
+OPTION now supports owner-authenticated read-only verification at `GET /api/alpaca/bot/cycles/OPTION/shadow/{runId}/replay/verify`. The replay reconstructs the original clock sequence and re-runs the supported short-put evaluator, including profit/expiry exit proposals and proposed-portfolio/single-trade risk gates, against the immutable broker, OCC and OPRA snapshot. It compares the canonical replay result digest with the journaled result digest; mismatches return HTTP 409 and do not trigger broker actions.
 
 ## Next steps
 
