@@ -239,7 +239,7 @@ export function createAlpacaRouter(
         res.status(404).json({ error: 'Shadow replay snapshot was not found for this owner and run.', mode: 'PAPER' });
         return;
       }
-      const supportedVersion = botId === 'OPTION' ? 'SERVER_OPTION_SHADOW_V2' : 'SERVER_STOCK_SHADOW_V2';
+      const supportedVersion = botId === 'OPTION' ? 'SERVER_OPTION_SHADOW_V3' : 'SERVER_STOCK_SHADOW_V2';
       if (replay.inputSnapshot.strategyVersion !== supportedVersion) {
         res.status(422).json({
           error: 'This historical shadow run uses an unsupported replay strategy version.',
