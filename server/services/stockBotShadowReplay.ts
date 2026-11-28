@@ -15,7 +15,7 @@ type StockShadowRecord = {
 type StockReplaySnapshot = {
   schemaVersion: 1;
   assetClass: 'STOCK';
-  strategyVersion: 'SERVER_STOCK_SHADOW_V1';
+  strategyVersion: 'SERVER_STOCK_SHADOW_V2';
   capturedAt: string;
   config: Record<string, any>;
   brokerSnapshot: Record<string, any>;
@@ -34,7 +34,7 @@ export async function replayStockShadowRun(
 }> {
   if (snapshot.schemaVersion !== 1 ||
       snapshot.assetClass !== 'STOCK' ||
-      snapshot.strategyVersion !== 'SERVER_STOCK_SHADOW_V1' ||
+      snapshot.strategyVersion !== 'SERVER_STOCK_SHADOW_V2' ||
       !Number.isFinite(Date.parse(record.startedAt)) ||
       !Number.isFinite(Date.parse(snapshot.capturedAt))) {
     throw new Error('Unsupported or invalid STOCK shadow replay snapshot.');
@@ -155,7 +155,7 @@ export async function replayStockShadowRun(
   const completedAtMs = Date.parse(snapshot.capturedAt);
   const inputManifest = createShadowInputManifest({
     assetClass: 'STOCK',
-    strategyVersion: 'SERVER_STOCK_SHADOW_V1',
+    strategyVersion: 'SERVER_STOCK_SHADOW_V2',
     capturedAt: snapshot.capturedAt,
     config: snapshot.config,
     brokerSnapshot: buildShadowBrokerSnapshot(broker, 'STOCK'),
@@ -166,7 +166,7 @@ export async function replayStockShadowRun(
     mode: 'SHADOW' as const,
     status: 'EVALUATED' as const,
     assetClass: 'STOCK' as const,
-    source: 'SERVER_STOCK_SHADOW_V1' as const,
+    source: 'SERVER_STOCK_SHADOW_V2' as const,
     startedAt: record.startedAt,
     completedAt: snapshot.capturedAt,
     durationMs: Math.max(0, completedAtMs - startedAtMs),
