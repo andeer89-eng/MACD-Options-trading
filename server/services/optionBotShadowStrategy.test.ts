@@ -258,3 +258,83 @@ test('OPTION replay preserves the fallback clock when no eligible contracts are 
   assert.equal(replay.matched, true);
   assert.deepEqual(replay.result, journalResult);
 });
+
+
+test('OPTION shadow proposes risk-reducing profit exits and working-order cancellation without side effects', async () => {
+  const position = {
+    asset_id: 'option-asset-1',
+    symbol: 'AAPL261218P00180000',
+    qty: -1,
+    side: 'short',
+    avg_entry_price: 2.5,
+    current_price: 0.5,
+    market_value: -50,
+    cost_basis: 250,
+    unrealized_pl: 200,
+    unrealized_plpc: 80,
+  };
+  const workingOrder = {
+    id: 'working-order-1',
+    client_order_id: 'working-intent-1',
+    symbol: position.symbol,
+    asset_class: 'us_option',
+    side: 'buy',
+    qty: 1,
+    filled_qty: 0,
+    status: 'new',
+  };
+  const strategy = createOptionBotShadowStrategy({
+    getOverview: async () => overview({ optionPositions: [position], orders: [workingOrder] }),
+    getOptionContracts: async () => { throw new Error('No new contract query expected for an open underlying.'); },
+    getOptionSnapshots: async () => { throw new Error('No quote query expected when there are no new contracts.'); },
+    getMarketHealth: async () => null,
+    now: () => nowMs,
+  });
+  const result = await strategy.evaluate({
+    symbols: ['AAPL'],
+    profitTakePercent: 75,
+    maxOpenPositions: 2,
+  });
+  assert.equal(result.status, 'EVALUATED');
+  assert.equal(result.decisions!.positionsToClose.length, 1);
+  assert.equal(result.decisions!.positionsToClose[0].symbol, position.symbol);
+  assert.equal(result.decisions!.positionsToClose[0].closeSide, 'buy');
+  assert.equal(result.decisions!.positionsToClose[0].reason, 'PROFIT_TARGET');
+  assert.deepEqual(result.decisions!.positionsToClose[0].cancelOrderIds, ['working-order-1']);
+  assert.equal(result.execution.ordersSubmitted, 0);
+  assert.equal(result.execution.brokerSideEffects, false);
+
+  const replayInputs = result.replayInputs!;
+  const { replayInputs: _replayInputs, ...journalResult } = result;
+  const record = {
+    startedAt: result.startedAt,
+    resultDigest: digestShadowInput(journalResult),
+    result: journalResult,
+  };
+  const replay = await replayOptionShadowRun(record, replayInputs as any);
+  assert.equal(replay.matched, true);
+  assert.deepEqual(replay.result, journalResult);
+});
+
+test('OPTION shadow applies single-trade risk before proposing a short-put entry', async () => {
+  const highRiskContract = {
+    ...contract,
+    symbol: 'AAPL261218P00180000',
+    name: 'AAPL 2026-12-18 180 Put',
+    strike_price: 180,
+  };
+  const highRiskQuote = { ...quote, symbol: highRiskContract.symbol };
+  const strategy = createOptionBotShadowStrategy({
+    getOverview: async () => overview(),
+    getOptionContracts: async () => [highRiskContract],
+    getOptionSnapshots: async () => ({ feed: 'opra', fetchedAt, snapshots: [highRiskQuote] }),
+    getMarketHealth: async () => null,
+    now: () => nowMs,
+  });
+  const result = await strategy.evaluate({ symbols: ['AAPL'] });
+  assert.equal(result.status, 'EVALUATED');
+  assert.equal(result.decisions!.candidateEntries.length, 0);
+  assert.ok(result.decisions!.skippedByRiskGates.length > 0);
+  assert.equal(result.execution.ordersSubmitted, 0);
+  assert.equal(result.execution.brokerSideEffects, false);
+});
