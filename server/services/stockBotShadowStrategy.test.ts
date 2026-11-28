@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createStockBotShadowStrategy } from './stockBotShadowStrategy.ts';
+import { replayStockShadowRun } from './stockBotShadowReplay.ts';
+import { digestShadowInput } from './shadowInputManifest.ts';
 
 const candles = Array.from({ length: 80 }, (_, index) => ({
   timestamp: 1_700_000_000 + index * 86_400,
@@ -82,7 +84,7 @@ test('stock shadow strategy evaluates only normalized symbols and remains read-o
   assert.equal(result.configDigest.length, 64);
   assert.equal(result.inputManifest!.schemaVersion, 1);
   assert.equal(result.inputManifest!.assetClass, 'STOCK');
-  assert.equal(result.inputManifest!.strategyVersion, 'SERVER_STOCK_SHADOW_V1');
+  assert.equal(result.inputManifest!.strategyVersion, 'SERVER_STOCK_SHADOW_V2');
   assert.equal(result.inputManifest!.configDigest, result.configDigest);
   assert.equal(result.inputManifest!.marketDataDigest.length, 64);
   assert.equal(result.inputManifest!.brokerSnapshotDigest.length, 64);
@@ -162,4 +164,82 @@ test('stock input manifest fingerprints queue and active-memory inputs omitted b
   assert.notEqual(baseline.inputManifest!.configDigest, queued.inputManifest!.configDigest);
   assert.notEqual(baseline.inputManifest!.configDigest, memory.inputManifest!.configDigest);
   assert.equal(baseline.inputManifest!.marketDataDigest, queued.inputManifest!.marketDataDigest);
+});
+
+
+test('STOCK shadow replay reproduces the exact journaled result from its immutable snapshot', async () => {
+  const base = Date.parse('2026-11-28T12:00:00.000Z');
+  const times = [base, base + 1_000, base + 2_000, base + 3_000, base + 4_000, base + 5_000];
+  let clockIndex = 0;
+  const strategy = createStockBotShadowStrategy({
+    getOverview: async () => overview(),
+    fetchCandles: async () => candles,
+    getMarketHealth: async () => null,
+    now: () => times[clockIndex++],
+  });
+  const evaluated = await strategy.evaluate({
+    symbols: ['AAPL'],
+    maxOpenPositions: 3,
+    riskPerTradePercent: 1,
+  });
+  assert.equal(evaluated.status, 'EVALUATED');
+  const replayInputs = evaluated.replayInputs!;
+  const { replayInputs: _replayInputs, ...journalResult } = evaluated;
+  const record = {
+    startedAt: evaluated.startedAt,
+    resultDigest: digestShadowInput(journalResult),
+    result: journalResult,
+  };
+  const replay = await replayStockShadowRun(record, replayInputs as any);
+  assert.equal(replay.matched, true);
+  assert.equal(replay.replayResultDigest, record.resultDigest);
+  assert.deepEqual(replay.result, journalResult);
+
+  const tamperedSnapshot = structuredClone(replayInputs) as any;
+  tamperedSnapshot.marketData.evaluationTimes.candidateNowMs += 1;
+  await assert.rejects(
+    () => replayStockShadowRun(record, tamperedSnapshot),
+    /failed integrity verification/,
+  );
+
+  const alteredJournalResult = {
+    ...journalResult,
+    decisions: {
+      ...(journalResult.decisions as any),
+      ordersToPlace: [{ symbol: 'MSFT', side: 'buy' }],
+    },
+  };
+  const alteredRecord = {
+    ...record,
+    result: alteredJournalResult,
+    resultDigest: digestShadowInput(alteredJournalResult),
+  };
+  const mismatch = await replayStockShadowRun(alteredRecord, replayInputs as any);
+  assert.equal(mismatch.matched, false);
+});
+
+
+test('STOCK replay preserves recorded per-symbol provider failures without refetching', async () => {
+  const base = Date.parse('2026-11-28T12:00:00.000Z');
+  const times = [base, base + 1_000, base + 2_000, base + 3_000];
+  let clockIndex = 0;
+  const strategy = createStockBotShadowStrategy({
+    getOverview: async () => overview(),
+    fetchCandles: async () => { throw new Error('provider timeout'); },
+    getMarketHealth: async () => null,
+    now: () => times[clockIndex++],
+  });
+  const evaluated = await strategy.evaluate({ symbols: ['AAPL'] });
+  assert.equal(evaluated.status, 'EVALUATED');
+  assert.deepEqual(evaluated.scan.errors, [{ symbol: 'AAPL', error: 'provider timeout' }]);
+  const replayInputs = evaluated.replayInputs!;
+  const { replayInputs: _replayInputs, ...journalResult } = evaluated;
+  const record = {
+    startedAt: evaluated.startedAt,
+    resultDigest: digestShadowInput(journalResult),
+    result: journalResult,
+  };
+  const replay = await replayStockShadowRun(record, replayInputs as any);
+  assert.equal(replay.matched, true);
+  assert.deepEqual(replay.result, journalResult);
 });

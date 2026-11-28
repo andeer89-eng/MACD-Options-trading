@@ -38,4 +38,7 @@ This slice captures and verifies replay inputs; it does not yet execute determin
 
 ## Deterministic replay status
 
-OPTION replay verification is available at `GET /api/alpaca/bot/cycles/OPTION/shadow/{runId}/replay/verify`. It re-runs the supported short-put evaluator with the captured timestamps and compares the canonical result SHA-256 with the immutable journal. HTTP 200 means exact match; HTTP 409 means the replay output differs. STOCK snapshot retrieval is available, but deterministic STOCK re-execution is still pending. Neither path submits or cancels broker orders.
+OPTION replay verification is available at `GET /api/alpaca/bot/cycles/OPTION/shadow/{runId}/replay/verify`. It re-runs the supported short-put evaluator with the captured timestamps and compares the canonical result SHA-256 with the immutable journal. HTTP 200 means exact match; HTTP 409 means the replay output differs. STOCK and OPTION deterministic replay verification are both available. Neither path submits or cancels broker orders.
+
+
+STOCK deterministic replay verification is available at `GET /api/alpaca/bot/cycles/STOCK/shadow/{runId}/replay/verify` for strategy version SERVER_STOCK_SHADOW_V2. OPTION verification is available at the corresponding OPTION path for SERVER_OPTION_SHADOW_V1. Both endpoints are owner-authenticated, read-only, and compare canonical result digests; HTTP 200 means MATCH and HTTP 409 means MISMATCH.

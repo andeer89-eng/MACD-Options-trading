@@ -9,6 +9,7 @@ import { getBotOrderBlockReason, getBotOptionCapabilityViolation } from '../serv
 import { ExecutionLedgerConflictError, ExecutionLedgerUnavailableError } from '../services/executionLedger.ts';
 import { createOrderIntent, OrderIntentValidationError, type OrderIntentSource } from '../services/orderIntent.ts';
 import { replayOptionShadowRun } from '../services/optionBotShadowReplay.ts';
+import { replayStockShadowRun } from '../services/stockBotShadowReplay.ts';
 type ExecutionLedger = ReturnType<typeof createExecutionLedger>;
 type StockBotShadowRunner = (ownerId: string, portfolio: any) => Promise<any>;
 type OptionBotShadowRunner = (ownerId: string, portfolio: any) => Promise<any>;
@@ -232,23 +233,28 @@ export function createAlpacaRouter(
       res.status(400).json({ error: 'runId is invalid.', mode: 'PAPER' });
       return;
     }
-    if (botId !== 'OPTION') {
-      res.status(501).json({ error: 'Deterministic replay is not yet available for STOCK.', mode: 'PAPER' });
-      return;
-    }
     try {
-      const replay = await executionLedger.getBotShadowReplayInputs(ownerId, 'OPTION', runId);
+      const replay = await executionLedger.getBotShadowReplayInputs(ownerId, botId, runId);
       if (!replay) {
-        res.status(404).json({ error: 'OPTION shadow replay snapshot was not found for this owner and run.', mode: 'PAPER' });
+        res.status(404).json({ error: 'Shadow replay snapshot was not found for this owner and run.', mode: 'PAPER' });
         return;
       }
-      const verification = await replayOptionShadowRun(
-        replay.record as any,
-        replay.inputSnapshot as any,
-      );
+      const supportedVersion = botId === 'OPTION' ? 'SERVER_OPTION_SHADOW_V1' : 'SERVER_STOCK_SHADOW_V2';
+      if (replay.inputSnapshot.strategyVersion !== supportedVersion) {
+        res.status(422).json({
+          error: 'This historical shadow run uses an unsupported replay strategy version.',
+          supportedVersion,
+          recordedVersion: replay.inputSnapshot.strategyVersion,
+          mode: 'PAPER',
+        });
+        return;
+      }
+      const verification = botId === 'OPTION'
+        ? await replayOptionShadowRun(replay.record as any, replay.inputSnapshot as any)
+        : await replayStockShadowRun(replay.record as any, replay.inputSnapshot as any);
       res.status(verification.matched ? 200 : 409).json({
         mode: 'PAPER',
-        botId: 'OPTION',
+        botId,
         runId,
         status: verification.matched ? 'MATCH' : 'MISMATCH',
         matched: verification.matched,

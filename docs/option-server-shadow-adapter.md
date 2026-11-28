@@ -53,6 +53,5 @@ OPTION now supports owner-authenticated read-only verification at `GET /api/alpa
 
 ## Next steps
 
-1. Implement deterministic STOCK replay, including injected time for all legacy equity-position/session helpers.
-2. Add browser/server decision parity reporting for the supported short-put subset.
-3. Extend lifecycle modeling for exits, expiration, assignment and exercise before considering autonomous execution.
+1. Add browser/server decision parity reporting for the supported short-put subset.
+2. Extend lifecycle modeling for exits, expiration, assignment and exercise before considering autonomous execution.

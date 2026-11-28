@@ -27,7 +27,7 @@ export interface StockBotShadowPortfolio {
   masterPlanSettings?: Record<string, unknown>;
 }
 
-function selectClosedValidDailyCandles(input: unknown, nowMs: number): any[] {
+export function selectClosedValidDailyCandles(input: unknown, nowMs: number): any[] {
   if (!Array.isArray(input)) return [];
   const oneDayMs = 24 * 60 * 60 * 1000;
   const closed = input.filter((candle) => {
@@ -97,16 +97,20 @@ export function createStockBotShadowStrategy(deps: StockBotShadowDependencies) {
 
     const symbols = normalizeSymbols(portfolio.symbols);
     const scanErrors: Array<{ symbol: string; error: string }> = [];
-    const marketDataEvidence = new Map<string, { symbol: string; sector: string; candleCount: number; firstTimestamp: number; lastTimestamp: number; candleAsOfMs: number; fetchedAtMs: number; candles: any[] }>();
+    const symbolResults = new Map<string, Record<string, unknown>>();
     const marketItems = (await Promise.all(symbols.map(async (symbol) => {
+      let candleAsOfMs: number | undefined;
+      let candles: any[] = [];
       try {
         throwIfAborted();
         const rawCandles = await deps.fetchCandles(symbol);
         throwIfAborted();
-        const candleAsOfMs = now();
-        const candles = selectClosedValidDailyCandles(rawCandles, candleAsOfMs);
+        candleAsOfMs = now();
+        candles = selectClosedValidDailyCandles(rawCandles, candleAsOfMs);
         if (candles.length < 30) {
-          scanErrors.push({ symbol, error: 'INSUFFICIENT_CANDLES' });
+          const error = 'INSUFFICIENT_CANDLES';
+          scanErrors.push({ symbol, error });
+          symbolResults.set(symbol, { symbol, status: 'ERROR', error, candleAsOfMs, candles });
           return null;
         }
         const indicators = calculateIndicators(candles);
@@ -116,8 +120,9 @@ export function createStockBotShadowStrategy(deps: StockBotShadowDependencies) {
         const fetchedAtMs = now();
         const universeItem = SP500_UNIVERSE.find((item) => item.symbol === symbol);
         const sector = universeItem?.sector || 'ETFs & Index';
-        marketDataEvidence.set(symbol, {
+        symbolResults.set(symbol, {
           symbol,
+          status: 'EVALUATED',
           sector,
           candleCount: candles.length,
           firstTimestamp: Number(candles[0].timestamp),
@@ -136,9 +141,13 @@ export function createStockBotShadowStrategy(deps: StockBotShadowDependencies) {
           fetchedAtMs,
         };
       } catch (error) {
-        scanErrors.push({
+        const errorMessage = error instanceof Error ? error.message.slice(0, 240) : 'MARKET_DATA_ERROR';
+        scanErrors.push({ symbol, error: errorMessage });
+        symbolResults.set(symbol, {
           symbol,
-          error: error instanceof Error ? error.message.slice(0, 240) : 'MARKET_DATA_ERROR',
+          status: 'ERROR',
+          error: errorMessage,
+          ...(candleAsOfMs !== undefined ? { candleAsOfMs, candles } : {}),
         });
         return null;
       }
@@ -191,13 +200,13 @@ export function createStockBotShadowStrategy(deps: StockBotShadowDependencies) {
     const brokerSnapshotInput = buildShadowBrokerSnapshot(overview, 'STOCK');
     const marketDataInput = {
       provider: 'YAHOO_FINANCE',
-      symbols: symbols.map((symbol) => marketDataEvidence.get(symbol)).filter((item) => item !== undefined),
-      errors: [...scanErrors].sort((a, b) => a.symbol.localeCompare(b.symbol)),
+      symbols: symbols.map((symbol) => symbolResults.get(symbol)).filter((item) => item !== undefined),
+      errors: [...scanErrors],
       evaluationTimes: { riskNowMs, candidateNowMs },
     };
     const inputManifest = createShadowInputManifest({
       assetClass: 'STOCK',
-      strategyVersion: 'SERVER_STOCK_SHADOW_V1',
+      strategyVersion: 'SERVER_STOCK_SHADOW_V2',
       capturedAt,
       config: configInput,
       brokerSnapshot: brokerSnapshotInput,
@@ -206,7 +215,7 @@ export function createStockBotShadowStrategy(deps: StockBotShadowDependencies) {
     });
     const replayInputs = buildShadowReplayInputs({
       assetClass: 'STOCK',
-      strategyVersion: 'SERVER_STOCK_SHADOW_V1',
+      strategyVersion: 'SERVER_STOCK_SHADOW_V2',
       capturedAt,
       config: configInput,
       brokerSnapshot: brokerSnapshotInput,
@@ -219,7 +228,7 @@ export function createStockBotShadowStrategy(deps: StockBotShadowDependencies) {
       mode: 'SHADOW' as const,
       status: 'EVALUATED' as const,
       assetClass: 'STOCK' as const,
-      source: 'SERVER_STOCK_SHADOW_V1' as const,
+      source: 'SERVER_STOCK_SHADOW_V2' as const,
       startedAt: new Date(startedAt).toISOString(),
       completedAt: new Date(completedAt).toISOString(),
       durationMs: Math.max(0, completedAt - startedAt),

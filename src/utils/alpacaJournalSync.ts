@@ -615,9 +615,9 @@ export function mapAlpacaOrdersToJournalEntries(
 export function alpacaPositionsToAutomatedPositions(
   equityPositions: AlpacaPositionDTO[],
   orders: AlpacaOrderDTO[],
-  scannerResults: any[] = []
+  scannerResults: any[] = [],
+  asOf: Date = new Date()
 ): AutomatedPosition[] {
-  const now = new Date();
   return equityPositions.map((pos) => {
     const scanMatch = scannerResults.find((r) => r.symbol === pos.symbol);
     const matchingOrder = orders.find(
@@ -631,7 +631,7 @@ export function alpacaPositionsToAutomatedPositions(
     const stopLoss = isBull ? Math.max(0.01, Number((entryPrice - stopDist).toFixed(2))) : Number((entryPrice + stopDist).toFixed(2));
     const target1 = isBull ? Number((entryPrice + stopDist * 1.5).toFixed(2)) : Number((entryPrice - stopDist * 1.5).toFixed(2));
     const target2 = isBull ? Number((entryPrice + stopDist * 2.8).toFixed(2)) : Number((entryPrice - stopDist * 2.8).toFixed(2));
-    const entryDate = matchingOrder?.filled_at ? matchingOrder.filled_at.slice(0, 10) : now.toISOString().slice(0, 10);
+    const entryDate = matchingOrder?.filled_at ? matchingOrder.filled_at.slice(0, 10) : asOf.toISOString().slice(0, 10);
     const absQty = Math.abs(pos.qty);
 
     return {
@@ -660,7 +660,7 @@ export function alpacaPositionsToAutomatedPositions(
       trancheStage: 1,
       reasonOpened: `Live Alpaca Paper position (${pos.side.toUpperCase()} ${absQty} shares @ avg $${entryPrice.toFixed(2)}, Order ${matchingOrder?.id?.slice(0, 8) || 'API'}).`,
       cboeConfluence: evaluateCboeOptionsConfluence(pos.symbol, pos.current_price, isBull ? 'BULLISH' : 'BEARISH'),
-      executionSession: getTradeExecutionRegime(pos.symbol, now).regime,
+      executionSession: getTradeExecutionRegime(pos.symbol, asOf).regime,
     };
   });
 }
@@ -914,7 +914,9 @@ export function selectAlpacaEquityCandidates(
   }
 
   // Evaluate open Alpaca equity positions against ATR stop / T2 target exits + queued opposite reversals
-  const heldPositions = alpacaPositionsToAutomatedPositions(overview.equityPositions, overview.orders, effectiveMarketItems);
+  const heldPositions = alpacaPositionsToAutomatedPositions(
+    overview.equityPositions, overview.orders, effectiveMarketItems, new Date(options?.nowMs ?? Date.now()),
+  );
   for (const pos of heldPositions) {
     const isBull = pos.direction === 'BULLISH';
     const hitStop = isBull ? pos.currentPrice <= pos.stopLoss : pos.currentPrice >= pos.stopLoss;
