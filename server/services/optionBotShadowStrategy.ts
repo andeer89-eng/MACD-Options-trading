@@ -339,7 +339,7 @@ export function createOptionBotShadowStrategy(deps: OptionBotShadowDependencies)
     });
     const replayInputs = buildShadowReplayInputs({
       assetClass: 'OPTION',
-      strategyVersion: 'SERVER_OPTION_SHADOW_V1',
+      strategyVersion: 'SERVER_OPTION_SHADOW_V2',
       capturedAt,
       config: configInput,
       brokerSnapshot: brokerSnapshotInput,
