@@ -79,6 +79,7 @@ import {
 import { useAlpacaPaper } from '../hooks/useAlpacaPaper';
 import { useMarketHealth } from '../hooks/useMarketHealth';
 import { fetchJsonSafe } from '../utils/safeFetchJson';
+import { auth } from '../lib/firebase';
 import {
   ActiveMemoryState,
   RegimePerformanceStat,
@@ -133,6 +134,9 @@ export const AutomatedPortfolioManager: React.FC<AutomatedPortfolioManagerProps>
   const [hoveredPointIndex, setHoveredPointIndex] = useState<number | null>(null);
   const [lastCycleMessage, setLastCycleMessage] = useState<string | null>(null);
   const [isCycleRunning, setIsCycleRunning] = useState(false);
+  const [isServerShadowRunning, setIsServerShadowRunning] = useState(false);
+  const [serverShadowResult, setServerShadowResult] = useState<any | null>(null);
+  const [serverShadowError, setServerShadowError] = useState<string | null>(null);
   const [isSynthesizingMemory, setIsSynthesizingMemory] = useState(false);
   const [logFilter, setLogFilter] = useState<'ALL' | 'OPEN' | 'PARTIAL_EXIT' | 'FULL_EXIT' | 'STOP_LOSS'>('ALL');
   const [showResetMemoryConfirm, setShowResetMemoryConfirm] = useState(false);
@@ -562,6 +566,70 @@ export const AutomatedPortfolioManager: React.FC<AutomatedPortfolioManagerProps>
     }
   };
 
+  // Persist current STOCK strategy settings and request a read-only server-side shadow evaluation.
+  const handleRunServerShadow = async () => {
+    if (!isAlpacaConnected || isServerShadowRunning) return;
+    setIsServerShadowRunning(true);
+    setServerShadowError(null);
+    try {
+      await auth.authStateReady();
+      const user = auth.currentUser;
+      if (!user) throw new Error('Sign in with an authorized account to run the STOCK server shadow cycle.');
+      const headers = {
+        Authorization: `Bearer ${await user.getIdToken()}`,
+        'Content-Type': 'application/json',
+      };
+      const configuredSymbols = (scannerResultsRef.current || [])
+        .map((item: any) => String(item?.symbol || '').trim().toUpperCase())
+        .filter((symbol: string) => /^[A-Z][A-Z0-9.\\-]{0,9}$/.test(symbol));
+      const portfolio = {
+        riskPerTradePercent: Number(accountRef.current.riskPerTradePercent),
+        maxOpenPositions: Number(accountRef.current.maxOpenPositions),
+        masterPlanSettings: loadSettings(),
+        symbols: [...new Set(configuredSymbols.length ? configuredSymbols : [
+          'AAPL', 'NVDA', 'MSFT', 'AMZN', 'GOOGL', 'META', 'TSLA', 'JPM', 'LLY', 'XOM', 'SPY', 'AMD', 'AVGO',
+        ])].slice(0, 50),
+        queuedCandidates: loadBotCandidateQueue().slice(0, 50),
+      };
+      const stored = await fetchJsonSafe<{ state?: { version?: number } }>(
+        '/api/alpaca/bot/portfolio/STOCK',
+        { headers, retryOnHtml: false }
+      );
+      if (!stored.ok || !Number.isInteger(stored.data?.state?.version)) {
+        throw new Error(stored.error || 'Unable to load the persisted STOCK portfolio version.');
+      }
+      const saved = await fetchJsonSafe<{ state?: { version?: number } }>(
+        '/api/alpaca/bot/portfolio/STOCK',
+        {
+          method: 'PUT',
+          headers,
+          body: JSON.stringify({
+            expectedVersion: stored.data!.state!.version,
+            portfolio,
+          }),
+          retryOnHtml: false,
+        }
+      );
+      if (!saved.ok) throw new Error(saved.error || 'Unable to persist STOCK shadow settings.');
+      const shadow = await fetchJsonSafe<{ cycle?: { status?: string; value?: { result?: any } } }>(
+        '/api/alpaca/bot/cycles/STOCK/shadow',
+        { method: 'POST', headers, retryOnHtml: false }
+      );
+      if (!shadow.ok) throw new Error(shadow.error || 'STOCK server shadow evaluation failed.');
+      const result = shadow.data?.cycle?.value?.result || null;
+      setServerShadowResult(result);
+      setLastCycleMessage(
+        result?.status === 'BLOCKED'
+          ? `STOCK server shadow blocked: ${result.reason || 'safety gate'}.`
+          : `STOCK server shadow completed: ${result?.decisions?.ordersToPlace?.length || 0} entry proposal(s), read-only.`
+      );
+    } catch (error) {
+      setServerShadowError(error instanceof Error ? error.message : 'STOCK server shadow evaluation failed.');
+    } finally {
+      setIsServerShadowRunning(false);
+    }
+  };
+
   // Toggle Auto-Pilot
   const handleToggleAutoPilot = () => {
     setAccount((prev) => ({
@@ -817,6 +885,17 @@ export const AutomatedPortfolioManager: React.FC<AutomatedPortfolioManagerProps>
             </button>
 
             <button
+              onClick={handleRunServerShadow}
+              disabled={isServerShadowRunning || !isAlpacaConnected}
+              data-testid="stock-server-shadow-button"
+              className="px-3.5 py-2.5 bg-sky-700 hover:bg-sky-600 disabled:opacity-50 text-white font-semibold rounded-xl text-xs border border-sky-500/40 transition flex items-center space-x-2"
+              title="Persist STOCK settings and run a server-side, read-only shadow evaluation"
+            >
+              <Activity className={`w-3.5 h-3.5 ${isServerShadowRunning ? 'animate-pulse' : ''}`} />
+              <span>{isServerShadowRunning ? 'Evaluating Shadow...' : 'Run Server Shadow'}</span>
+            </button>
+
+            <button
               onClick={() => refreshAlpaca()}
               className="px-3.5 py-2.5 bg-zinc-800 hover:bg-zinc-700 text-zinc-200 hover:text-white font-medium rounded-xl text-xs border border-zinc-700 transition flex items-center space-x-1.5 shadow-sm"
               title="Refresh Alpaca Paper balances, positions, and sync fills to Trade Journal"
@@ -857,6 +936,38 @@ export const AutomatedPortfolioManager: React.FC<AutomatedPortfolioManagerProps>
                 {overview?.message || alpacaError || 'Configure APCA_API_KEY_ID, APCA_API_SECRET_KEY, and APCA_API_BASE_URL=https://paper-api.alpaca.markets in server .env to enable Paper trading and live history sync.'}
               </p>
             </div>
+          </div>
+        )}
+
+        {serverShadowError && (
+          <div data-testid="stock-server-shadow-error" className="mt-4 p-3 rounded-lg bg-rose-950/50 border border-rose-500/40 text-rose-200 text-xs">
+            STOCK server shadow error: {serverShadowError}
+          </div>
+        )}
+
+        {serverShadowResult && (
+          <div data-testid="stock-server-shadow-result" className="mt-4 p-3.5 rounded-xl bg-sky-950/30 border border-sky-500/30 space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="text-xs font-bold text-sky-200">Server-Side STOCK Shadow · Read Only</div>
+              <div className="text-[10px] font-mono text-sky-300">{serverShadowResult.status} · {serverShadowResult.marketDataSource || 'Market data'}</div>
+            </div>
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
+              <div><span className="text-zinc-400">Symbols scanned</span><div className="text-white font-mono">{serverShadowResult.scan?.evaluatedSymbols ?? 0}</div></div>
+              <div><span className="text-zinc-400">Entry proposals</span><div className="text-white font-mono">{serverShadowResult.decisions?.ordersToPlace?.length ?? 0}</div></div>
+              <div><span className="text-zinc-400">Portfolio risk</span><div className="text-white font-mono">{serverShadowResult.risk?.status || '—'}</div></div>
+              <div><span className="text-zinc-400">Orders submitted</span><div className="text-emerald-300 font-mono">{serverShadowResult.execution?.ordersSubmitted ?? 0}</div></div>
+            </div>
+            {Array.isArray(serverShadowResult.decisions?.ordersToPlace) && serverShadowResult.decisions.ordersToPlace.length > 0 && (
+              <div className="space-y-1">
+                {serverShadowResult.decisions.ordersToPlace.slice(0, 8).map((candidate: any) => (
+                  <div key={candidate.symbol} className="flex flex-wrap justify-between gap-2 text-[11px] text-zinc-200 border-t border-sky-500/15 pt-1.5">
+                    <span className="font-mono">{candidate.symbol} · {candidate.setupType || candidate.strategy || 'Entry candidate'}</span>
+                    <span className="font-mono">{candidate.entryPrice ? `Entry ${Number(candidate.entryPrice).toFixed(2)}` : 'Entry price pending'}</span>
+                  </div>
+                ))}
+              </div>
+            )}
+            <div className="text-[10px] text-zinc-400">Shadow proposals only. No orders, cancellations, or position changes were sent to Alpaca.</div>
           </div>
         )}
 
