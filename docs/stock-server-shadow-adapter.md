@@ -31,6 +31,10 @@ It loads the owner's persisted STOCK portfolio configuration, acquires the owner
 - No browser bot scheduler is removed or activated/deactivated by this change.
 - This is not yet a replacement for the browser bot and is not a production auto-trading release.
 
+## Durable shadow run journal
+
+Every completed STOCK shadow cycle is persisted as an immutable, owner-scoped Firestore run record. The record captures the portfolio schema version, lease fencing token, strategy source, start/completion timestamps, configuration digest when available, and SHA-256 digest of the canonical result payload. The authenticated history endpoint is `GET /api/alpaca/bot/cycles/STOCK/shadow?limit=20` (bounded to 100 records). A failed journal write fails the request rather than returning an unaudited successful cycle.
+
 ## Known validation boundary
 
 The first adapter uses the existing client-side candidate selector as a shared pure decision function. Its dependencies include the existing portfolio configuration schema, queued candidates and active memory. The server currently reads the persisted portfolio snapshot; it does not yet persist all browser-only queue/memory inputs or guarantee exact parity of every legacy localStorage-derived field. Those need explicit schema ownership and parity tests before shadow comparison can be used as a release gate.
@@ -40,7 +44,6 @@ Yahoo Finance is treated as a non-contractual market-data source. The conservati
 ## Next steps
 
 1. Persist and version all STOCK strategy inputs, candidate queues and active-memory state on the server.
-2. Add shadow decision journal with deterministic input/output hashes and replay.
-3. Add side-by-side browser-vs-server decision parity reporting.
-4. Build the separate OPTION short-put shadow adapter with live bid/ask/Greeks freshness checks.
-5. Only after shadow validation, implement final broker submission fencing and migrate the decision pipeline behind the server-side order-intent state machine.
+2. Add side-by-side browser-vs-server decision parity reporting and deterministic replay from versioned inputs.
+3. Validate persisted STOCK settings, candidate queues and active-memory state against browser decisions.
+4. Only after shadow validation, implement final broker submission fencing and migrate the decision pipeline behind the server-side order-intent state machine.
