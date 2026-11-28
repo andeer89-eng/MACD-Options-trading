@@ -41,6 +41,10 @@ Each evaluated run includes an inputManifest with schemaVersion 1, the strategy 
 
 The manifest stores digests and metadata, not the raw broker or market-data payloads. It therefore proves whether two runs used identical input domains but is not yet sufficient for deterministic replay. The next slice must persist bounded, sanitized input snapshots and implement a replay evaluator before browser/server parity can become a release gate.
 
+## Replay snapshot
+
+Each evaluated STOCK cycle stores its sanitized, versioned configuration, exact validated daily candles, whitelisted broker risk inputs, market-health input, and evaluation timestamps in immutable Firestore chunks. The owner-authenticated replay-input endpoint is documented in `docs/shadow-replay-snapshots.md`. The snapshot is integrity-verified on write/read; deterministic re-execution is the next milestone.
+
 ## Known validation boundary
 
 The first adapter uses the existing client-side candidate selector as a shared pure decision function. Its dependencies include the existing portfolio configuration schema, queued candidates and active memory. The server currently reads the persisted portfolio snapshot; it does not yet persist all browser-only queue/memory inputs or guarantee exact parity of every legacy localStorage-derived field. Those need explicit schema ownership and parity tests before shadow comparison can be used as a release gate.
@@ -49,7 +53,6 @@ Yahoo Finance is treated as a non-contractual market-data source. The conservati
 
 ## Next steps
 
-1. Persist bounded, sanitized immutable broker and market-data input snapshots keyed by the input manifest.
-2. Add deterministic replay from those versioned snapshots.
-3. Add side-by-side browser-vs-server decision parity reporting and validate settings, queues and active memory.
-4. Only after shadow validation, implement final broker submission fencing and migrate the decision pipeline behind the server-side order-intent state machine.
+1. Extract a pure STOCK evaluateFromSnapshot function and prove replay result hashes match the original journal.
+2. Add side-by-side browser-vs-server decision parity reporting and validate settings, queues and active memory.
+3. Only after shadow validation, implement final broker submission fencing and migrate the decision pipeline behind the server-side order-intent state machine.
