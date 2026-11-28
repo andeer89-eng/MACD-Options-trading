@@ -200,14 +200,14 @@ test('OPTION shadow replay reproduces the exact journaled result from its immuta
     resultDigest: digestShadowInput(journalResult),
     result: journalResult,
   };
-  const replay = await replayOptionShadowRun(record, replayInputs);
+  const replay = await replayOptionShadowRun(record, replayInputs as any);
   assert.equal(replay.matched, true);
   assert.equal(replay.replayResultDigest, record.resultDigest);
   assert.deepEqual(replay.result, journalResult);
 
   const tamperedSnapshot = structuredClone(replayInputs) as any;
   tamperedSnapshot.marketData.snapshots[0].bidPrice = 1.0;
-  const tamperedReplay = await replayOptionShadowRun(record, tamperedSnapshot);
+  const tamperedReplay = await replayOptionShadowRun(record, tamperedSnapshot as any);
   assert.equal(tamperedReplay.matched, false);
   assert.notEqual(tamperedReplay.replayResultDigest, record.resultDigest);
 });
