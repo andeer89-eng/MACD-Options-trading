@@ -32,13 +32,13 @@ The manifest stores digests and metadata, not raw broker or market-data payloads
 
 ## Replay snapshot
 
-Each evaluated OPTION cycle stores its sanitized, versioned configuration, whitelisted broker risk inputs, OCC contract directory results, OPRA quote snapshots, market-health input, and evaluation timestamps in immutable Firestore chunks. The owner-authenticated replay-input endpoint is documented in `docs/shadow-replay-snapshots.md`. The snapshot is integrity-verified on write/read; deterministic re-execution is the next milestone.
+Each evaluated OPTION cycle stores its sanitized, versioned configuration, whitelisted broker risk inputs, OCC contract directory results, OPRA quote snapshots, market-health input, and evaluation timestamps in immutable Firestore chunks. The owner-authenticated replay-input endpoint is documented in `docs/shadow-replay-snapshots.md`. The snapshot is integrity-verified on write/read and consumed by the deterministic OPTION V2 replay verifier described below.
 
 ## Current limitations
 
 - Strategy scope is short puts only; calls, spreads, collars, covered calls, and other multi-leg strategies remain unsupported by this adapter.
-- It does not yet reproduce TradingWarz setup grading, market-structure filters, or the browser bot's full learning-memory logic.
-- It does not yet produce a complete option lifecycle exit/assignment/exercise decision model.
+- It does not yet reproduce TradingWarz setup grading, underlying market-structure filters, or the browser bot's full learning-memory logic; `tradingWarzStrictFilter` is captured but not yet applied by the server engine.
+- Profit-target and expiry exits are proposed, but full OCC lifecycle handling for assignment, exercise, early exercise, and resulting equity positions remains incomplete.
 - The adapter depends on Alpaca OPRA snapshots and the current Alpaca contract directory. Missing/invalid quote data is rejected rather than replaced with indicative or Yahoo data.
 - This is a shadow-evaluation slice, not authorization to run autonomous OPTION execution.
 
@@ -47,11 +47,15 @@ Each evaluated OPTION cycle stores its sanitized, versioned configuration, white
 Unit tests cover Paper unavailability, incomplete broker history, OPRA-only quote selection, fresh quote requirements, authenticated owner-scoped portfolio loading, and the OPTION lease namespace. The standard P0, P1.4 portfolio-risk, and options-accounting workflows remain mandatory before merge.
 
 
+## Exit and entry risk gates
+
+OPTION shadow V2 now emits read-only exit proposals for positions reaching the configured profit-take threshold or expiration. Each proposal includes close side, quantity, reason, and working-order IDs that must be cancelled before close. These exits are risk-reducing and are not blocked by entry-risk halts. New short-put entries must pass both a proposed-portfolio risk evaluation and `evaluateShortPutOrderRisk` before appearing in `candidateEntries`.
+
 ## Deterministic replay
 
-OPTION now supports owner-authenticated read-only verification at `GET /api/alpaca/bot/cycles/OPTION/shadow/{runId}/replay/verify`. The replay reconstructs the original clock sequence and re-runs the supported short-put evaluator against the immutable broker, OCC and OPRA snapshot. It compares the canonical replay result digest with the journaled result digest; mismatches return HTTP 409 and do not trigger broker actions.
+OPTION now supports owner-authenticated read-only verification at `GET /api/alpaca/bot/cycles/OPTION/shadow/{runId}/replay/verify`. The replay reconstructs the original clock sequence and re-runs the supported short-put evaluator, including profit/expiry exit proposals and proposed-portfolio/single-trade risk gates, against the immutable broker, OCC and OPRA snapshot. It compares the canonical replay result digest with the journaled result digest; mismatches return HTTP 409 and do not trigger broker actions.
 
 ## Next steps
 
-1. Add browser/server decision parity reporting for the supported short-put subset.
-2. Extend lifecycle modeling for exits, expiration, assignment and exercise before considering autonomous execution.
+1. Add browser/server decision parity reporting for the supported short-put subset, with explicit input-equivalence checks.
+2. Extend OCC lifecycle modeling for assignment, exercise, early exercise, and resulting equity positions before considering autonomous execution.

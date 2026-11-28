@@ -6,6 +6,7 @@ import {
   alpacaOrdersToOptionsHistory,
   selectAlpacaEquityCandidates,
   alpacaPositionsToAutomatedPositions,
+  alpacaPositionsToOptionsPositions,
   type AlpacaOverviewDTO,
 } from './alpacaJournalSync.ts';
 import { DEFAULT_SETTINGS } from './masterPlanCore.ts';
@@ -14,6 +15,30 @@ import { initDefaultActiveMemory, ingestTradeEpisode } from './activeLearningEng
 import { buildEntryMarketContextFromReport } from './entryMarketContext.ts';
 
 describe('alpacaJournalSync pure logic & FIFO journal ledger mapping', () => {
+  it('uses an injected as-of time for deterministic option position expiry and entry-date projections', () => {
+    const position = {
+      asset_id: 'option-asset',
+      symbol: 'AAPL261218P00180000',
+      asset_class: 'us_option',
+      qty: -1,
+      side: 'short' as const,
+      avg_entry_price: 2.5,
+      current_price: 0.5,
+      market_value: -50,
+      cost_basis: 250,
+      unrealized_pl: 200,
+      unrealized_plpc: 80,
+      change_today: 0,
+    };
+    const asOf = new Date('2026-11-28T12:00:00.000Z').getTime();
+    const first = alpacaPositionsToOptionsPositions([position], [], 75, asOf)[0];
+    const replay = alpacaPositionsToOptionsPositions([position], [], 75, asOf)[0];
+    const later = alpacaPositionsToOptionsPositions([position], [], 75, asOf + 86_400_000)[0];
+    assert.equal(first.entryDate, '2026-11-28');
+    assert.deepEqual(replay, first);
+    assert.notEqual(later.dteDaysRemaining, first.dteDaysRemaining);
+  });
+
   it('uses an injected as-of time for deterministic Alpaca position/session projections', () => {
     const position = {
       asset_id: 'asset-aapl',
