@@ -1,4 +1,5 @@
 import { createShadowInputManifest } from './shadowInputManifest.ts';
+import { buildShadowBrokerSnapshot, buildShadowReplayInputs } from './shadowReplaySnapshot.ts';
 import {
   selectAlpacaEquityCandidates,
   type AlpacaOverviewDTO,
@@ -170,32 +171,37 @@ export function createStockBotShadowStrategy(deps: StockBotShadowDependencies) {
     const reversalRequests = risk.allowNewEntries ? candidates.reversalRequests : [];
     throwIfAborted();
     const completedAt = now();
+    const capturedAt = new Date(completedAt).toISOString();
+    const configInput = {
+      symbols,
+      maxOpenPositions,
+      riskPerTradePercent: settings.maxRiskPerTradePct,
+      masterPlanSettings: settings,
+      queuedCandidates: portfolio.queuedCandidates || [],
+      activeMemory: portfolio.activeMemory || null,
+    };
+    const brokerSnapshotInput = buildShadowBrokerSnapshot(overview, 'STOCK');
+    const marketDataInput = {
+      provider: 'YAHOO_FINANCE',
+      symbols: marketDataEvidence.sort((a, b) => a.symbol.localeCompare(b.symbol)),
+      errors: [...scanErrors].sort((a, b) => a.symbol.localeCompare(b.symbol)),
+    };
     const inputManifest = createShadowInputManifest({
       assetClass: 'STOCK',
       strategyVersion: 'SERVER_STOCK_SHADOW_V1',
-      capturedAt: new Date(completedAt).toISOString(),
-      config: {
-        symbols,
-        maxOpenPositions,
-        riskPerTradePercent: settings.maxRiskPerTradePct,
-        masterPlanSettings: settings,
-        queuedCandidates: portfolio.queuedCandidates || [],
-        activeMemory: portfolio.activeMemory || null,
-      },
-      brokerSnapshot: {
-        fetchedAt: overview.fetchedAt || null,
-        account: overview.account,
-        positions: overview.positions || [],
-        orders: overview.orders || [],
-        portfolioHistory: overview.portfolioHistory || [],
-        orderHistoryComplete: overview.orderHistoryComplete,
-        portfolioHistoryComplete: overview.portfolioHistoryComplete,
-      },
-      marketData: {
-        provider: 'YAHOO_FINANCE',
-        symbols: marketDataEvidence.sort((a, b) => a.symbol.localeCompare(b.symbol)),
-        errors: [...scanErrors].sort((a, b) => a.symbol.localeCompare(b.symbol)),
-      },
+      capturedAt,
+      config: configInput,
+      brokerSnapshot: brokerSnapshotInput,
+      marketData: marketDataInput,
+      marketHealth,
+    });
+    const replayInputs = buildShadowReplayInputs({
+      assetClass: 'STOCK',
+      strategyVersion: 'SERVER_STOCK_SHADOW_V1',
+      capturedAt,
+      config: configInput,
+      brokerSnapshot: brokerSnapshotInput,
+      marketData: marketDataInput,
       marketHealth,
     });
     const configDigest = inputManifest.configDigest;
@@ -210,6 +216,7 @@ export function createStockBotShadowStrategy(deps: StockBotShadowDependencies) {
       durationMs: Math.max(0, completedAt - startedAt),
       configDigest,
       inputManifest,
+      replayInputs,
       marketDataSource: 'YAHOO_FINANCE' as const,
       brokerSnapshotAt: String(overview.fetchedAt || ''),
       marketHealthAvailable: Boolean(marketHealth),
