@@ -144,7 +144,7 @@ test('option shadow requires fresh OPRA quotes and remains read-only', async () 
   assert.equal(result.replayInputs!.assetClass, 'OPTION');
   assert.equal((result.replayInputs!.marketData as any).snapshots.length, 1);
   assert.equal((result.replayInputs!.brokerSnapshot as any).account.account_number, undefined);
-  assert.equal(result.decisions!.candidateEntries.length, 1);
+  assert.equal(result.decisions!.candidateEntries.length, 1, JSON.stringify({ risk: result.risk, entryBlockReasons: result.decisions!.entryBlockReasons, skipped: result.decisions!.skippedByRiskGates }));
   assert.equal((result.decisions!.candidateEntries[0] as any).orderRisk.allowed, true);
   assert.ok((result.decisions!.candidateEntries[0] as any).orderRisk.maxLossPct <= 1);
 });
