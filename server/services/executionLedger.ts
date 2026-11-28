@@ -593,7 +593,7 @@ export function createExecutionLedger(options: ExecutionLedgerOptions) {
   } | null> {
     if (!/^[A-Za-z0-9_-]{1,128}$/.test(String(runId || ''))) throw new Error('Invalid shadow run ID.');
     const collection = botShadowRunsCollectionPath(ownerId, botId);
-    const runPath = '/' + collection + '/' + encodeURIComponent(runId);
+    const runPath = collection + '/' + encodeURIComponent(runId);
     const runResponse = await request(runPath);
     if (runResponse.status === 404) return null;
     if (!runResponse.ok) throw new ExecutionLedgerUnavailableError('Shadow run could not be read.');
