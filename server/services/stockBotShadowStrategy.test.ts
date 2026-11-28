@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createStockBotShadowStrategy } from './stockBotShadowStrategy.ts';
 import { replayStockShadowRun } from './stockBotShadowReplay.ts';
-import { createShadowInputManifest, digestShadowInput } from './shadowInputManifest.ts';
+import { digestShadowInput } from './shadowInputManifest.ts';
 
 const candles = Array.from({ length: 80 }, (_, index) => ({
   timestamp: 1_700_000_000 + index * 86_400,
