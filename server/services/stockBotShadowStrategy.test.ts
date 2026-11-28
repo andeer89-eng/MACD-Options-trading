@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createStockBotShadowStrategy } from './stockBotShadowStrategy.ts';
+import { replayStockShadowRun } from './stockBotShadowReplay.ts';
+import { createShadowInputManifest, digestShadowInput } from './shadowInputManifest.ts';
 
 const candles = Array.from({ length: 80 }, (_, index) => ({
   timestamp: 1_700_000_000 + index * 86_400,
@@ -162,4 +164,58 @@ test('stock input manifest fingerprints queue and active-memory inputs omitted b
   assert.notEqual(baseline.inputManifest!.configDigest, queued.inputManifest!.configDigest);
   assert.notEqual(baseline.inputManifest!.configDigest, memory.inputManifest!.configDigest);
   assert.equal(baseline.inputManifest!.marketDataDigest, queued.inputManifest!.marketDataDigest);
+});
+
+
+test('STOCK shadow replay reproduces the exact journaled result from its immutable snapshot', async () => {
+  const base = Date.parse('2026-11-28T12:00:00.000Z');
+  const times = [base, base + 1_000, base + 2_000, base + 3_000, base + 4_000, base + 5_000];
+  let clockIndex = 0;
+  const strategy = createStockBotShadowStrategy({
+    getOverview: async () => overview(),
+    fetchCandles: async () => candles,
+    getMarketHealth: async () => null,
+    now: () => times[clockIndex++],
+  });
+  const evaluated = await strategy.evaluate({
+    symbols: ['AAPL'],
+    maxOpenPositions: 3,
+    riskPerTradePercent: 1,
+  });
+  assert.equal(evaluated.status, 'EVALUATED');
+  const replayInputs = evaluated.replayInputs!;
+  const { replayInputs: _replayInputs, ...journalResult } = evaluated;
+  const record = {
+    startedAt: evaluated.startedAt,
+    resultDigest: digestShadowInput(journalResult),
+    result: journalResult,
+  };
+  const replay = await replayStockShadowRun(record, replayInputs as any);
+  assert.equal(replay.matched, true);
+  assert.equal(replay.replayResultDigest, record.resultDigest);
+  assert.deepEqual(replay.result, journalResult);
+
+  const tamperedSnapshot = structuredClone(replayInputs) as any;
+  tamperedSnapshot.marketData.evaluationTimes.candidateNowMs += 1;
+  const tamperedManifest = createShadowInputManifest({
+    assetClass: 'STOCK',
+    strategyVersion: tamperedSnapshot.strategyVersion,
+    capturedAt: tamperedSnapshot.capturedAt,
+    config: tamperedSnapshot.config,
+    brokerSnapshot: tamperedSnapshot.brokerSnapshot,
+    marketData: tamperedSnapshot.marketData,
+    marketHealth: tamperedSnapshot.marketHealth,
+  });
+  const tamperedJournalResult = {
+    ...journalResult,
+    configDigest: tamperedManifest.configDigest,
+    inputManifest: tamperedManifest,
+  };
+  const tamperedRecord = {
+    ...record,
+    result: tamperedJournalResult,
+    resultDigest: digestShadowInput(tamperedJournalResult),
+  };
+  const mismatch = await replayStockShadowRun(tamperedRecord, tamperedSnapshot);
+  assert.equal(mismatch.matched, false);
 });
