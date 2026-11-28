@@ -492,7 +492,9 @@ describe('Persistent Firestore execution ledger', () => {
     const root = 'https://firestore.googleapis.com/v1/projects/test-project/databases/(default)/documents';
     const chunkName = root + '/alpacaExecutionShadowRuns_' + ownerKey + '_STOCK/stock-replay-001/inputSnapshots/0000';
     const chunk = mock.documents.get(chunkName)!;
-    const alteredFields = { ...chunk.fields, payloadBase64: { stringValue: 'eA==' } };
+    const originalPayload = (chunk.fields.payloadBase64 as any).stringValue as string;
+    const alteredPayload = (originalPayload[0] === 'A' ? 'B' : 'A') + originalPayload.slice(1);
+    const alteredFields = { ...chunk.fields, payloadBase64: { stringValue: alteredPayload } };
     mock.documents.set(chunkName, { ...chunk, fields: alteredFields });
     await assert.rejects(
       () => ledger.getBotShadowReplayInputs('owner-a', 'STOCK', 'stock-replay-001'),
