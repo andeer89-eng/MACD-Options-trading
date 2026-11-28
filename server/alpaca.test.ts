@@ -337,24 +337,25 @@ describe('Alpaca Paper Trading Enforcement & Proxy Routes', () => {
           const key = input.ownerId + ':' + input.botId;
           const rows = shadowRuns.get(key) || [];
           if (rows.some((row: any) => row.runId === input.runId)) throw new Error('duplicate shadow run');
+          const { inputSnapshot, ...safeInput } = input;
           const record = {
-            schemaVersion: 1, ...input,
+            schemaVersion: 1, ...safeInput,
             source: input.botId === 'STOCK' ? 'SERVER_STOCK_SHADOW_V1' : 'SERVER_OPTION_SHADOW_V1',
             cycleStatus: 'COMPLETED',
             resultStatus: String(input.result?.status || 'UNKNOWN'),
             inputDigest: input.result?.configDigest || null,
             resultDigest: 'a'.repeat(64),
-            replaySnapshot: input.inputSnapshot ? { digest: 'b'.repeat(64) } : null,
+            replaySnapshot: inputSnapshot ? { digest: 'b'.repeat(64) } : null,
           };
-          rows.push(record);
+          rows.push({ record, inputSnapshot });
           shadowRuns.set(key, rows);
           return record;
         },
         listBotShadowRuns: async (ownerId: string, botId: 'STOCK' | 'OPTION', limit = 20) =>
-          (shadowRuns.get(ownerId + ':' + botId) || []).slice(-Math.max(1, Math.min(100, limit))).reverse(),
+          (shadowRuns.get(ownerId + ':' + botId) || []).slice(-Math.max(1, Math.min(100, limit))).reverse().map((row: any) => row.record),
         getBotShadowReplayInputs: async (ownerId: string, botId: 'STOCK' | 'OPTION', runId: string) => {
-          const record = (shadowRuns.get(ownerId + ':' + botId) || []).find((row: any) => row.runId === runId);
-          return record?.inputSnapshot ? { record, inputSnapshot: record.inputSnapshot } : null;
+          const row = (shadowRuns.get(ownerId + ':' + botId) || []).find((item: any) => item.record.runId === runId);
+          return row?.inputSnapshot ? { record: row.record, inputSnapshot: row.inputSnapshot } : null;
         },
         acquireTradingCycleLease: async (input: any) => {
           const key = input.ownerId + ':' + input.botId;
