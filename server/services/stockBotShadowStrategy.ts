@@ -27,7 +27,7 @@ export interface StockBotShadowPortfolio {
   masterPlanSettings?: Record<string, unknown>;
 }
 
-function selectClosedValidDailyCandles(input: unknown, nowMs: number): any[] {
+export function selectClosedValidDailyCandles(input: unknown, nowMs: number): any[] {
   if (!Array.isArray(input)) return [];
   const oneDayMs = 24 * 60 * 60 * 1000;
   const closed = input.filter((candle) => {
