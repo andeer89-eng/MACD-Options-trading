@@ -53,11 +53,15 @@ The result includes a deterministic configuration digest, broker snapshot timest
 
 This is a shadow adapter only. It does not require arming, does not place orders, and does not replace the browser strategy yet. It is the first server-side parity surface against which the current browser STOCK bot can be compared.
 
+## Durable shadow cycle journal
+
+Completed STOCK and OPTION shadow cycles are stored in separate owner-scoped Firestore collections. Each immutable run record contains the bot class, strategy source, portfolio version, lease fencing token, timestamps, result status, configuration digest (when provided), and a SHA-256 digest of the canonical result. Authenticated history endpoints are `GET /api/alpaca/bot/cycles/STOCK/shadow` and `GET /api/alpaca/bot/cycles/OPTION/shadow`; `limit` is bounded to 100. Duplicate run IDs cannot overwrite an existing record, and journal persistence errors fail the cycle request.
+
 ## Next Wave 2 work
 
 1. Add final order-submission fencing so stale cycles cannot submit after lease loss.
 2. Extract pure STOCK strategy decision logic and its market-data dependencies into a server adapter.
 3. Extract OPTION short-put decision logic into a separate server adapter.
 4. Persist strategy configuration and candidate provenance with schema migrations.
-5. Add a durable cycle-run journal and authenticated run/status controls.
+5. Add deterministic replay from versioned market/broker inputs and side-by-side browser/server parity reports.
 6. Replace browser timers with a server scheduler only after the adapters pass shadow-mode and deterministic replay tests.

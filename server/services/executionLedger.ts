@@ -460,6 +460,78 @@ export function createExecutionLedger(options: ExecutionLedgerOptions) {
     return next;
   }
 
+  function botShadowRunsCollectionPath(ownerId: string, botId: 'STOCK' | 'OPTION'): string {
+    const cleanOwner = String(ownerId || '').trim();
+    if (!/^[A-Za-z0-9_-]{1,128}$/.test(cleanOwner)) throw new Error('Invalid Firebase owner UID.');
+    const ownerKey = createHash('sha256').update(cleanOwner).digest('hex');
+    return `/alpacaExecutionShadowRuns_${ownerKey}_${botId}`;
+  }
+
+  async function recordBotShadowRun(input: {
+    ownerId: string;
+    botId: 'STOCK' | 'OPTION';
+    runId: string;
+    startedAt: string;
+    completedAt: string;
+    fencingToken: number;
+    portfolioVersion: number;
+    result: Record<string, unknown>;
+  }): Promise<Record<string, unknown>> {
+    if (!/^[A-Za-z0-9_-]{1,128}$/.test(String(input.runId || '')) ||
+        !Number.isInteger(input.fencingToken) || input.fencingToken < 1 ||
+        !Number.isInteger(input.portfolioVersion) || input.portfolioVersion < 0 ||
+        !Number.isFinite(Date.parse(input.startedAt)) || !Number.isFinite(Date.parse(input.completedAt)) ||
+        !input.result || typeof input.result !== 'object' || Array.isArray(input.result)) {
+      throw new Error('Invalid bot shadow run record.');
+    }
+    const serialized = JSON.stringify(input.result);
+    if (Buffer.byteLength(serialized, 'utf8') > 512 * 1024) {
+      throw new Error('Bot shadow result exceeds the 512 KiB journal safety limit.');
+    }
+    const result = JSON.parse(serialized) as Record<string, unknown>;
+    const collection = botShadowRunsCollectionPath(input.ownerId, input.botId);
+    const runId = input.runId;
+    const record = {
+      schemaVersion: 1,
+      runId,
+      botId: input.botId,
+      source: input.botId === 'STOCK' ? 'SERVER_STOCK_SHADOW_V1' : 'SERVER_OPTION_SHADOW_V1',
+      cycleStatus: 'COMPLETED',
+      resultStatus: String(result.status || 'UNKNOWN'),
+      startedAt: input.startedAt,
+      completedAt: input.completedAt,
+      fencingToken: input.fencingToken,
+      portfolioVersion: input.portfolioVersion,
+      inputDigest: typeof result.configDigest === 'string' ? result.configDigest : null,
+      resultDigest: createHash('sha256').update(canonical(result)).digest('hex'),
+      result,
+    };
+    const response = await request(':commit', {
+      method: 'POST',
+      body: JSON.stringify({ writes: [{
+        update: { name: databaseRoot + collection + '/' + encodeURIComponent(runId), fields: fields(record) },
+        currentDocument: { exists: false },
+      }] }),
+    });
+    if (response.status === 400 || response.status === 409 || response.status === 412) {
+      throw new ExecutionLedgerConflictError('Shadow run ID already exists; refusing to overwrite the immutable journal.');
+    }
+    if (!response.ok) throw new ExecutionLedgerUnavailableError('Bot shadow run could not be journaled.');
+    return record;
+  }
+
+  async function listBotShadowRuns(ownerId: string, botId: 'STOCK' | 'OPTION', limit = 20): Promise<Record<string, unknown>[]> {
+    const safeLimit = Math.max(1, Math.min(100, Math.floor(Number(limit) || 20)));
+    const collection = botShadowRunsCollectionPath(ownerId, botId);
+    const query = new URLSearchParams({ pageSize: String(safeLimit), orderBy: 'completedAt desc' });
+    const response = await request(collection + '?' + query.toString());
+    if (response.status === 404) return [];
+    if (!response.ok) throw new ExecutionLedgerUnavailableError('Bot shadow run history could not be listed.');
+    const body = await response.json() as { documents?: any[] };
+    return (body.documents || []).map(document => fromDocument(document))
+      .filter(record => record.botId === botId && typeof record.runId === 'string');
+  }
+
   async function tradingCycleLeasePath(ownerId: string, botId: 'STOCK' | 'OPTION'): Promise<string> {
     const cleanOwner = String(ownerId || '').trim();
     if (!/^[A-Za-z0-9_-]{1,128}$/.test(cleanOwner)) throw new Error('Invalid Firebase owner UID.');
@@ -1019,5 +1091,5 @@ export function createExecutionLedger(options: ExecutionLedgerOptions) {
     throw new ExecutionLedgerUnavailableError('Tracked execution order index exceeded the safe pagination limit.');
   }
 
-  return { append, readEvents, listTrackedOrders, listTrackedOrdersPage, recordIntegrityAudit, listIntegrityAudits, recordCoverageAudit, listCoverageAudits, backfillTrackedOrderIndex, getTradingControl, setTradingControl, getBotPortfolioState, setBotPortfolioState, acquireTradingCycleLease, renewTradingCycleLease, isTradingCycleLeaseValid, releaseTradingCycleLease, acquireReconciliationLease, renewReconciliationLease, releaseReconciliationLease, recordReconciliationRun, listReconciliationRuns, upsertOperationalAlert, resolveOperationalAlert, listOperationalAlerts };
+  return { append, readEvents, listTrackedOrders, listTrackedOrdersPage, recordIntegrityAudit, listIntegrityAudits, recordCoverageAudit, listCoverageAudits, backfillTrackedOrderIndex, getTradingControl, setTradingControl, getBotPortfolioState, setBotPortfolioState, recordBotShadowRun, listBotShadowRuns, acquireTradingCycleLease, renewTradingCycleLease, isTradingCycleLeaseValid, releaseTradingCycleLease, acquireReconciliationLease, renewReconciliationLease, releaseReconciliationLease, recordReconciliationRun, listReconciliationRuns, upsertOperationalAlert, resolveOperationalAlert, listOperationalAlerts };
 }

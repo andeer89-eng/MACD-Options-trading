@@ -298,6 +298,7 @@ describe('Alpaca Paper Trading Enforcement & Proxy Routes', () => {
     before(async () => {
       const botPortfolios = new Map<string, any>();
       const cycleLeases = new Map<string, any>();
+      const shadowRuns = new Map<string, any[]>();
       const cycleLeaseTokens = new Map<string, number>();
       let tradingControl = {
         ownerId: TEST_FIREBASE_UID,
@@ -332,6 +333,24 @@ describe('Alpaca Paper Trading Enforcement & Proxy Routes', () => {
             ownerId, botId, schemaVersion: 1, version: 0, portfolio: null, updatedAt: new Date().toISOString(),
           };
         },
+        recordBotShadowRun: async (input: any) => {
+          const key = input.ownerId + ':' + input.botId;
+          const rows = shadowRuns.get(key) || [];
+          if (rows.some((row: any) => row.runId === input.runId)) throw new Error('duplicate shadow run');
+          const record = {
+            schemaVersion: 1, ...input,
+            source: input.botId === 'STOCK' ? 'SERVER_STOCK_SHADOW_V1' : 'SERVER_OPTION_SHADOW_V1',
+            cycleStatus: 'COMPLETED',
+            resultStatus: String(input.result?.status || 'UNKNOWN'),
+            inputDigest: input.result?.configDigest || null,
+            resultDigest: 'a'.repeat(64),
+          };
+          rows.push(record);
+          shadowRuns.set(key, rows);
+          return record;
+        },
+        listBotShadowRuns: async (ownerId: string, botId: 'STOCK' | 'OPTION', limit = 20) =>
+          (shadowRuns.get(ownerId + ':' + botId) || []).slice(-Math.max(1, Math.min(100, limit))).reverse(),
         acquireTradingCycleLease: async (input: any) => {
           const key = input.ownerId + ':' + input.botId;
           const current = cycleLeases.get(key);
@@ -787,6 +806,11 @@ describe('Alpaca Paper Trading Enforcement & Proxy Routes', () => {
       assert.equal(body.cycle.value.result.execution.ordersSubmitted, 0);
       assert.equal(body.cycle.value.result.execution.brokerSideEffects, false);
       assert.equal(Number.isInteger(body.cycle.value.fencingToken), true);
+      assert.equal(body.journal.botId, 'STOCK');
+      assert.equal(body.journal.resultDigest.length, 64);
+      const stockHistory = await fetch(`${baseUrl}/api/alpaca/bot/cycles/STOCK/shadow?limit=5`, { headers });
+      assert.equal(stockHistory.status, 200);
+      assert.equal(((await stockHistory.json()) as any).runs.length, 1);
 
       const anonymous = await fetch(`${baseUrl}/api/alpaca/bot/cycles/STOCK/shadow`, { method: 'POST' });
       assert.equal(anonymous.status, 401);
@@ -816,6 +840,11 @@ describe('Alpaca Paper Trading Enforcement & Proxy Routes', () => {
       assert.equal(body.cycle.value.result.execution.ordersSubmitted, 0);
       assert.equal(body.cycle.value.result.execution.brokerSideEffects, false);
       assert.equal(Number.isInteger(body.cycle.value.fencingToken), true);
+      assert.equal(body.journal.botId, 'OPTION');
+      assert.equal(body.journal.resultDigest.length, 64);
+      const optionHistory = await fetch(`${baseUrl}/api/alpaca/bot/cycles/OPTION/shadow?limit=5`, { headers });
+      assert.equal(optionHistory.status, 200);
+      assert.equal(((await optionHistory.json()) as any).runs.length, 1);
 
       const anonymous = await fetch(`${baseUrl}/api/alpaca/bot/cycles/OPTION/shadow`, { method: 'POST' });
       assert.equal(anonymous.status, 401);

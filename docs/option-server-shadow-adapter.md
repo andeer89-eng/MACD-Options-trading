@@ -20,6 +20,10 @@ It is deliberately separate from the STOCK shadow cycle and uses the `OPTION` po
 - Portfolio-wide risk, account options approval level >= 2, market-health halt, existing underlying positions, pending contracts, and configured position limits gate new candidate proposals.
 - Candidate output is advisory shadow data only. It is not an order intent and cannot be submitted by this endpoint.
 
+## Durable shadow run journal
+
+Every completed OPTION shadow cycle is persisted as an immutable, owner-scoped Firestore run record with portfolio version, lease fencing token, strategy source, timestamps, configuration digest when available, and canonical result SHA-256. Authenticated history is available from `GET /api/alpaca/bot/cycles/OPTION/shadow?limit=20`; the API bounds history requests to 100 records. A journal persistence failure prevents the endpoint from reporting a successful audited cycle.
+
 ## Current limitations
 
 - Strategy scope is short puts only; calls, spreads, collars, covered calls, and other multi-leg strategies remain unsupported by this adapter.
