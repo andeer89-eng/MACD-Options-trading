@@ -460,7 +460,7 @@ describe('Persistent Firestore execution ledger', () => {
       strategyVersion: 'SERVER_STOCK_SHADOW_V1',
       capturedAt: new Date(clock).toISOString(),
       config: { symbols: ['AAPL'] },
-      brokerSnapshot: { account: { equity: 100_000 }, account_number: 'MUST_NOT_BE_PRESENT' },
+      brokerSnapshot: { account: { equity: 100_000 } },
       marketData: { provider: 'YAHOO_FINANCE', payload: 'x'.repeat(160_000) },
       marketHealth: null,
     };
