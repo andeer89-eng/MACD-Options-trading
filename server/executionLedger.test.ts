@@ -397,5 +397,48 @@ describe('Persistent Firestore execution ledger', () => {
     assert.equal(audits[0].auditId, report.auditId);
     await assert.rejects(() => ledger.recordIntegrityAudit(report), /could not be persisted/);
   });
+ 
+  it('journals immutable owner-scoped STOCK and OPTION shadow runs with deterministic result digests', async () => {
+    const keys = generateKeyPairSync('rsa', { modulusLength: 2048 });
+    const privateKey = keys.privateKey.export({ type: 'pkcs8', format: 'pem' }).toString();
+    const mock = createFirestoreMock();
+    const clock = Date.UTC(2026, 10, 28, 12, 0, 0);
+    const ledger = createExecutionLedger({
+      projectId: 'test-project',
+      serviceAccountJson: JSON.stringify({ client_email: 'ledger@test-project.iam.gserviceaccount.com', private_key: privateKey }),
+      fetchImpl: mock.fetchImpl,
+      now: () => clock,
+    });
+    const result = { status: 'EVALUATED', configDigest: 'a'.repeat(64), decisions: { candidates: ['AAPL'] }, execution: { ordersSubmitted: 0 } };
+    const stock = await ledger.recordBotShadowRun({
+      ownerId: 'owner-a', botId: 'STOCK', runId: 'stock-run-001',
+      startedAt: new Date(clock).toISOString(), completedAt: new Date(clock + 500).toISOString(),
+      fencingToken: 2, portfolioVersion: 4, result,
+    });
+    assert.equal(stock.resultDigest, createHash('sha256').update(JSON.stringify(result)).digest('hex'));
+    assert.equal(stock.inputDigest, 'a'.repeat(64));
+    const option = await ledger.recordBotShadowRun({
+      ownerId: 'owner-a', botId: 'OPTION', runId: 'option-run-001',
+      startedAt: new Date(clock).toISOString(), completedAt: new Date(clock + 700).toISOString(),
+      fencingToken: 3, portfolioVersion: 2, result: { status: 'BLOCKED', reason: 'OPRA_FEED_REQUIRED' },
+    });
+    assert.equal(option.botId, 'OPTION');
+    const stockHistory = await ledger.listBotShadowRuns('owner-a', 'STOCK', 10);
+    assert.equal(stockHistory.length, 1);
+    assert.equal(stockHistory[0].runId, 'stock-run-001');
+    assert.equal(stockHistory[0].resultDigest, stock.resultDigest);
+    assert.equal((await ledger.listBotShadowRuns('owner-a', 'OPTION', 10)).length, 1);
+    assert.equal((await ledger.listBotShadowRuns('owner-b', 'STOCK', 10)).length, 0);
+    await assert.rejects(() => ledger.recordBotShadowRun({
+      ownerId: 'owner-a', botId: 'STOCK', runId: 'stock-run-001',
+      startedAt: new Date(clock).toISOString(), completedAt: new Date(clock + 900).toISOString(),
+      fencingToken: 9, portfolioVersion: 9, result: { status: 'OVERWRITE' },
+    }), /already exists/);
+    await assert.rejects(() => ledger.recordBotShadowRun({
+      ownerId: 'owner-a', botId: 'STOCK', runId: 'too-large',
+      startedAt: new Date(clock).toISOString(), completedAt: new Date(clock + 900).toISOString(),
+      fencingToken: 1, portfolioVersion: 0, result: { payload: 'x'.repeat(512 * 1024) },
+    }), /512 KiB/);
+  });
 
 });
