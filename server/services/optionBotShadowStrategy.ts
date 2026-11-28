@@ -150,6 +150,7 @@ export function createOptionBotShadowStrategy(deps: OptionBotShadowDependencies)
         underlying: position.ticker,
         closeSide: position.boughtSold === 'Sold' ? 'buy' : 'sell',
         quantity: position.contractsCount,
+        cancelOrdersBeforeClose: true,
         reason: position.unrealizedPnLPercent >= profitTakePercent ? 'PROFIT_TARGET' : 'EXPIRATION',
         unrealizedPnLPercent: position.unrealizedPnLPercent,
         dteDaysRemaining: position.dteDaysRemaining,
