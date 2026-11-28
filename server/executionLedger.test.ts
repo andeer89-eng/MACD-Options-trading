@@ -415,7 +415,7 @@ describe('Persistent Firestore execution ledger', () => {
       startedAt: new Date(clock).toISOString(), completedAt: new Date(clock + 500).toISOString(),
       fencingToken: 2, portfolioVersion: 4, result,
     });
-    assert.equal(stock.resultDigest, createHash('sha256').update(JSON.stringify(result)).digest('hex'));
+    assert.equal(stock.resultDigest, createHash('sha256').update('{"configDigest":"' + 'a'.repeat(64) + '","decisions":{"candidates":["AAPL"]},"execution":{"ordersSubmitted":0},"status":"EVALUATED"}').digest('hex'));
     assert.equal(stock.inputDigest, 'a'.repeat(64));
     const option = await ledger.recordBotShadowRun({
       ownerId: 'owner-a', botId: 'OPTION', runId: 'option-run-001',
