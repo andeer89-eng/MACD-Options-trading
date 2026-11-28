@@ -97,28 +97,32 @@ export function createStockBotShadowStrategy(deps: StockBotShadowDependencies) {
 
     const symbols = normalizeSymbols(portfolio.symbols);
     const scanErrors: Array<{ symbol: string; error: string }> = [];
-    const marketDataEvidence: Array<{ symbol: string; candleCount: number; firstTimestamp: number; lastTimestamp: number; candles: any[] }> = [];
+    const marketDataEvidence: Array<{ symbol: string; candleCount: number; firstTimestamp: number; lastTimestamp: number; candleAsOfMs: number; fetchedAtMs: number; candles: any[] }> = [];
     const marketItems = (await Promise.all(symbols.map(async (symbol) => {
       try {
         throwIfAborted();
         const rawCandles = await deps.fetchCandles(symbol);
         throwIfAborted();
-        const candles = selectClosedValidDailyCandles(rawCandles, now());
+        const candleAsOfMs = now();
+        const candles = selectClosedValidDailyCandles(rawCandles, candleAsOfMs);
         if (candles.length < 30) {
           scanErrors.push({ symbol, error: 'INSUFFICIENT_CANDLES' });
           return null;
         }
+        const indicators = calculateIndicators(candles);
+        const setups = filterActiveDivergences(detectDivergences(symbol, '1d', indicators), candles);
+        const volatility = getLatestVolatilityMetrics(candles, 14);
+        const last = candles[candles.length - 1];
+        const fetchedAtMs = now();
         marketDataEvidence.push({
           symbol,
           candleCount: candles.length,
           firstTimestamp: Number(candles[0].timestamp),
           lastTimestamp: Number(candles[candles.length - 1].timestamp),
+          candleAsOfMs,
+          fetchedAtMs,
           candles,
         });
-        const indicators = calculateIndicators(candles);
-        const setups = filterActiveDivergences(detectDivergences(symbol, '1d', indicators), candles);
-        const volatility = getLatestVolatilityMetrics(candles, 14);
-        const last = candles[candles.length - 1];
         const universeItem = SP500_UNIVERSE.find((item) => item.symbol === symbol);
         return {
           symbol,
@@ -127,7 +131,7 @@ export function createStockBotShadowStrategy(deps: StockBotShadowDependencies) {
           atr: volatility.atr,
           atrPercent: volatility.atrPercent,
           setups,
-          fetchedAtMs: now(),
+          fetchedAtMs,
         };
       } catch (error) {
         scanErrors.push({
@@ -146,21 +150,23 @@ export function createStockBotShadowStrategy(deps: StockBotShadowDependencies) {
       maxRiskPerTradePct: Number(portfolio.riskPerTradePercent || DEFAULT_SETTINGS.maxRiskPerTradePct),
     });
     const maxOpenPositions = Math.max(1, Math.min(25, Math.floor(Number(portfolio.maxOpenPositions) || 5)));
+    const riskNowMs = now();
     const risk = evaluatePortfolioRisk({
       account: overview.account,
       positions: overview.positions || [],
       openOrders: overview.orders || [],
       equityHistory: overview.portfolioHistory || [],
       fetchedAt: overview.fetchedAt,
-      now: new Date(now()),
+      now: new Date(riskNowMs),
     });
+    const candidateNowMs = now();
     const candidates = selectAlpacaEquityCandidates(
       overview as AlpacaOverviewDTO,
       marketItems,
       settings,
       maxOpenPositions,
       {
-        nowMs: now(),
+        nowMs: candidateNowMs,
         marketHealth,
         queuedCandidates: (portfolio.queuedCandidates || []) as any[],
         activeMemory: (portfolio.activeMemory || null) as any,
@@ -185,6 +191,7 @@ export function createStockBotShadowStrategy(deps: StockBotShadowDependencies) {
       provider: 'YAHOO_FINANCE',
       symbols: marketDataEvidence.sort((a, b) => a.symbol.localeCompare(b.symbol)),
       errors: [...scanErrors].sort((a, b) => a.symbol.localeCompare(b.symbol)),
+      evaluationTimes: { riskNowMs, candidateNowMs },
     };
     const inputManifest = createShadowInputManifest({
       assetClass: 'STOCK',
