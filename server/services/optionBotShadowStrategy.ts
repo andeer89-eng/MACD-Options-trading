@@ -256,6 +256,7 @@ export function createOptionBotShadowStrategy(deps: OptionBotShadowDependencies)
 
     const candidateEntries: Array<Record<string, unknown>> = [];
     const skippedByRiskGates: Array<{ symbol: string; gate: string; reason: string }> = [];
+    const projectedOrders: any[] = [...orders];
     if (risk.allowNewEntries && optionsLevel >= 2 && !crashHalted && openSlots > 0) {
       for (const candidate of candidates) {
         if (candidateEntries.length >= openSlots) break;
@@ -263,7 +264,7 @@ export function createOptionBotShadowStrategy(deps: OptionBotShadowDependencies)
           account: overview.account,
           positions: [...(overview.equityPositions || []), ...positions],
           openOrders: [
-            ...orders,
+            ...projectedOrders,
             { symbol: candidate.symbol, asset_class: 'us_option', side: 'sell', qty: 1, status: 'new' },
           ],
           equityHistory: overview.portfolioHistory || [],
@@ -305,6 +306,13 @@ export function createOptionBotShadowStrategy(deps: OptionBotShadowDependencies)
             maxLossUsd: orderRisk.maxLossUsd,
             maxLossPct: orderRisk.maxLossPct,
           },
+        });
+        projectedOrders.push({
+          symbol: candidate.symbol,
+          asset_class: 'us_option',
+          side: 'sell',
+          qty: 1,
+          status: 'new',
         });
       }
     }
