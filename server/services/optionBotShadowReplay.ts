@@ -10,7 +10,7 @@ type ShadowRecord = {
 type ReplaySnapshot = {
   schemaVersion: 1;
   assetClass: 'OPTION';
-  strategyVersion: 'SERVER_OPTION_SHADOW_V1';
+  strategyVersion: 'SERVER_OPTION_SHADOW_V2';
   capturedAt: string;
   config: Record<string, any>;
   brokerSnapshot: Record<string, any>;
@@ -29,7 +29,7 @@ export async function replayOptionShadowRun(
 }> {
   if (snapshot.schemaVersion !== 1 ||
       snapshot.assetClass !== 'OPTION' ||
-      snapshot.strategyVersion !== 'SERVER_OPTION_SHADOW_V1' ||
+      snapshot.strategyVersion !== 'SERVER_OPTION_SHADOW_V2' ||
       !Number.isFinite(Date.parse(record.startedAt)) ||
       !Number.isFinite(Date.parse(snapshot.capturedAt))) {
     throw new Error('Unsupported or invalid OPTION shadow replay snapshot.');
