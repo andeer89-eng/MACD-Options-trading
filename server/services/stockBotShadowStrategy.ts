@@ -114,8 +114,11 @@ export function createStockBotShadowStrategy(deps: StockBotShadowDependencies) {
         const volatility = getLatestVolatilityMetrics(candles, 14);
         const last = candles[candles.length - 1];
         const fetchedAtMs = now();
+        const universeItem = SP500_UNIVERSE.find((item) => item.symbol === symbol);
+        const sector = universeItem?.sector || 'ETFs & Index';
         marketDataEvidence.set(symbol, {
           symbol,
+          sector,
           candleCount: candles.length,
           firstTimestamp: Number(candles[0].timestamp),
           lastTimestamp: Number(candles[candles.length - 1].timestamp),
@@ -123,10 +126,9 @@ export function createStockBotShadowStrategy(deps: StockBotShadowDependencies) {
           fetchedAtMs,
           candles,
         });
-        const universeItem = SP500_UNIVERSE.find((item) => item.symbol === symbol);
         return {
           symbol,
-          sector: universeItem?.sector || 'ETFs & Index',
+          sector,
           currentPrice: Number(last.close),
           atr: volatility.atr,
           atrPercent: volatility.atrPercent,
