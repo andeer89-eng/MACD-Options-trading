@@ -206,7 +206,7 @@ export function createStockBotShadowStrategy(deps: StockBotShadowDependencies) {
     };
     const inputManifest = createShadowInputManifest({
       assetClass: 'STOCK',
-      strategyVersion: 'SERVER_STOCK_SHADOW_V1',
+      strategyVersion: 'SERVER_STOCK_SHADOW_V2',
       capturedAt,
       config: configInput,
       brokerSnapshot: brokerSnapshotInput,
@@ -215,7 +215,7 @@ export function createStockBotShadowStrategy(deps: StockBotShadowDependencies) {
     });
     const replayInputs = buildShadowReplayInputs({
       assetClass: 'STOCK',
-      strategyVersion: 'SERVER_STOCK_SHADOW_V1',
+      strategyVersion: 'SERVER_STOCK_SHADOW_V2',
       capturedAt,
       config: configInput,
       brokerSnapshot: brokerSnapshotInput,
@@ -228,7 +228,7 @@ export function createStockBotShadowStrategy(deps: StockBotShadowDependencies) {
       mode: 'SHADOW' as const,
       status: 'EVALUATED' as const,
       assetClass: 'STOCK' as const,
-      source: 'SERVER_STOCK_SHADOW_V1' as const,
+      source: 'SERVER_STOCK_SHADOW_V2' as const,
       startedAt: new Date(startedAt).toISOString(),
       completedAt: new Date(completedAt).toISOString(),
       durationMs: Math.max(0, completedAt - startedAt),
