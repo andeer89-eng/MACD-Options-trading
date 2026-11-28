@@ -5,6 +5,7 @@ import {
   mapAlpacaOrdersToJournalEntries,
   alpacaOrdersToOptionsHistory,
   selectAlpacaEquityCandidates,
+  alpacaPositionsToAutomatedPositions,
   type AlpacaOverviewDTO,
 } from './alpacaJournalSync.ts';
 import { DEFAULT_SETTINGS } from './masterPlanCore.ts';
@@ -13,6 +14,35 @@ import { initDefaultActiveMemory, ingestTradeEpisode } from './activeLearningEng
 import { buildEntryMarketContextFromReport } from './entryMarketContext.ts';
 
 describe('alpacaJournalSync pure logic & FIFO journal ledger mapping', () => {
+  it('uses an injected as-of time for deterministic Alpaca position/session projections', () => {
+    const position = {
+      asset_id: 'asset-aapl',
+      symbol: 'AAPL',
+      asset_class: 'us_equity',
+      qty: 2,
+      side: 'long' as const,
+      avg_entry_price: 100,
+      current_price: 110,
+      market_value: 220,
+      cost_basis: 200,
+      unrealized_pl: 20,
+      unrealized_plpc: 10,
+      change_today: 0.01,
+    };
+    const first = alpacaPositionsToAutomatedPositions(
+      [position], [], [], new Date('2025-01-06T15:00:00.000Z'),
+    )[0];
+    const replay = alpacaPositionsToAutomatedPositions(
+      [position], [], [], new Date('2025-01-06T15:00:00.000Z'),
+    )[0];
+    const later = alpacaPositionsToAutomatedPositions(
+      [position], [], [], new Date('2025-01-07T15:00:00.000Z'),
+    )[0];
+    assert.equal(first.entryDate, '2025-01-06');
+    assert.deepEqual(replay, first);
+    assert.equal(later.entryDate, '2025-01-07');
+  });
+
   it('parses OCC option symbols accurately into underlying, expiration, type, and strike', () => {
     const spyPut = parseOccOptionSymbol('SPY261218P00560000');
     assert.equal(spyPut.isOption, true);
