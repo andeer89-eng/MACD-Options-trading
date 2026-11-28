@@ -402,6 +402,13 @@ describe('Alpaca Paper Trading Enforcement & Proxy Routes', () => {
             execution: { ordersSubmitted: 0, brokerSideEffects: false },
           }),
         },
+        optionBotShadowStrategyOverride: {
+          evaluate: async (portfolio: Record<string, unknown>) => ({
+            mode: 'SHADOW', status: 'EVALUATED', assetClass: 'OPTION',
+            receivedPortfolio: portfolio,
+            execution: { ordersSubmitted: 0, brokerSideEffects: false },
+          }),
+        },
         alpacaBotExecutionEnabledOverride: true,
         alpacaEnvOverride: {
           APCA_API_KEY_ID: 'PKTEST_PAPER_KEY',
@@ -782,6 +789,35 @@ describe('Alpaca Paper Trading Enforcement & Proxy Routes', () => {
       assert.equal(Number.isInteger(body.cycle.value.fencingToken), true);
 
       const anonymous = await fetch(`${baseUrl}/api/alpaca/bot/cycles/STOCK/shadow`, { method: 'POST' });
+      assert.equal(anonymous.status, 401);
+    });
+
+    it('exposes authenticated read-only OPTION shadow cycles using the OPTION portfolio and lease namespace', async () => {
+      const headers = { ...firebaseAuthHeaders(), 'Content-Type': 'application/json' };
+      const currentPortfolio = await fetch(`${baseUrl}/api/alpaca/bot/portfolio/OPTION`, { headers });
+      assert.equal(currentPortfolio.status, 200);
+      const expectedVersion = ((await currentPortfolio.json()) as any).state.version;
+      const save = await fetch(`${baseUrl}/api/alpaca/bot/portfolio/OPTION`, {
+        method: 'PUT', headers,
+        body: JSON.stringify({ expectedVersion, portfolio: { targetDelta: 0.14, minDte: 7, isAutoPilotActive: true } }),
+      });
+      assert.equal(save.status, 200);
+
+      const shadow = await fetch(`${baseUrl}/api/alpaca/bot/cycles/OPTION/shadow`, {
+        method: 'POST', headers,
+      });
+      assert.equal(shadow.status, 200, JSON.stringify(await shadow.clone().json()));
+      const body = await shadow.json() as any;
+      assert.equal(body.cycle.status, 'completed');
+      assert.equal(body.cycle.value.result.mode, 'SHADOW');
+      assert.equal(body.cycle.value.result.assetClass, 'OPTION');
+      assert.equal(body.cycle.value.result.receivedPortfolio.targetDelta, 0.14);
+      assert.equal(body.cycle.value.result.receivedPortfolio.isAutoPilotActive, false);
+      assert.equal(body.cycle.value.result.execution.ordersSubmitted, 0);
+      assert.equal(body.cycle.value.result.execution.brokerSideEffects, false);
+      assert.equal(Number.isInteger(body.cycle.value.fencingToken), true);
+
+      const anonymous = await fetch(`${baseUrl}/api/alpaca/bot/cycles/OPTION/shadow`, { method: 'POST' });
       assert.equal(anonymous.status, 401);
     });
 
