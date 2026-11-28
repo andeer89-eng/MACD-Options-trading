@@ -254,7 +254,7 @@ export function createOptionBotShadowStrategy(deps: OptionBotShadowDependencies)
       contracts,
       snapshots: snapshots.snapshots,
       errors: [...scanErrors].sort((a, b) => a.underlying.localeCompare(b.underlying)),
-      evaluationTimes: { riskNowMs, contractEvaluationNowMs, snapshotFallbackNowMs, decisionNowMs },
+      evaluationTimes: { riskNowMs, contractEvaluationNowMs, ...(snapshotFallbackNowMs !== null ? { snapshotFallbackNowMs } : {}), decisionNowMs },
     };
     const inputManifest = createShadowInputManifest({
       assetClass: 'OPTION',
