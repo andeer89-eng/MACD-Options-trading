@@ -72,15 +72,23 @@ export function createAlpacaRouter(
     try {
       const stored = await executionLedger.getBotPortfolioState(ownerId, 'STOCK');
       const cycle = await stockBotShadowRunner(ownerId, stored.portfolio || {});
-      if (cycle?.status === 'skipped') {
+      if (cycle?.status === 'skipped' || cycle?.status === 'aborted') {
         res.status(409).json({ mode: 'PAPER', ownerId, cycle });
         return;
       }
-      if (cycle?.status === 'aborted') {
-        res.status(409).json({ mode: 'PAPER', ownerId, cycle });
-        return;
+      const result = cycle?.value?.result;
+      if (!result || typeof result !== 'object' || Array.isArray(result) || !Number.isInteger(cycle?.fencingToken)) {
+        throw new Error('STOCK shadow cycle returned an invalid result; no journal record was written.');
       }
-      res.json({ mode: 'PAPER', ownerId, cycle });
+      const journal = await executionLedger.recordBotShadowRun({
+        ownerId, botId: 'STOCK', runId: randomUUID(),
+        startedAt: String(result.startedAt || new Date().toISOString()),
+        completedAt: String(result.completedAt || new Date().toISOString()),
+        fencingToken: cycle.fencingToken,
+        portfolioVersion: stored.version,
+        result,
+      });
+      res.json({ mode: 'PAPER', ownerId, cycle, journal });
     } catch (err) {
       handleAlpacaError(res, err);
     }
@@ -103,7 +111,43 @@ export function createAlpacaRouter(
         res.status(409).json({ mode: 'PAPER', ownerId, cycle });
         return;
       }
-      res.json({ mode: 'PAPER', ownerId, cycle });
+      const result = cycle?.value?.result;
+      if (!result || typeof result !== 'object' || Array.isArray(result) || !Number.isInteger(cycle?.fencingToken)) {
+        throw new Error('OPTION shadow cycle returned an invalid result; no journal record was written.');
+      }
+      const journal = await executionLedger.recordBotShadowRun({
+        ownerId, botId: 'OPTION', runId: randomUUID(),
+        startedAt: String(result.startedAt || new Date().toISOString()),
+        completedAt: String(result.completedAt || new Date().toISOString()),
+        fencingToken: cycle.fencingToken,
+        portfolioVersion: stored.version,
+        result,
+      });
+      res.json({ mode: 'PAPER', ownerId, cycle, journal });
+    } catch (err) {
+      handleAlpacaError(res, err);
+    }
+  });
+
+  router.get('/api/alpaca/bot/cycles/:botId/shadow', async (req: Request, res: Response) => {
+    if (!executionLedger) {
+      res.status(503).json({ error: 'Persistent shadow run journal is required.', mode: 'PAPER' });
+      return;
+    }
+    const ownerId = (req as Request & { alpacaUid?: string }).alpacaUid || '';
+    const botId = String(req.params.botId || '').toUpperCase();
+    if (!ownerId) {
+      res.status(401).json({ error: 'Verified Alpaca owner identity is missing.', mode: 'PAPER' });
+      return;
+    }
+    if (botId !== 'STOCK' && botId !== 'OPTION') {
+      res.status(400).json({ error: 'botId must be STOCK or OPTION.', mode: 'PAPER' });
+      return;
+    }
+    try {
+      const requestedLimit = Number(req.query.limit || 20);
+      const runs = await executionLedger.listBotShadowRuns(ownerId, botId, requestedLimit);
+      res.json({ mode: 'PAPER', botId, runs });
     } catch (err) {
       handleAlpacaError(res, err);
     }
