@@ -43,7 +43,7 @@ The manifest stores digests and metadata, not the raw broker or market-data payl
 
 ## Replay snapshot
 
-Each evaluated STOCK cycle stores its sanitized, versioned configuration, exact validated daily candles, whitelisted broker risk inputs, market-health input, and evaluation timestamps in immutable Firestore chunks. The owner-authenticated replay-input endpoint is documented in `docs/shadow-replay-snapshots.md`. The snapshot is integrity-verified on write/read; deterministic re-execution is the next milestone.
+Each evaluated STOCK cycle stores its sanitized, versioned configuration, exact validated daily candles, whitelisted broker risk inputs, market-health input, and evaluation timestamps in immutable Firestore chunks. The owner-authenticated replay-input endpoint is documented in `docs/shadow-replay-snapshots.md`. The snapshot is integrity-verified on write/read; deterministic STOCK re-execution is still pending.
 
 ## Known validation boundary
 
