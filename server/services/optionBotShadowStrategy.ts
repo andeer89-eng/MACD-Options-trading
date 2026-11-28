@@ -208,7 +208,7 @@ export function createOptionBotShadowStrategy(deps: OptionBotShadowDependencies)
           dte: daysToExpiry(contract.expiration_date, now()),
           strike: Number(contract.strike_price),
           targetDelta,
-          observedDelta: quote.delta,
+          observedDelta: Number(quote.delta),
           bid: quote.bidPrice,
           ask: quote.askPrice,
           spreadPercent: quote.spreadPercent,
