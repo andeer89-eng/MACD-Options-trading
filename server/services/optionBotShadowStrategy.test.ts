@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createOptionBotShadowStrategy } from './optionBotShadowStrategy.ts';
+import { replayOptionShadowRun } from './optionBotShadowReplay.ts';
+import { digestShadowInput } from './shadowInputManifest.ts';
 
 const nowMs = Date.parse('2026-11-28T12:00:00.000Z');
 const fetchedAt = new Date(nowMs).toISOString();
@@ -176,4 +178,35 @@ test('option input manifest changes when normalized strategy configuration chang
   const changed = await strategy.evaluate({ symbols: ['AAPL'], targetDelta: 0.15 });
   assert.notEqual(baseline.inputManifest!.configDigest, changed.inputManifest!.configDigest);
   assert.equal(baseline.inputManifest!.marketDataDigest, changed.inputManifest!.marketDataDigest);
+});
+
+
+test('OPTION shadow replay reproduces the exact journaled result from its immutable snapshot', async () => {
+  const times = [nowMs, nowMs + 1_000, nowMs + 2_000, nowMs + 3_000, nowMs + 4_000];
+  let clockIndex = 0;
+  const strategy = createOptionBotShadowStrategy({
+    getOverview: async () => overview(),
+    getOptionContracts: async () => [contract],
+    getOptionSnapshots: async () => ({ feed: 'opra', fetchedAt, snapshots: [quote] }),
+    getMarketHealth: async () => null,
+    now: () => times[clockIndex++],
+  });
+  const evaluated = await strategy.evaluate({ symbols: ['AAPL'], targetDelta: 0.12, minDte: 7 });
+  assert.equal(evaluated.status, 'EVALUATED');
+  const { replayInputs, ...journalResult } = evaluated;
+  const record = {
+    startedAt: evaluated.startedAt,
+    resultDigest: digestShadowInput(journalResult),
+    result: journalResult,
+  };
+  const replay = await replayOptionShadowRun(record, replayInputs);
+  assert.equal(replay.matched, true);
+  assert.equal(replay.replayResultDigest, record.resultDigest);
+  assert.deepEqual(replay.result, journalResult);
+
+  const tamperedSnapshot = structuredClone(replayInputs);
+  tamperedSnapshot.marketData.snapshots[0].bidPrice = 1.0;
+  const tamperedReplay = await replayOptionShadowRun(record, tamperedSnapshot);
+  assert.equal(tamperedReplay.matched, false);
+  assert.notEqual(tamperedReplay.replayResultDigest, record.resultDigest);
 });
