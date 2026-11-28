@@ -5,6 +5,34 @@ import { replayOptionShadowRun } from './optionBotShadowReplay.ts';
 import { createShadowInputManifest, digestShadowInput } from './shadowInputManifest.ts';
 
 const nowMs = Date.parse('2026-11-28T12:00:00.000Z');
+const underlyingCandles = (() => {
+  const start = Date.parse('2026-08-01T20:00:00.000Z');
+  const bars = Array.from({ length: 90 }, (_, index) => {
+    const close = 98 + index * 0.025;
+    const open = close - 0.1;
+    return {
+      timestamp: start + index * 86_400_000,
+      dateStr: new Date(start + index * 86_400_000).toISOString().slice(0, 10),
+      open,
+      high: close + 0.8,
+      low: open - 0.8,
+      close,
+      volume: 12_000_000,
+    };
+  });
+  bars[87] = { ...bars[87], open: 100, high: 102, low: 98, close: 101 };
+  bars[88] = { ...bars[88], open: 100, high: 106, low: 95, close: 104 };
+  bars[89] = { ...bars[89], open: 101, high: 103, low: 99, close: 100.2 };
+  return bars;
+})();
+
+function createTestStrategy(dependencies: any) {
+  return createOptionBotShadowStrategy({
+    getUnderlyingCandles: async () => underlyingCandles,
+    ...dependencies,
+  });
+}
+
 const fetchedAt = new Date(nowMs).toISOString();
 
 function overview(overrides: Record<string, unknown> = {}) {
@@ -82,7 +110,7 @@ const quote = {
 };
 
 test('option shadow blocks when Alpaca Paper is unavailable', async () => {
-  const strategy = createOptionBotShadowStrategy({
+  const strategy = createTestStrategy({
     getOverview: async () => overview({ configured: false, account: null }),
     getOptionContracts: async () => [contract],
     getOptionSnapshots: async () => ({ feed: 'opra', fetchedAt, snapshots: [quote] }),
@@ -184,7 +212,7 @@ test('option input manifest changes when normalized strategy configuration chang
 
 
 test('OPTION shadow replay reproduces the exact journaled result from its immutable snapshot', async () => {
-  const times = [nowMs, nowMs + 1_000, nowMs + 2_000, nowMs + 3_000, nowMs + 4_000];
+  const times = [nowMs, nowMs + 500, nowMs + 1_000, nowMs + 2_000, nowMs + 3_000, nowMs + 4_000];
   let clockIndex = 0;
   const strategy = createOptionBotShadowStrategy({
     getOverview: async () => overview(),
@@ -235,7 +263,7 @@ test('OPTION shadow replay reproduces the exact journaled result from its immuta
 
 
 test('OPTION replay preserves the fallback clock when no eligible contracts are returned', async () => {
-  const times = [nowMs, nowMs + 1_000, nowMs + 2_000, nowMs + 3_000, nowMs + 4_000, nowMs + 5_000];
+  const times = [nowMs, nowMs + 500, nowMs + 1_000, nowMs + 2_000, nowMs + 3_000, nowMs + 4_000, nowMs + 5_000];
   let clockIndex = 0;
   const strategy = createOptionBotShadowStrategy({
     getOverview: async () => overview(),
