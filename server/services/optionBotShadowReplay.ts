@@ -10,7 +10,7 @@ type ShadowRecord = {
 type ReplaySnapshot = {
   schemaVersion: 1;
   assetClass: 'OPTION';
-  strategyVersion: 'SERVER_OPTION_SHADOW_V2';
+  strategyVersion: 'SERVER_OPTION_SHADOW_V3';
   capturedAt: string;
   config: Record<string, any>;
   brokerSnapshot: Record<string, any>;
@@ -29,7 +29,7 @@ export async function replayOptionShadowRun(
 }> {
   if (snapshot.schemaVersion !== 1 ||
       snapshot.assetClass !== 'OPTION' ||
-      snapshot.strategyVersion !== 'SERVER_OPTION_SHADOW_V2' ||
+      snapshot.strategyVersion !== 'SERVER_OPTION_SHADOW_V3' ||
       !Number.isFinite(Date.parse(record.startedAt)) ||
       !Number.isFinite(Date.parse(snapshot.capturedAt))) {
     throw new Error('Unsupported or invalid OPTION shadow replay snapshot.');
@@ -47,12 +47,14 @@ export async function replayOptionShadowRun(
   const config = snapshot.config;
   const marketData = snapshot.marketData;
   const evaluationTimes = marketData.evaluationTimes || {};
+  const underlyingInputs = Array.isArray(marketData.underlyingInputs) ? marketData.underlyingInputs : [];
   const contracts = Array.isArray(marketData.contracts) ? marketData.contracts : [];
   const snapshots = Array.isArray(marketData.snapshots) ? marketData.snapshots : [];
   const scanErrors = Array.isArray(marketData.errors) ? marketData.errors : [];
   const hasContracts = contracts.length > 0;
   const clockValues = [
     Date.parse(record.startedAt),
+    Number(evaluationTimes.underlyingFetchedAtMs),
     Number(evaluationTimes.riskNowMs),
     Number(evaluationTimes.contractEvaluationNowMs),
     ...(!hasContracts ? [Number(evaluationTimes.snapshotFallbackNowMs)] : []),
@@ -71,6 +73,14 @@ export async function replayOptionShadowRun(
   const strategy = createOptionBotShadowStrategy({
     getOverview: async () => snapshot.brokerSnapshot,
     getMarketHealth: async () => snapshot.marketHealth,
+    getUnderlyingCandles: async (symbol) => {
+      const input = underlyingInputs.find((item: any) => String(item.symbol).toUpperCase() === symbol.toUpperCase());
+      if (!input) throw new Error('UNDERLYING_REPLAY_INPUT_MISSING');
+      if (input.status === 'ERROR' && (!Array.isArray(input.candles) || input.candles.length === 0)) {
+        throw new Error(String(input.error || 'UNDERLYING_MARKET_DATA_ERROR'));
+      }
+      return Array.isArray(input.candles) ? input.candles : [];
+    },
     getOptionContracts: async ({ underlying }) => {
       const failed = scanErrors.find((item: any) => String(item.underlying).toUpperCase() === underlying.toUpperCase());
       if (failed) throw new Error(String(failed.error || 'OPTIONS_DATA_ERROR'));
