@@ -688,9 +688,9 @@ export function alpacaOrdersToAutomatedLogs(orders: AlpacaOrderDTO[]): Automated
 export function alpacaPositionsToOptionsPositions(
   optionPositions: AlpacaPositionDTO[],
   orders: AlpacaOrderDTO[],
-  profitTakePercent = 75
+  profitTakePercent = 75,
+  nowMs = Date.now(),
 ): OptionsPosition[] {
-  const nowMs = Date.now();
   return optionPositions.map((pos) => {
     const parsed = parseOccOptionSymbol(pos.symbol);
     const matchingOrder = orders.find((o) => o.symbol === pos.symbol && o.filled_qty > 0);
@@ -709,7 +709,7 @@ export function alpacaPositionsToOptionsPositions(
       boughtSold: isShort ? 'Sold' : 'Bought',
       optionType: parsed.optionType,
       strike: parsed.strike,
-      entryDate: matchingOrder?.filled_at ? matchingOrder.filled_at.slice(0, 10) : new Date().toISOString().slice(0, 10),
+      entryDate: matchingOrder?.filled_at ? matchingOrder.filled_at.slice(0, 10) : new Date(nowMs).toISOString().slice(0, 10),
       expirationDateStr: parsed.expiration,
       expirationLabel: parsed.expirationLabel || parsed.expiration,
       dteDaysRemaining: dte,
