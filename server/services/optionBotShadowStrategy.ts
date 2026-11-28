@@ -252,6 +252,7 @@ export function createOptionBotShadowStrategy(deps: OptionBotShadowDependencies)
       fetchedAt: snapshots.fetchedAt,
       contracts,
       snapshots: snapshots.snapshots,
+      errors: [...scanErrors].sort((a, b) => a.underlying.localeCompare(b.underlying)),
       evaluationTimes: { riskNowMs, contractEvaluationNowMs, decisionNowMs },
     };
     const inputManifest = createShadowInputManifest({
