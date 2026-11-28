@@ -607,7 +607,8 @@ export function createExecutionLedger(options: ExecutionLedgerOptions) {
     const expectedDigest = String(metadata.digest || '');
     if (!Number.isInteger(chunkCount) || chunkCount < 1 || chunkCount > 32 ||
         !Number.isInteger(byteLength) || byteLength < 1 || byteLength > MAX_SHADOW_REPLAY_SNAPSHOT_BYTES ||
-        chunkBytes !== SHADOW_REPLAY_CHUNK_BYTES || !/^[a-f0-9]{64}$/.test(expectedDigest)) {
+        chunkBytes !== SHADOW_REPLAY_CHUNK_BYTES || chunkCount !== Math.ceil(byteLength / chunkBytes) ||
+        !/^[a-f0-9]{64}$/.test(expectedDigest)) {
       throw new ExecutionLedgerUnavailableError('Shadow replay snapshot metadata is invalid.');
     }
     const chunks: Buffer[] = [];
@@ -622,8 +623,9 @@ export function createExecutionLedger(options: ExecutionLedgerOptions) {
         throw new ExecutionLedgerUnavailableError('Shadow replay snapshot chunk metadata is inconsistent.');
       }
       const decoded = Buffer.from(chunk.payloadBase64, 'base64');
-      if (decoded.byteLength > SHADOW_REPLAY_CHUNK_BYTES) {
-        throw new ExecutionLedgerUnavailableError('Shadow replay snapshot chunk exceeds its size limit.');
+      const expectedChunkBytes = Math.min(SHADOW_REPLAY_CHUNK_BYTES, byteLength - index * SHADOW_REPLAY_CHUNK_BYTES);
+      if (decoded.byteLength !== expectedChunkBytes) {
+        throw new ExecutionLedgerUnavailableError('Shadow replay snapshot chunk has an invalid byte length.');
       }
       chunks.push(decoded);
     }
