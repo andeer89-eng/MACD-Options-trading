@@ -336,7 +336,7 @@ describe('Alpaca Paper Trading Enforcement & Proxy Routes', () => {
         recordBotShadowRun: async (input: any) => {
           const key = input.ownerId + ':' + input.botId;
           const rows = shadowRuns.get(key) || [];
-          if (rows.some((row: any) => row.runId === input.runId)) throw new Error('duplicate shadow run');
+          if (rows.some((row: any) => row.record?.runId === input.runId)) throw new Error('duplicate shadow run');
           const { inputSnapshot, ...safeInput } = input;
           const record = {
             schemaVersion: 1, ...safeInput,
