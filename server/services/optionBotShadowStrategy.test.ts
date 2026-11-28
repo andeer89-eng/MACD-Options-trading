@@ -230,3 +230,31 @@ test('OPTION shadow replay reproduces the exact journaled result from its immuta
   assert.equal(tamperedReplay.matched, false);
   assert.notEqual(tamperedReplay.replayResultDigest, tamperedRecord.resultDigest);
 });
+
+
+test('OPTION replay preserves the fallback clock when no eligible contracts are returned', async () => {
+  const times = [nowMs, nowMs + 1_000, nowMs + 2_000, nowMs + 3_000, nowMs + 4_000, nowMs + 5_000];
+  let clockIndex = 0;
+  const strategy = createOptionBotShadowStrategy({
+    getOverview: async () => overview(),
+    getOptionContracts: async () => [],
+    getOptionSnapshots: async () => {
+      throw new Error('Snapshot provider must not be called when there are no contracts.');
+    },
+    getMarketHealth: async () => null,
+    now: () => times[clockIndex++],
+  });
+  const evaluated = await strategy.evaluate({ symbols: ['AAPL'], targetDelta: 0.12, minDte: 7 });
+  assert.equal(evaluated.status, 'EVALUATED');
+  const replayInputs = evaluated.replayInputs!;
+  assert.equal((replayInputs.marketData as any).evaluationTimes.snapshotFallbackNowMs, times[3]);
+  const { replayInputs: _replayInputs, ...journalResult } = evaluated;
+  const record = {
+    startedAt: evaluated.startedAt,
+    resultDigest: digestShadowInput(journalResult),
+    result: journalResult,
+  };
+  const replay = await replayOptionShadowRun(record, replayInputs as any);
+  assert.equal(replay.matched, true);
+  assert.deepEqual(replay.result, journalResult);
+});
