@@ -48,12 +48,12 @@ function overview(overrides: Record<string, unknown> = {}) {
 
 const contract = {
   id: 'contract-1',
-  symbol: 'AAPL261218P00180000',
-  name: 'AAPL 2026-12-18 180 Put',
+  symbol: 'AAPL261218P00050000',
+  name: 'AAPL 2026-12-18 50 Put',
   underlying_symbol: 'AAPL',
   expiration_date: '2026-12-18',
   type: 'put' as const,
-  strike_price: 180,
+  strike_price: 50,
   close_price: 2.5,
   open_interest: 1000,
   tradable: true,
