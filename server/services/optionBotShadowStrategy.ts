@@ -1,4 +1,5 @@
 import { createShadowInputManifest } from './shadowInputManifest.ts';
+import { buildShadowBrokerSnapshot, buildShadowReplayInputs } from './shadowReplaySnapshot.ts';
 import { evaluatePortfolioRisk } from '../../src/utils/portfolioRiskEngine.ts';
 import {
   validateShortPutEntryQuote,
@@ -231,37 +232,40 @@ export function createOptionBotShadowStrategy(deps: OptionBotShadowDependencies)
       ? candidates.slice(0, openSlots)
       : [];
     const completedAt = now();
+    const capturedAt = new Date(completedAt).toISOString();
+    const configInput = {
+      underlyings,
+      targetDelta,
+      minDte,
+      maxDte: minDte + 14,
+      maxOpenPositions,
+      profitTakePercent,
+      tradingWarzStrictFilter: Boolean(portfolio.tradingWarzStrictFilter),
+    };
+    const brokerSnapshotInput = buildShadowBrokerSnapshot(overview, 'OPTION');
+    const marketDataInput = {
+      provider: 'ALPACA_OPTIONS',
+      feed: snapshots.feed,
+      fetchedAt: snapshots.fetchedAt,
+      contracts,
+      snapshots: snapshots.snapshots,
+    };
     const inputManifest = createShadowInputManifest({
       assetClass: 'OPTION',
       strategyVersion: 'SERVER_OPTION_SHADOW_V1',
-      capturedAt: new Date(completedAt).toISOString(),
-      config: {
-        underlyings,
-        targetDelta,
-        minDte,
-        maxDte: minDte + 14,
-        maxOpenPositions,
-        profitTakePercent,
-        tradingWarzStrictFilter: Boolean(portfolio.tradingWarzStrictFilter),
-      },
-      brokerSnapshot: {
-        fetchedAt: overview.fetchedAt || null,
-        account: overview.account,
-        equityPositions: overview.equityPositions || [],
-        optionPositions: positions,
-        orders,
-        portfolioHistory: overview.portfolioHistory || [],
-        orderHistoryComplete: overview.orderHistoryComplete,
-        portfolioHistoryComplete: overview.portfolioHistoryComplete,
-        fillHistoryComplete: overview.fillHistoryComplete,
-      },
-      marketData: {
-        provider: 'ALPACA_OPTIONS',
-        feed: snapshots.feed,
-        fetchedAt: snapshots.fetchedAt,
-        contracts,
-        snapshots: snapshots.snapshots,
-      },
+      capturedAt,
+      config: configInput,
+      brokerSnapshot: brokerSnapshotInput,
+      marketData: marketDataInput,
+      marketHealth,
+    });
+    const replayInputs = buildShadowReplayInputs({
+      assetClass: 'OPTION',
+      strategyVersion: 'SERVER_OPTION_SHADOW_V1',
+      capturedAt,
+      config: configInput,
+      brokerSnapshot: brokerSnapshotInput,
+      marketData: marketDataInput,
       marketHealth,
     });
     const configDigest = inputManifest.configDigest;
@@ -276,6 +280,7 @@ export function createOptionBotShadowStrategy(deps: OptionBotShadowDependencies)
       durationMs: Math.max(0, completedAt - startedAt),
       configDigest,
       inputManifest,
+      replayInputs,
       marketData: {
         provider: 'ALPACA_OPTIONS',
         feed: 'OPRA',
