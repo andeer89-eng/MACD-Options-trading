@@ -34,6 +34,16 @@ export async function replayOptionShadowRun(
       !Number.isFinite(Date.parse(snapshot.capturedAt))) {
     throw new Error('Unsupported or invalid OPTION shadow replay snapshot.');
   }
+  const storedManifest = record.result?.inputManifest as Record<string, unknown> | undefined;
+  if (!storedManifest ||
+      storedManifest.strategyVersion !== snapshot.strategyVersion ||
+      storedManifest.configDigest !== digestShadowInput(snapshot.config) ||
+      storedManifest.brokerSnapshotDigest !== digestShadowInput(snapshot.brokerSnapshot) ||
+      storedManifest.marketDataDigest !== digestShadowInput(snapshot.marketData) ||
+      storedManifest.marketHealthDigest !== digestShadowInput(snapshot.marketHealth) ||
+      digestShadowInput(record.result) !== record.resultDigest) {
+    throw new Error('OPTION replay snapshot or journal result failed integrity verification.');
+  }
   const config = snapshot.config;
   const marketData = snapshot.marketData;
   const evaluationTimes = marketData.evaluationTimes || {};
