@@ -28,6 +28,7 @@ describe('alpacaJournalSync pure logic & FIFO journal ledger mapping', () => {
       cost_basis: 250,
       unrealized_pl: 200,
       unrealized_plpc: 80,
+      change_today: 0,
     };
     const asOf = new Date('2026-11-28T12:00:00.000Z').getTime();
     const first = alpacaPositionsToOptionsPositions([position], [], 75, asOf)[0];
