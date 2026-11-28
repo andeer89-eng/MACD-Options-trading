@@ -80,15 +80,23 @@ export function createAlpacaRouter(
       if (!result || typeof result !== 'object' || Array.isArray(result) || !Number.isInteger(cycle?.fencingToken)) {
         throw new Error('STOCK shadow cycle returned an invalid result; no journal record was written.');
       }
+      const replayInputs = result.replayInputs;
+      const journalResult = { ...result };
+      delete journalResult.replayInputs;
       const journal = await executionLedger.recordBotShadowRun({
         ownerId, botId: 'STOCK', runId: randomUUID(),
         startedAt: String(result.startedAt || new Date().toISOString()),
         completedAt: String(result.completedAt || new Date().toISOString()),
         fencingToken: cycle.fencingToken,
         portfolioVersion: stored.version,
-        result,
+        result: journalResult,
+        ...(replayInputs ? { inputSnapshot: replayInputs } : {}),
       });
-      res.json({ mode: 'PAPER', ownerId, cycle, journal });
+      const responseCycle = {
+        ...cycle,
+        value: { ...cycle.value, result: journalResult },
+      };
+      res.json({ mode: 'PAPER', ownerId, cycle: responseCycle, journal });
     } catch (err) {
       handleAlpacaError(res, err);
     }
@@ -115,15 +123,23 @@ export function createAlpacaRouter(
       if (!result || typeof result !== 'object' || Array.isArray(result) || !Number.isInteger(cycle?.fencingToken)) {
         throw new Error('OPTION shadow cycle returned an invalid result; no journal record was written.');
       }
+      const replayInputs = result.replayInputs;
+      const journalResult = { ...result };
+      delete journalResult.replayInputs;
       const journal = await executionLedger.recordBotShadowRun({
         ownerId, botId: 'OPTION', runId: randomUUID(),
         startedAt: String(result.startedAt || new Date().toISOString()),
         completedAt: String(result.completedAt || new Date().toISOString()),
         fencingToken: cycle.fencingToken,
         portfolioVersion: stored.version,
-        result,
+        result: journalResult,
+        ...(replayInputs ? { inputSnapshot: replayInputs } : {}),
       });
-      res.json({ mode: 'PAPER', ownerId, cycle, journal });
+      const responseCycle = {
+        ...cycle,
+        value: { ...cycle.value, result: journalResult },
+      };
+      res.json({ mode: 'PAPER', ownerId, cycle: responseCycle, journal });
     } catch (err) {
       handleAlpacaError(res, err);
     }
@@ -148,6 +164,44 @@ export function createAlpacaRouter(
       const requestedLimit = Number(req.query.limit || 20);
       const runs = await executionLedger.listBotShadowRuns(ownerId, botId, requestedLimit);
       res.json({ mode: 'PAPER', botId, runs });
+    } catch (err) {
+      handleAlpacaError(res, err);
+    }
+  });
+
+  router.get('/api/alpaca/bot/cycles/:botId/shadow/:runId/replay', async (req: Request, res: Response) => {
+    if (!executionLedger) {
+      res.status(503).json({ error: 'Persistent shadow replay storage is required.', mode: 'PAPER' });
+      return;
+    }
+    const ownerId = (req as Request & { alpacaUid?: string }).alpacaUid || '';
+    const botId = String(req.params.botId || '').toUpperCase();
+    const runId = String(req.params.runId || '');
+    if (!ownerId) {
+      res.status(401).json({ error: 'Verified Alpaca owner identity is missing.', mode: 'PAPER' });
+      return;
+    }
+    if (botId !== 'STOCK' && botId !== 'OPTION') {
+      res.status(400).json({ error: 'botId must be STOCK or OPTION.', mode: 'PAPER' });
+      return;
+    }
+    try {
+      const replay = await executionLedger.getBotShadowReplayInputs(ownerId, botId, runId);
+      if (!replay) {
+        res.status(404).json({ error: 'Shadow replay snapshot was not found for this owner and run.', mode: 'PAPER' });
+        return;
+      }
+      res.json({
+        mode: 'PAPER',
+        botId,
+        runId,
+        inputSnapshot: replay.inputSnapshot,
+        integrity: {
+          verified: true,
+          snapshotDigest: (replay.record.replaySnapshot as any)?.digest || null,
+          inputManifest: (replay.record.result as any)?.inputManifest || null,
+        },
+      });
     } catch (err) {
       handleAlpacaError(res, err);
     }
