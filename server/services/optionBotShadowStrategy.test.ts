@@ -132,12 +132,12 @@ test('option shadow requires fresh OPRA quotes and remains read-only', async () 
   assert.equal(result.execution.ordersSubmitted, 0);
   assert.equal(result.execution.brokerSideEffects, false);
   assert.equal(result.configDigest!.length, 64);
-  assert.equal(result.inputManifest.schemaVersion, 1);
-  assert.equal(result.inputManifest.assetClass, 'OPTION');
-  assert.equal(result.inputManifest.strategyVersion, 'SERVER_OPTION_SHADOW_V1');
-  assert.equal(result.inputManifest.configDigest, result.configDigest);
-  assert.equal(result.inputManifest.marketDataDigest.length, 64);
-  assert.equal(result.inputManifest.brokerSnapshotDigest.length, 64);
+  assert.equal(result.inputManifest!.schemaVersion, 1);
+  assert.equal(result.inputManifest!.assetClass, 'OPTION');
+  assert.equal(result.inputManifest!.strategyVersion, 'SERVER_OPTION_SHADOW_V1');
+  assert.equal(result.inputManifest!.configDigest, result.configDigest);
+  assert.equal(result.inputManifest!.marketDataDigest.length, 64);
+  assert.equal(result.inputManifest!.brokerSnapshotDigest.length, 64);
   assert.equal(result.decisions!.candidateEntries.length, 1);
 });
 
@@ -170,6 +170,6 @@ test('option input manifest changes when normalized strategy configuration chang
   });
   const baseline = await strategy.evaluate({ symbols: ['AAPL'], targetDelta: 0.12 });
   const changed = await strategy.evaluate({ symbols: ['AAPL'], targetDelta: 0.15 });
-  assert.notEqual(baseline.inputManifest.configDigest, changed.inputManifest.configDigest);
-  assert.equal(baseline.inputManifest.marketDataDigest, changed.inputManifest.marketDataDigest);
+  assert.notEqual(baseline.inputManifest!.configDigest, changed.inputManifest!.configDigest);
+  assert.equal(baseline.inputManifest!.marketDataDigest, changed.inputManifest!.marketDataDigest);
 });
