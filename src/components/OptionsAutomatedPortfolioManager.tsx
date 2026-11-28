@@ -733,7 +733,7 @@ export const OptionsAutomatedPortfolioManager: React.FC<OptionsAutomatedPortfoli
           method: 'PUT',
           headers,
           body: JSON.stringify({
-            expectedVersion: stored.data.state!.version,
+            expectedVersion: stored.data!.state!.version,
             portfolio,
           }),
           retryOnHtml: false,
