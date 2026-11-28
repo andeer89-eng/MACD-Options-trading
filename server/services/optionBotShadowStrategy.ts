@@ -119,6 +119,7 @@ export function createOptionBotShadowStrategy(deps: OptionBotShadowDependencies)
     const profitTakePercent = Math.max(10, Math.min(95, Number(portfolio.profitTakePercent) || 75));
     const underlyings = normalizeUnderlyings(portfolio.symbols);
     const positions = Array.isArray(overview.optionPositions) ? overview.optionPositions : [];
+    const riskNowMs = now();
     const orders = Array.isArray(overview.orders) ? overview.orders : [];
     const risk = evaluatePortfolioRisk({
       account: overview.account,
@@ -126,7 +127,7 @@ export function createOptionBotShadowStrategy(deps: OptionBotShadowDependencies)
       openOrders: orders,
       equityHistory: overview.portfolioHistory || [],
       fetchedAt: overview.fetchedAt,
-      now: new Date(now()),
+      now: new Date(riskNowMs),
     });
 
     const openUnderlyings = new Set(positions.map((position: any) => {
@@ -146,6 +147,7 @@ export function createOptionBotShadowStrategy(deps: OptionBotShadowDependencies)
     if (crashHalted) entryBlockReasons.push('MARKET_HEALTH_ENTRY_HALT');
 
     const scanErrors: Array<{ underlying: string; error: string }> = [];
+    const contractEvaluationNowMs = now();
     const contracts: AlpacaOptionContractItem[] = [];
     if (openSlots > 0 && entryBlockReasons.length === 0) {
       for (const underlying of underlyings) {
@@ -165,7 +167,7 @@ export function createOptionBotShadowStrategy(deps: OptionBotShadowDependencies)
             contract.underlying_symbol.toUpperCase() === underlying &&
             !pendingSymbols.has(contract.symbol.toUpperCase()) &&
             Number(contract.strike_price) > 0 &&
-            daysToExpiry(contract.expiration_date, now()) >= minDte
+            daysToExpiry(contract.expiration_date, contractEvaluationNowMs) >= minDte
           ).slice(0, 12));
         } catch (error) {
           scanErrors.push({ underlying, error: safeError(error) });
@@ -192,6 +194,7 @@ export function createOptionBotShadowStrategy(deps: OptionBotShadowDependencies)
       };
     }
 
+    const decisionNowMs = now();
     const bySymbol = new Map(snapshots.snapshots.map((snapshot) => [snapshot.symbol.toUpperCase(), snapshot]));
     const candidates = contracts
       .map((contract) => {
@@ -206,7 +209,7 @@ export function createOptionBotShadowStrategy(deps: OptionBotShadowDependencies)
           underlying: contract.underlying_symbol,
           symbol: contract.symbol,
           expiration: contract.expiration_date,
-          dte: daysToExpiry(contract.expiration_date, now()),
+          dte: daysToExpiry(contract.expiration_date, decisionNowMs),
           strike: Number(contract.strike_price),
           targetDelta,
           observedDelta: Number(quote.delta),
@@ -249,6 +252,7 @@ export function createOptionBotShadowStrategy(deps: OptionBotShadowDependencies)
       fetchedAt: snapshots.fetchedAt,
       contracts,
       snapshots: snapshots.snapshots,
+      evaluationTimes: { riskNowMs, contractEvaluationNowMs, decisionNowMs },
     };
     const inputManifest = createShadowInputManifest({
       assetClass: 'OPTION',
