@@ -62,6 +62,7 @@ import type { Candle } from '../utils/trullasStrategy';
 import { useAlpacaPaper, fetchAlpacaOptionContracts, fetchAlpacaOptionSnapshots } from '../hooks/useAlpacaPaper';
 import { useMarketHealth } from '../hooks/useMarketHealth';
 import { fetchJsonSafe } from '../utils/safeFetchJson';
+import { auth } from '../lib/firebase';
 import {
   alpacaPositionsToOptionsPositions,
   alpacaOrdersToOptionsHistory,
@@ -112,6 +113,9 @@ export const OptionsAutomatedPortfolioManager: React.FC<OptionsAutomatedPortfoli
   const [isCycleRunning, setIsCycleRunning] = useState(false);
   const [cycleFeedbackMessage, setCycleFeedbackMessage] = useState<string | null>(null);
   const [exportToast, setExportToast] = useState<string | null>(null);
+  const [isServerShadowRunning, setIsServerShadowRunning] = useState(false);
+  const [serverShadowResult, setServerShadowResult] = useState<any | null>(null);
+  const [serverShadowError, setServerShadowError] = useState<string | null>(null);
 
   const isAlpacaConnected = Boolean(overview?.configured && overview?.account);
 
@@ -695,6 +699,66 @@ export const OptionsAutomatedPortfolioManager: React.FC<OptionsAutomatedPortfoli
     }
   };
 
+  // Persist current OPTION strategy settings and request a read-only server-side shadow evaluation.
+  const handleRunServerShadow = async () => {
+    if (!isAlpacaConnected || isServerShadowRunning) return;
+    setIsServerShadowRunning(true);
+    setServerShadowError(null);
+    try {
+      await auth.authStateReady();
+      const user = auth.currentUser;
+      if (!user) throw new Error('Sign in with an authorized account to run the OPTION server shadow cycle.');
+      const headers = {
+        Authorization: `Bearer ${await user.getIdToken()}`,
+        'Content-Type': 'application/json',
+      };
+      const portfolio = {
+        targetDelta: Number(account.targetDelta),
+        profitTakePercent: Number(account.profitTakePercent),
+        minDte: Number(account.minDte),
+        maxOpenPositions: Number(account.maxOpenPositions),
+        tradingWarzStrictFilter: Boolean(account.tradingWarzStrictFilter),
+        symbols: ['SPY', 'QQQ', 'IWM', 'AAPL', 'NVDA', 'MSFT'],
+      };
+      const stored = await fetchJsonSafe<{ state?: { version?: number } }>(
+        '/api/alpaca/bot/portfolio/OPTION',
+        { headers, retryOnHtml: false }
+      );
+      if (!stored.ok || !Number.isInteger(stored.data?.state?.version)) {
+        throw new Error(stored.error || 'Unable to load the persisted OPTION portfolio version.');
+      }
+      const saved = await fetchJsonSafe<{ state?: { version?: number } }>(
+        '/api/alpaca/bot/portfolio/OPTION',
+        {
+          method: 'PUT',
+          headers,
+          body: JSON.stringify({
+            expectedVersion: stored.data!.state!.version,
+            portfolio,
+          }),
+          retryOnHtml: false,
+        }
+      );
+      if (!saved.ok) throw new Error(saved.error || 'Unable to persist OPTION shadow settings.');
+      const shadow = await fetchJsonSafe<{ cycle?: { status?: string; value?: { result?: any } } }>(
+        '/api/alpaca/bot/cycles/OPTION/shadow',
+        { method: 'POST', headers, retryOnHtml: false }
+      );
+      if (!shadow.ok) throw new Error(shadow.error || 'OPTION server shadow evaluation failed.');
+      const result = shadow.data?.cycle?.value?.result || null;
+      setServerShadowResult(result);
+      setCycleFeedbackMessage(
+        result?.status === 'BLOCKED'
+          ? `OPTION server shadow blocked: ${result.reason || 'safety gate'}.`
+          : `OPTION server shadow completed: ${result?.decisions?.candidateEntries?.length || 0} candidate(s), read-only.`
+      );
+    } catch (error) {
+      setServerShadowError(error instanceof Error ? error.message : 'OPTION server shadow evaluation failed.');
+    } finally {
+      setIsServerShadowRunning(false);
+    }
+  };
+
   // Toggle Bot Pause
   const handleToggleAutoPilot = () => {
     const updated = {
@@ -900,6 +964,17 @@ export const OptionsAutomatedPortfolioManager: React.FC<OptionsAutomatedPortfoli
             </button>
 
             <button
+              onClick={handleRunServerShadow}
+              disabled={isServerShadowRunning || !isAlpacaConnected}
+              data-testid="option-server-shadow-button"
+              className="flex items-center space-x-2 px-3 py-2 rounded-lg text-xs font-bold bg-sky-700 hover:bg-sky-600 disabled:opacity-50 text-white border border-sky-500/40 transition-colors"
+              title="Persist OPTION settings and run a server-side, read-only shadow evaluation"
+            >
+              <Activity className={`w-3.5 h-3.5 ${isServerShadowRunning ? 'animate-pulse' : ''}`} />
+              <span>{isServerShadowRunning ? 'Evaluating Shadow...' : 'Run Server Shadow'}</span>
+            </button>
+
+            <button
               onClick={() => refreshAlpaca()}
               className="flex items-center space-x-1.5 px-3 py-2 rounded-lg text-xs font-medium bg-zinc-800 hover:bg-zinc-700 text-zinc-300 border border-zinc-700 transition-colors"
               title="Refresh Alpaca Paper OCC positions, orders, and sync to Trade Journal"
@@ -964,6 +1039,40 @@ export const OptionsAutomatedPortfolioManager: React.FC<OptionsAutomatedPortfoli
           <div className="mt-3 p-2.5 rounded-lg bg-emerald-950/60 border border-emerald-500/40 text-emerald-300 text-xs flex items-center space-x-2 animate-fadeIn">
             <Sparkles className="w-4 h-4 text-emerald-400 shrink-0" />
             <span>{cycleFeedbackMessage}</span>
+          </div>
+        )}
+
+        {serverShadowError && (
+          <div data-testid="option-server-shadow-error" className="mt-3 p-3 rounded-lg bg-rose-950/50 border border-rose-500/40 text-rose-200 text-xs">
+            OPTION server shadow error: {serverShadowError}
+          </div>
+        )}
+
+        {serverShadowResult && (
+          <div data-testid="option-server-shadow-result" className="mt-3 p-3.5 rounded-xl bg-sky-950/30 border border-sky-500/30 space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="text-xs font-bold text-sky-200">Server-Side OPTION Shadow · Read Only</div>
+              <div className="text-[10px] font-mono text-sky-300">
+                {serverShadowResult.status} · {serverShadowResult.marketData?.feed || 'OPRA'}
+              </div>
+            </div>
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
+              <div><span className="text-zinc-400">Contracts scanned</span><div className="text-white font-mono">{serverShadowResult.scan?.contractsEvaluated ?? 0}</div></div>
+              <div><span className="text-zinc-400">Usable candidates</span><div className="text-white font-mono">{serverShadowResult.scan?.usableCandidates ?? 0}</div></div>
+              <div><span className="text-zinc-400">Portfolio risk</span><div className="text-white font-mono">{serverShadowResult.risk?.status || '—'}</div></div>
+              <div><span className="text-zinc-400">Orders submitted</span><div className="text-emerald-300 font-mono">{serverShadowResult.execution?.ordersSubmitted ?? 0}</div></div>
+            </div>
+            {Array.isArray(serverShadowResult.decisions?.candidateEntries) && serverShadowResult.decisions.candidateEntries.length > 0 && (
+              <div className="space-y-1">
+                {serverShadowResult.decisions.candidateEntries.map((candidate: any) => (
+                  <div key={candidate.symbol} className="flex flex-wrap justify-between gap-2 text-[11px] text-zinc-200 border-t border-sky-500/15 pt-1.5">
+                    <span className="font-mono">{candidate.symbol} · ${candidate.strike}P · {candidate.dte} DTE</span>
+                    <span className="font-mono">Δ {Number(candidate.observedDelta).toFixed(2)} · NBBO ${candidate.bid} / ${candidate.ask}</span>
+                  </div>
+                ))}
+              </div>
+            )}
+            <div className="text-[10px] text-zinc-400">Shadow proposals only. No orders, cancellations, or position changes were sent to Alpaca.</div>
           </div>
         )}
 
