@@ -15,6 +15,7 @@ type DashboardState = {
   overview?: any;
   alerts: AlertRow[];
   incidents?: any;
+  paperReleaseGate?: any;
   worker?: any;
   reconciliation?: any;
   loadedAt?: string;
@@ -33,6 +34,11 @@ const severityClass = (severity: string) => severity === 'CRITICAL'
   ? 'border-rose-500/40 bg-rose-500/10 text-rose-300'
   : severity === 'WARNING' ? 'border-amber-500/40 bg-amber-500/10 text-amber-300'
   : 'border-sky-500/40 bg-sky-500/10 text-sky-300';
+const gateStatusClass = (status: string) => status === 'PASS'
+  ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-300'
+  : status === 'PARTIAL' ? 'border-amber-500/40 bg-amber-500/10 text-amber-300'
+  : status === 'FAIL' ? 'border-rose-500/40 bg-rose-500/10 text-rose-300'
+  : 'border-zinc-600 bg-zinc-800/70 text-zinc-300';
 
 export const ExecutionOperationsDashboard: React.FC = () => {
   const [data, setData] = useState<DashboardState>({ alerts: [], runs: [], integrityAudits: [], coverageAudits: [] });
@@ -63,11 +69,12 @@ export const ExecutionOperationsDashboard: React.FC = () => {
   const load = useCallback(async (quiet = false) => {
     if (quiet) setRefreshing(true); else setLoading(true);
     try {
-      const [overview, alerts, worker, incidents, runHistory, integrityHistory, coverageHistory] = await Promise.all([
+      const [overview, alerts, worker, incidents, paperReleaseGate, runHistory, integrityHistory, coverageHistory] = await Promise.all([
         api('/api/alpaca/overview'),
         api('/api/alpaca/reconciliation/alerts?limit=200'),
         api('/api/alpaca/reconciliation/worker-status'),
         api('/api/alpaca/reconciliation/incidents?limit=200'),
+        api('/api/alpaca/paper-release-gate'),
         api('/api/alpaca/reconciliation/runs?limit=50'),
         api('/api/alpaca/reconciliation/integrity-audits?limit=20'),
         api('/api/alpaca/reconciliation/coverage-audits?limit=20'),
@@ -78,6 +85,7 @@ export const ExecutionOperationsDashboard: React.FC = () => {
         alerts: Array.isArray(alerts.alerts) ? alerts.alerts : [],
         worker,
         incidents,
+        paperReleaseGate,
         runs: Array.isArray(runHistory.runs) ? runHistory.runs : [],
         integrityAudits: Array.isArray(integrityHistory.audits) ? integrityHistory.audits : [],
         coverageAudits: Array.isArray(coverageHistory.audits) ? coverageHistory.audits : [],
@@ -233,6 +241,46 @@ export const ExecutionOperationsDashboard: React.FC = () => {
             <div className="mt-3 text-2xl font-bold tabular-nums text-white">{item.value}</div>
           </div>;
         })}
+      </section>
+
+      <section className="rounded-xl border border-zinc-800 bg-zinc-900 p-4 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 className="font-semibold text-white">Paper Production Release Gate</h2>
+            <p className="mt-1 text-xs text-zinc-500">Nine evidence-based release criteria. PARTIAL is not a pass; fixture tests do not substitute for a controlled Paper rehearsal.</p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <span className={`rounded-md border px-2 py-1 text-[10px] font-bold ${data.paperReleaseGate?.releaseReady ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-300' : 'border-amber-500/40 bg-amber-500/10 text-amber-300'}`}>
+              {data.paperReleaseGate?.certificationStatus || 'NOT ASSESSED'}
+            </span>
+            <span className="text-[10px] text-zinc-500">{data.paperReleaseGate?.summary?.pass ?? 0}/9 PASS</span>
+          </div>
+        </div>
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
+          <div className="rounded-lg bg-zinc-950/70 p-3"><div className="text-zinc-500">PASS</div><div className="mt-1 text-xl font-bold text-emerald-300">{data.paperReleaseGate?.summary?.pass ?? 0}</div></div>
+          <div className="rounded-lg bg-zinc-950/70 p-3"><div className="text-zinc-500">PARTIAL</div><div className="mt-1 text-xl font-bold text-amber-300">{data.paperReleaseGate?.summary?.partial ?? 0}</div></div>
+          <div className="rounded-lg bg-zinc-950/70 p-3"><div className="text-zinc-500">BLOCKED</div><div className="mt-1 text-xl font-bold text-zinc-300">{data.paperReleaseGate?.summary?.blocked ?? 0}</div></div>
+          <div className="rounded-lg bg-zinc-950/70 p-3"><div className="text-zinc-500">FAIL</div><div className="mt-1 text-xl font-bold text-rose-300">{data.paperReleaseGate?.summary?.fail ?? 0}</div></div>
+        </div>
+        <div className="space-y-2">
+          {(data.paperReleaseGate?.gates || []).map((gate: any) => (
+            <article key={gate.id} className="rounded-lg border border-zinc-800 bg-zinc-950/70 p-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="font-medium text-sm text-zinc-100">{gate.title}</div>
+                <span className={`rounded-md border px-2 py-0.5 text-[10px] font-bold ${gateStatusClass(gate.status)}`}>{gate.status}</span>
+              </div>
+              <p className="mt-1.5 text-xs text-zinc-400">{gate.summary}</p>
+              {Array.isArray(gate.evidence) && gate.evidence.length > 0 && <div className="mt-2 text-[10px] text-zinc-500">Evidence: {gate.evidence.join(' · ')}</div>}
+              {Array.isArray(gate.requiredActions) && gate.requiredActions.length > 0 && (
+                <ul className="mt-2 list-disc pl-4 space-y-1 text-[11px] text-zinc-300">
+                  {gate.requiredActions.map((action: string, index: number) => <li key={index}>{action}</li>)}
+                </ul>
+              )}
+            </article>
+          ))}
+          {!data.paperReleaseGate && <p className="text-xs text-zinc-500">Release gate assessment is unavailable.</p>}
+        </div>
+        <p className="text-[10px] text-zinc-600">Assessment: {fmtDate(data.paperReleaseGate?.assessedAt)} · Read-only: yes · Broker side effects: none · Auto-remediation: disabled. Live Trading is outside this certification.</p>
       </section>
 
       <section className="rounded-xl border border-zinc-800 bg-zinc-900 p-4 space-y-3">
