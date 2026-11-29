@@ -97,6 +97,9 @@ export async function replayOptionShadowRun(
   const replay = await strategy.evaluate({
     symbols: Array.isArray(config.underlyings) ? config.underlyings : [],
     targetDelta: Number(config.targetDelta),
+    activeMemory: config.activeMemory && typeof config.activeMemory === 'object'
+      ? config.activeMemory
+      : null,
     minDte: Number(config.minDte),
     maxOpenPositions: Number(config.maxOpenPositions),
     profitTakePercent: Number(config.profitTakePercent),
