@@ -41,6 +41,7 @@ export async function replayStockShadowRun(
   }
   const storedManifest = record.result?.inputManifest as Record<string, unknown> | undefined;
   if (!storedManifest ||
+      record.result.source !== snapshot.strategyVersion ||
       storedManifest.strategyVersion !== snapshot.strategyVersion ||
       storedManifest.configDigest !== digestShadowInput(snapshot.config) ||
       storedManifest.brokerSnapshotDigest !== digestShadowInput(snapshot.brokerSnapshot) ||
@@ -98,7 +99,8 @@ export async function replayStockShadowRun(
             reproducedError = 'INSUFFICIENT_CANDLES';
           } else {
             const indicators = calculateIndicators(rejectedCandles);
-            detectDivergences(String(item.symbol), '1d', indicators);
+            const setups = detectDivergences(String(item.symbol), '1d', indicators);
+            filterActiveDivergences(setups, rejectedCandles);
             getLatestVolatilityMetrics(rejectedCandles, 14);
             throw new Error('Recorded STOCK error cannot be reproduced from its raw candle input.');
           }
