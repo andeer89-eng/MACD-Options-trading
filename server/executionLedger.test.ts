@@ -60,7 +60,9 @@ function createFirestoreMock() {
         .filter(doc => doc.name.startsWith(prefix))
         .sort((a, b) => collectionPath.includes('alpacaOptionLifecycleEvents_')
           ? String((b.fields.date as any)?.stringValue || '').localeCompare(String((a.fields.date as any)?.stringValue || ''))
-          : Number((a.fields.sequence as any)?.integerValue || 0) - Number((b.fields.sequence as any)?.integerValue || 0));
+          : collectionPath.includes('alpacaOptionLifecycleSyncRuns_')
+            ? String((b.fields.fetchedAt as any)?.stringValue || '').localeCompare(String((a.fields.fetchedAt as any)?.stringValue || ''))
+            : Number((a.fields.sequence as any)?.integerValue || 0) - Number((b.fields.sequence as any)?.integerValue || 0));
       const parsedUrl = new URL(url);
       const pageSize = Number(parsedUrl.searchParams.get('pageSize') || 1000);
       const offset = Number(parsedUrl.searchParams.get('pageToken') || 0);
@@ -575,6 +577,14 @@ describe('Persistent Firestore execution ledger', () => {
     assert.equal(first.duplicateCount, 0);
     assert.equal(first.historyComplete, false);
     assert.equal(first.historyError, input.historyError);
+
+    const allEvents = await ledger.listAllOptionLifecycleActivities('owner-a');
+    assert.equal(allEvents.complete, true);
+    assert.equal(allEvents.events.length, 5);
+    const syncRuns = await ledger.listOptionLifecycleSyncRuns('owner-a', { limit: 5 });
+    assert.equal(syncRuns.syncRuns.length, 1);
+    assert.equal(syncRuns.syncRuns[0].historyComplete, false);
+    assert.equal(syncRuns.syncRuns[0].historyError, input.historyError);
 
     const retry = await ledger.recordOptionLifecycleActivities(input);
     assert.equal(retry.insertedCount, 0);

@@ -1518,5 +1518,66 @@ export function createExecutionLedger(options: ExecutionLedgerOptions) {
     return { events, nextPageToken: body.nextPageToken || null };
   }
 
-  return { recordOptionLifecycleActivities, listOptionLifecycleActivities, append, readEvents, listTrackedOrders, listTrackedOrdersPage, recordIntegrityAudit, listIntegrityAudits, recordCoverageAudit, listCoverageAudits, backfillTrackedOrderIndex, getTradingControl, setTradingControl, getBotPortfolioState, setBotPortfolioState, recordBotShadowRun, listBotShadowRuns, getBotShadowReplayInputs, acquireTradingCycleLease, renewTradingCycleLease, isTradingCycleLeaseValid, releaseTradingCycleLease, acquireReconciliationLease, renewReconciliationLease, releaseReconciliationLease, recordReconciliationRun, listReconciliationRuns, upsertOperationalAlert, resolveOperationalAlert, listOperationalAlerts };
+  async function listAllOptionLifecycleActivities(
+    ownerId: string,
+    options: { maxPages?: number; maxRecords?: number } = {},
+  ): Promise<{ events: Record<string, any>[]; complete: boolean; nextPageToken: string | null }> {
+    const maxPages = Math.max(1, Math.min(100, Math.floor(options.maxPages || 100)));
+    const maxRecords = Math.max(1, Math.min(50_000, Math.floor(options.maxRecords || 50_000)));
+    const events: Record<string, any>[] = [];
+    const seenTokens = new Set<string>();
+    let pageToken: string | undefined;
+    for (let page = 0; page < maxPages; page++) {
+      const result = await listOptionLifecycleActivities(ownerId, { limit: 500, pageToken });
+      events.push(...result.events);
+      if (!result.nextPageToken) return { events, complete: true, nextPageToken: null };
+      if (events.length >= maxRecords || seenTokens.has(result.nextPageToken)) {
+        return { events: events.slice(0, maxRecords), complete: false, nextPageToken: result.nextPageToken };
+      }
+      seenTokens.add(result.nextPageToken);
+      pageToken = result.nextPageToken;
+    }
+    return { events: events.slice(0, maxRecords), complete: false, nextPageToken: pageToken || null };
+  }
+
+  async function listOptionLifecycleSyncRuns(
+    ownerId: string,
+    options: { limit?: number; pageToken?: string } = {},
+  ): Promise<{ syncRuns: Record<string, any>[]; nextPageToken: string | null }> {
+    if (!ownerId || ownerId.length > 256) throw new Error('Invalid option lifecycle owner ID.');
+    const ownerKey = createHash('sha256').update(ownerId).digest('hex');
+    const collection = `alpacaOptionLifecycleSyncRuns_${ownerKey}`;
+    const limit = Math.max(1, Math.min(100, Math.floor(options.limit || 20)));
+    const query = new URLSearchParams({ pageSize: String(limit), orderBy: 'fetchedAt desc' });
+    if (options.pageToken) query.set('pageToken', options.pageToken);
+    const response = await request(`/${collection}?${query.toString()}`);
+    if (response.status === 404) return { syncRuns: [], nextPageToken: null };
+    if (!response.ok) throw new ExecutionLedgerUnavailableError('Option lifecycle sync history could not be listed.');
+    const body = await response.json() as { documents?: any[]; nextPageToken?: string };
+    const syncRuns = (body.documents || []).map((document) => fromDocument(document));
+    for (let index = 0; index < syncRuns.length; index++) {
+      const run = syncRuns[index];
+      const documentId = String(body.documents?.[index]?.name || '').split('/').pop();
+      const payload = {
+        schemaVersion: run.schemaVersion,
+        syncId: run.syncId,
+        ownerId: run.ownerId,
+        source: run.source,
+        mode: run.mode,
+        fetchedAt: run.fetchedAt,
+        historyComplete: run.historyComplete,
+        historyError: run.historyError,
+        receivedCount: run.receivedCount,
+        uniqueEventCount: run.uniqueEventCount,
+        eventDigest: run.eventDigest,
+      };
+      if (run.ownerId !== ownerId || run.mode !== 'PAPER' ||
+          documentId !== run.syncId || run.syncDigest !== digestShadowInput(payload)) {
+        throw new ExecutionLedgerUnavailableError('Option lifecycle sync history failed immutable integrity verification.');
+      }
+    }
+    return { syncRuns, nextPageToken: body.nextPageToken || null };
+  }
+
+  return { recordOptionLifecycleActivities, listOptionLifecycleActivities, listAllOptionLifecycleActivities, listOptionLifecycleSyncRuns, append, readEvents, listTrackedOrders, listTrackedOrdersPage, recordIntegrityAudit, listIntegrityAudits, recordCoverageAudit, listCoverageAudits, backfillTrackedOrderIndex, getTradingControl, setTradingControl, getBotPortfolioState, setBotPortfolioState, recordBotShadowRun, listBotShadowRuns, getBotShadowReplayInputs, acquireTradingCycleLease, renewTradingCycleLease, isTradingCycleLeaseValid, releaseTradingCycleLease, acquireReconciliationLease, renewReconciliationLease, releaseReconciliationLease, recordReconciliationRun, listReconciliationRuns, upsertOperationalAlert, resolveOperationalAlert, listOperationalAlerts };
 }

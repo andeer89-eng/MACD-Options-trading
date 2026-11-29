@@ -9,6 +9,7 @@ import { getBotOrderBlockReason, getBotOptionCapabilityViolation } from '../serv
 import { ExecutionLedgerConflictError, ExecutionLedgerUnavailableError } from '../services/executionLedger.ts';
 import { createOrderIntent, OrderIntentValidationError, type OrderIntentSource } from '../services/orderIntent.ts';
 import { replayOptionShadowRun } from '../services/optionBotShadowReplay.ts';
+import { classifyOptionLifecycleActivities } from '../services/optionLifecycleReconciliation.ts';
 import { replayOptionShadowRunV2 } from '../services/optionBotShadowReplayV2.ts';
 import { replayStockShadowRun } from '../services/stockBotShadowReplay.ts';
 type ExecutionLedger = ReturnType<typeof createExecutionLedger>;
@@ -114,6 +115,59 @@ export function createAlpacaRouter(
     try {
       const result = await executionLedger.listOptionLifecycleActivities(ownerId, { limit: rawLimit, pageToken });
       res.json({ mode: 'PAPER', ...result });
+    } catch (err) {
+      handleAlpacaError(res, err);
+    }
+  });
+
+  router.get('/api/alpaca/option-lifecycle/reconciliation', async (req: Request, res: Response) => {
+    if (!executionLedger ||
+        typeof executionLedger.listAllOptionLifecycleActivities !== 'function' ||
+        typeof executionLedger.listOptionLifecycleSyncRuns !== 'function') {
+      res.status(503).json({ error: 'Persistent option lifecycle history is required.', mode: 'PAPER' });
+      return;
+    }
+    const ownerId = (req as Request & { alpacaUid?: string }).alpacaUid || '';
+    if (!ownerId) {
+      res.status(401).json({ error: 'Verified Alpaca owner identity is missing.', mode: 'PAPER' });
+      return;
+    }
+    try {
+      const [ledgerHistory, syncHistory] = await Promise.all([
+        executionLedger.listAllOptionLifecycleActivities(ownerId, { maxPages: 100, maxRecords: 50_000 }),
+        executionLedger.listOptionLifecycleSyncRuns(ownerId, { limit: 1 }),
+      ]);
+      const groups = classifyOptionLifecycleActivities(ledgerHistory.events as any[]);
+      const count = (classification: string) => groups.filter(group => group.classification === classification).length;
+      const summary = {
+        groups: groups.length,
+        assignments: count('ASSIGNMENT_WITH_UNDERLYING_TRADE'),
+        exercises: count('EXERCISE_WITH_UNDERLYING_TRADE'),
+        pendingUnderlyingTrades: count('PENDING_UNDERLYING_TRADE'),
+        expirationsWithoutDelivery: count('EXPIRED_WITHOUT_DELIVERY'),
+        corporateActionReplacements: count('CORPORATE_ACTION_REPLACEMENT'),
+        corporateActions: count('CORPORATE_ACTION'),
+        cashSettlements: count('CASH_SETTLEMENT'),
+        underlyingTradesWithoutOptionEvent: count('UNDERLYING_TRADE_ONLY'),
+        unclassified: count('UNCLASSIFIED'),
+        underlyingShareDelta: groups.reduce((sum, group) => sum + group.underlyingShareDelta, 0),
+        cashDelta: groups.reduce((sum, group) => sum + group.cashDelta, 0),
+        requiresFollowUp: groups.filter(group => group.requiresFollowUp).length,
+      };
+      const latestSync = syncHistory.syncRuns[0] || null;
+      res.json({
+        mode: 'PAPER',
+        sourceHistoryComplete: latestSync?.historyComplete ?? null,
+        sourceHistoryFetchedAt: latestSync?.fetchedAt ?? null,
+        sourceHistoryError: latestSync?.historyError ?? null,
+        ledgerHistoryComplete: ledgerHistory.complete,
+        ledgerEventCount: ledgerHistory.events.length,
+        nextPageToken: ledgerHistory.nextPageToken,
+        summary,
+        groups,
+        accountingApplied: false,
+        positionMutationPerformed: false,
+      });
     } catch (err) {
       handleAlpacaError(res, err);
     }
