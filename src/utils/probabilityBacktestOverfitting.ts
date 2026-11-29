@@ -235,7 +235,7 @@ export function calculateProbabilityBacktestOverfitting(input: {
     input.minimumObservationsPerSlice,
     DEFAULT_MINIMUM_OBSERVATIONS_PER_SLICE,
     1,
-    observationCount,
+    100_000,
   );
   const splitCount = binomialCoefficient(sliceCount, sliceCount / 2);
   if (splitCount > MAX_CSCV_SPLITS ||
