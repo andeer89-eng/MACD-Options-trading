@@ -259,7 +259,7 @@ export function runBacktest(
       symbol,
       timeframe,
       range,
-      config,
+      config: effectiveConfig,
       candleCount: candles ? candles.length : 0,
       startDate: '',
       endDate: '',
