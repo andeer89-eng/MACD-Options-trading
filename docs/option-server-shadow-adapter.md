@@ -28,7 +28,7 @@ Every completed OPTION shadow cycle is persisted as an immutable, owner-scoped F
 
 Each evaluated run includes an inputManifest with schemaVersion 1, strategy version, and independent SHA-256 digests for normalized OPTION configuration, the broker risk snapshot, the OCC contract/OPRA quote inputs, and market-health input. This makes the exact input domains comparable across runs and prevents a config-only digest from hiding quote or broker-snapshot changes.
 
-The manifest stores digests and metadata, not raw broker or market-data payloads. It is therefore provenance evidence, not a replay package. Deterministic replay requires a later bounded, sanitized snapshot store for contracts, OPRA quotes, and broker-risk inputs.
+The manifest stores digests and metadata, not raw broker or market-data payloads. The separate immutable replay snapshot stores sanitized, whitelisted inputs for historical verification. The browser/server parity endpoint described below is deliberately different: it evaluates a browser-submitted snapshot in memory and does not persist a second journal record.
 
 ## Replay snapshot
 
@@ -36,11 +36,11 @@ Each evaluated OPTION cycle stores its sanitized, versioned configuration, white
 
 ## Current limitations
 
-- Strategy scope is short puts only; calls, spreads, collars, covered calls, and other multi-leg strategies remain unsupported by this adapter.
-- It does not yet reproduce the browser bot's full learning-memory logic or all UI-only setup annotations; TradingWarz and the primary market-structure gates are now enforced server-side.
-- Profit-target and expiry exits are proposed, but full OCC lifecycle handling for assignment, exercise, early exercise, and resulting equity positions remains incomplete.
-- The adapter depends on Alpaca OPRA snapshots and the current Alpaca contract directory. Missing/invalid quote data is rejected rather than replaced with indicative or Yahoo data.
-- This is a shadow-evaluation slice, not authorization to run autonomous OPTION execution.
+- Strategy scope is short puts only; calls, spreads, collars, covered calls, and other multi-leg entry strategies remain unsupported by this adapter.
+- The server evaluator mirrors the bounded Active Memory delta/profit-take policies, but it does not reproduce every UI annotation or the complete learning-memory archive.
+- Standard equity-option assignment/exercise delivery, FIFO premium transfer previews, local journal mapping, and resulting equity position reconciliation are integrated. Adjusted/non-standard OPCA deliverables still require manual review; fees are excluded and broker cash/positions remain authoritative.
+- The adapter depends on Alpaca OPRA snapshots and the current Alpaca contract directory. Missing/invalid quote data is rejected rather than replaced by indicative or Yahoo option data.
+- Shadow and parity endpoints are read-only. They are not authorization to arm or activate autonomous OPTION execution.
 
 ## Validation
 
@@ -59,26 +59,20 @@ OPTION shadow V2 now emits read-only exit proposals for positions reaching the c
 
 OPTION V2 and V3 support owner-authenticated read-only verification at `GET /api/alpaca/bot/cycles/OPTION/shadow/{runId}/replay/verify`. V2 historical records retain their original evaluator; V3 replays the raw underlying candle response through the same closed-candle validator before re-running TradingWarz, structural, short-put, exit, and risk gates against the immutable broker, OCC and OPRA snapshot. It compares the canonical replay result digest with the journaled result digest; mismatches return HTTP 409 and do not trigger broker actions.
 
-## Next steps
+## Shared-snapshot browser/server parity (Wave 2 P2.13)
 
-1. Add browser/server decision parity reporting for the supported short-put subset, with explicit input-equivalence checks.
-2. Extend OCC lifecycle modeling for assignment, exercise, early exercise, and resulting equity positions before considering autonomous execution.
+The browser OPTION cycle retains a sanitized immutable decision snapshot containing its normalized strategy configuration, whitelisted broker risk inputs, underlying daily candles, OCC contracts, OPRA quote snapshots, decision-relevant market-health fields, and deterministic evaluation timestamps. The browser computes a canonical SHA-256 digest over the exact JSON payload it submits.
 
+The authenticated endpoint `POST /api/alpaca/bot/cycles/OPTION/parity` accepts `{ startedAt, snapshot }` and re-evaluates that snapshot through the deterministic OPTION V3 evaluator used by historical replay. The route does not call Alpaca, fetch market data, acquire a trading lease, write the shadow journal, or submit/cancel orders. The request parser and snapshot evaluator both enforce a 2 MiB limit. The evaluator asserts `ordersSubmitted: 0` and `brokerSideEffects: false` before returning.
 
-## Active Memory delta ceiling
+The response includes the server-computed canonical `inputDigest`, a replay `resultDigest`, and the read-only result. The browser comparator reports:
+- `MATCH`: both evaluators ran and produced the same candidate identities from an identical snapshot digest;
+- `MISMATCH`: both evaluators ran on the same snapshot digest but candidate identities differ;
+- `INCOMPARABLE`: a run is blocked, a candidate list is invalid/missing, or input digests differ.
 
-The current browser OPTION entry selector and server shadow V3 use the same `resolveOptionsTargetDeltaPolicy` helper. The configured target delta is clamped to 0.08–0.16; a valid learned `activeMemory.calibratedMaxDelta` is applied as an upper ceiling, so it can make the target more conservative but can never increase it. A corrupt-but-present learned value fails conservatively to the 0.08 minimum. The Server Shadow dashboard action persists only the small policy summary (calibrated cap, learning iteration count, last-updated timestamp), not the complete episode archive. V3 fingerprints this summary and records both configured and effective delta values in the result and replay snapshot. OPTION V2 historical replay remains on its original evaluator and is not retroactively changed.
+The independent live server shadow cycle remains a separate operational view and is not used as proof of same-snapshot parity. A digest proves that both evaluators received the same submitted payload; it does not attest that a browser-originated snapshot is an independently broker-signed or server-originated market-data record. Historical server shadow journal replay retains its own immutable server-captured snapshot and integrity checks.
 
+## Remaining work
 
-
-
-## Active Memory exit threshold
-
-The browser OPTION cycle and shadow V3 also apply `calibratedProfitTakePct` as an upper ceiling on the configured profit-take threshold. The lower effective percentage can only propose/trigger a sooner close of an existing short put; it cannot delay an exit. The bounded policy summary now persists both calibrated caps, together with learning iteration count and update timestamp. The current memory-recalculation routine sets `calibratedProfitTakePct` to a fixed 75%; applying it closes earlier when the user-selected threshold is higher. A data-driven profit-take calibration rule remains future work. OPTION V3 includes configured/effective values in its result, manifest, and replay snapshot. OPTION V2 historical replay remains unchanged.
-
-
-## Browser/server parity comparator (Wave 2 increment)
-
-The first parity primitive is available in `src/utils/optionsDecisionParity.ts`. It compares normalized OPTION candidate identities (underlying, OCC symbol, strike, expiration), reports browser-only/server-only candidates, detects duplicate keys, and refuses to claim parity unless both runs are evaluated and carry the same valid SHA-256 digest for their complete decision inputs. Missing or unequal input digests produce `INCOMPARABLE`, not a misleading strategy mismatch. The comparator is pure and has no broker side effects.
-
-This remains a parity primitive, not a completed end-to-end parity workflow. Candidate normalization now validates the OCC root, expiration and encoded strike, and malformed candidates or missing candidate arrays cannot produce MATCH. The browser can compute deterministic SHA-256 digests with recursively sorted object keys; unsupported values, non-finite numbers, undefined fields and cycles are rejected. The browser cycle must still capture its complete decision-input snapshot and candidate set before order routing, and the server shadow must evaluate that exact snapshot before parity can be claimed. Independently fetched browser and server runs remain INCOMPARABLE unless their complete input digests are identical. The server shadow remains read-only.
+1. Validate the shared-snapshot parity workflow with representative live Paper snapshots, including no-candidate, blocked-risk, quote-rejection, duplicate-candidate, and stale-data cases.
+2. Complete an operator runbook for lifecycle exceptions, non-standard deliverables, and unresolved broker evidence before any future autonomous OPTION execution review.

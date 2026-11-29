@@ -72,3 +72,17 @@ Alpaca documents that option non-trade activities on Paper may appear in the Act
 - https://docs.alpaca.markets/us/docs/options-trading-overview
 - https://docs.alpaca.markets/us/docs/non-trade-activities-for-option-events
 - https://docs.alpaca.markets/us/docs/account-activities
+
+
+## Wave 2 end-to-end regression coverage
+
+The cross-service test at server/services/optionLifecycleEndToEnd.test.ts exercises standard early equity-option delivery from broker lifecycle evidence through the FIFO settlement preview and equity position reconciliation:
+
+- Short PUT assignment: +100 shares, $2.40 opening credit, $147.60 adjusted acquisition basis.
+- Long CALL exercise: +100 shares, $5.00 opening debit, $205.00 adjusted acquisition basis.
+- Short CALL assignment: -100 shares, $4.00 opening credit, $204.00 adjusted sale proceeds.
+- Long PUT exercise: -100 shares, $5.00 opening debit, $145.00 adjusted sale proceeds.
+
+Each scenario requires a matched OCC event and executed OPTRD leg, fully allocates the opening OPTION FIFO lot, and reconciles the resulting signed equity quantity to the broker position snapshot with zero unexplained quantity. The server settlement preview remains non-posting (accountingApplied=false); eligible local journal mapping is a separate idempotent projection.
+
+These are deterministic fixture-based regression tests, not a claim that a live Alpaca Paper account was exercised during CI. Production Paper validation still requires an authorized account with complete broker activity, order and fill histories. Live trading is not enabled by these tests.
