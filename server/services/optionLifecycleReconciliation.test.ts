@@ -69,6 +69,7 @@ test('lifecycle audit verifies complete event coverage and classifies physical l
     ownerId: 'owner-a',
     events,
     syncManifest: makeSync(events),
+    currentBrokerHistoryComplete: true,
     brokerPositions: [
       { symbol: 'SPY', qty: 100, side: 'long', asset_class: 'us_equity' },
       { symbol: 'SPY261218P00560000', qty: -1, side: 'short', asset_class: 'us_option' },
