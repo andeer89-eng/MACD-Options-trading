@@ -1,4 +1,4 @@
-# OPTION Server-Side Shadow Adapter V1
+# OPTION Server-Side Shadow Adapter
 
 ## Scope
 
@@ -32,7 +32,7 @@ The manifest stores digests and metadata, not raw broker or market-data payloads
 
 ## Replay snapshot
 
-Each evaluated OPTION cycle stores its sanitized, versioned configuration, whitelisted broker risk inputs, OCC contract directory results, OPRA quote snapshots, market-health input, and evaluation timestamps in immutable Firestore chunks. The owner-authenticated replay-input endpoint is documented in `docs/shadow-replay-snapshots.md`. The snapshot is integrity-verified on write/read and consumed by the deterministic OPTION V2 replay verifier described below.
+Each evaluated OPTION cycle stores its sanitized, versioned configuration, whitelisted broker risk inputs, raw underlying candle responses, OCC contract directory results, OPRA quote snapshots, market-health input, and evaluation timestamps in immutable Firestore chunks. The owner-authenticated replay-input endpoint is documented in `docs/shadow-replay-snapshots.md`. The snapshot is integrity-verified on write/read and consumed by the deterministic V2/V3 replay verifiers described below.
 
 ## Current limitations
 
@@ -49,7 +49,7 @@ Unit tests cover Paper unavailability, incomplete broker history, OPRA-only quot
 
 ## TradingWarz and market-structure gates
 
-OPTION shadow V3 now fetches and snapshots the same six underlying daily-candle inputs used by the browser options flow. It applies TradingWarz setup grading, the configurable strict A/A+ filter, the CAUTIOUS-market A+ requirement, volume-gap and heavy-MTF-selling exclusions, and the structural recommended-put-floor anchor before querying OCC contracts. OCC queries are bounded by the anchored maximum strike and a 12-contract limit. Underlying candle provenance is included in the replay manifest.
+OPTION shadow V3 fetches and snapshots daily candles for the configured underlying symbols (falling back to the six default symbols when no list is configured). It preserves the raw provider response, rejects invalid/non-monotonic OHLCV, excludes daily candles younger than 24 hours, and requires at least 15 valid closed bars. It applies TradingWarz setup grading, the configurable strict A/A+ filter, the CAUTIOUS-market A+ requirement, volume-gap and heavy-MTF-selling exclusions, and the structural recommended-put-floor anchor before querying OCC contracts. OCC queries are bounded by the anchored maximum strike and a 12-contract limit. Underlying candle provenance is included in the replay manifest.
 
 ## Exit and entry risk gates
 
@@ -57,7 +57,7 @@ OPTION shadow V2 now emits read-only exit proposals for positions reaching the c
 
 ## Deterministic replay
 
-OPTION now supports owner-authenticated read-only verification at `GET /api/alpaca/bot/cycles/OPTION/shadow/{runId}/replay/verify`. The replay reconstructs the original clock sequence and re-runs the supported short-put evaluator, including profit/expiry exit proposals and proposed-portfolio/single-trade risk gates, against the immutable broker, OCC and OPRA snapshot. It compares the canonical replay result digest with the journaled result digest; mismatches return HTTP 409 and do not trigger broker actions.
+OPTION V2 and V3 support owner-authenticated read-only verification at `GET /api/alpaca/bot/cycles/OPTION/shadow/{runId}/replay/verify`. V2 historical records retain their original evaluator; V3 replays the raw underlying candle response through the same closed-candle validator before re-running TradingWarz, structural, short-put, exit, and risk gates against the immutable broker, OCC and OPRA snapshot. It compares the canonical replay result digest with the journaled result digest; mismatches return HTTP 409 and do not trigger broker actions.
 
 ## Next steps
 
