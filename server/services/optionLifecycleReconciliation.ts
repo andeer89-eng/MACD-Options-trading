@@ -134,7 +134,12 @@ export function classifyOptionLifecycleActivities(
       cashDelta: events.reduce((sum, event) => sum + event.netAmount, 0),
       standardMultiplierCheck,
       requiresFollowUp: classification === 'PENDING_UNDERLYING_TRADE' ||
-        classification === 'UNDERLYING_TRADE_ONLY' || classification === 'UNCLASSIFIED',
+        classification === 'UNDERLYING_TRADE_ONLY' ||
+        classification === 'CORPORATE_ACTION_REPLACEMENT' ||
+        classification === 'CORPORATE_ACTION' ||
+        classification === 'CASH_SETTLEMENT' ||
+        classification === 'UNCLASSIFIED' ||
+        standardMultiplierCheck === 'DIFFERENT_OR_NONSTANDARD',
       accountingApplied: false,
     };
   }).sort((a, b) => a.dates[0]?.localeCompare(b.dates[0] || '') || a.activityId.localeCompare(b.activityId));
