@@ -126,11 +126,6 @@ function validSmokeEvidence(input: PaperReleaseGateInput['paperSmokeTest']): boo
  */
 export function evaluatePaperProductionReleaseGate(input: PaperReleaseGateInput) {
   const assessedAt = (input.assessedAt || new Date()).toISOString();
-  const evidence: string[] = [
-    'Assessment is read-only and does not submit, cancel, amend or replace broker orders.',
-    'No Live Trading validation or Live order routing is permitted by this release gate.',
-  ];
-
   const accountPaperVerified = input.broker.configured &&
     input.broker.mode === 'PAPER' &&
     input.broker.paperViolation !== true &&
