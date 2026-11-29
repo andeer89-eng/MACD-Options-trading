@@ -36,6 +36,7 @@ export async function replayOptionShadowRun(
   }
   const storedManifest = record.result?.inputManifest as Record<string, unknown> | undefined;
   if (!storedManifest ||
+      record.result.source !== snapshot.strategyVersion ||
       storedManifest.strategyVersion !== snapshot.strategyVersion ||
       storedManifest.configDigest !== digestShadowInput(snapshot.config) ||
       storedManifest.brokerSnapshotDigest !== digestShadowInput(snapshot.brokerSnapshot) ||
