@@ -245,6 +245,10 @@ function validateCandles(candles: Candle[], expectedCount: number): void {
     if (values.some(value => typeof value !== 'number' || !Number.isFinite(value))) {
       throw new Error(`Backtest manifest candle ${index} contains a non-finite numeric field.`);
     }
+    if (Math.abs(candle.timestamp) > 8.64e15 ||
+        !Number.isFinite(new Date(candle.timestamp).getTime())) {
+      throw new Error(`Backtest manifest candle ${index} timestamp is outside the supported UTC date range.`);
+    }
     if (candle.timestamp <= previousTimestamp) {
       throw new Error('Backtest manifest candles must be strictly chronological without duplicate timestamps.');
     }
@@ -269,17 +273,36 @@ function validateManifestShape(manifest: BacktestRunManifest): boolean {
   if (!manifest || manifest.schemaVersion !== 1 ||
       typeof manifest.runId !== 'string' || !manifest.runId.trim() ||
       !isCanonicalUtcTimestamp(manifest.createdAt) ||
-      typeof manifest.symbol !== 'string' ||
-      typeof manifest.timeframe !== 'string' ||
-      typeof manifest.requestedRange !== 'string' ||
+      typeof manifest.symbol !== 'string' || !SYMBOL_REGEX.test(manifest.symbol) ||
+      typeof manifest.timeframe !== 'string' || !manifest.timeframe.trim() ||
+      typeof manifest.requestedRange !== 'string' || !manifest.requestedRange.trim() ||
+      !isCanonicalUtcTimestamp(manifest.firstCandleAt) ||
+      !isCanonicalUtcTimestamp(manifest.lastCandleAt) ||
+      Date.parse(manifest.lastCandleAt) < Date.parse(manifest.firstCandleAt) ||
       !Array.isArray(manifest.marketUniverse) ||
+      manifest.marketUniverse.length < 1 ||
+      manifest.marketUniverse.some(symbol => typeof symbol !== 'string' || !SYMBOL_REGEX.test(symbol)) ||
+      !manifest.marketUniverse.includes(manifest.symbol) ||
       !manifest.dataProvenance ||
       !manifest.strategy ||
+      typeof manifest.strategy.mode !== 'string' ||
+      typeof manifest.strategy.version !== 'string' ||
       !manifest.simulator ||
+      typeof manifest.simulator.version !== 'string' ||
       !manifest.costModel ||
       typeof manifest.costModel !== 'object' ||
+      !Number.isInteger(manifest.costModel.version) ||
+      manifest.costModel.version < 1 ||
+      !manifest.dataQualityReasons || !Array.isArray(manifest.dataQualityReasons) ||
+      typeof manifest.dataQualityEligible !== 'boolean' ||
       !Number.isInteger(manifest.candleCount) ||
       manifest.candleCount < 1) return false;
+
+  try {
+    validateDataProvenance(manifest.dataProvenance);
+  } catch {
+    return false;
+  }
 
   if (!SHA256_HEX.test(manifest.strategy.strategyHash) ||
       !SHA256_HEX.test(manifest.configurationHash) ||
