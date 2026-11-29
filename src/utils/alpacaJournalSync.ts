@@ -107,7 +107,14 @@ export type AlpacaOptionSettlementPreviewStatus =
   | 'OPTION_LOT_NOT_FOUND'
   | 'OPTION_LOT_QUANTITY_MISMATCH'
   | 'OPTION_LOT_PRICE_UNAVAILABLE'
-  | 'CONTRACT_HISTORY_AMBIGUOUS';
+  | 'CONTRACT_HISTORY_AMBIGUOUS'
+  | 'OPTION_POSITION_STILL_OPEN'
+  | 'EXPIRATION_NOT_CONFIRMED_BY_NEXT_DAY'
+  | 'CASH_SETTLEMENT_LEG_MISSING_OR_AMBIGUOUS'
+  | 'CASH_SETTLEMENT_AMOUNT_INVALID'
+  | 'CASH_SETTLEMENT_SIGN_MISMATCH'
+  | 'CASH_SETTLEMENT_CONTRACT_UNSUPPORTED'
+  | 'OPTION_LOT_SIDE_AMBIGUOUS';
 
 export interface AlpacaOptionSettlementLotAllocationDTO {
   openingOrderId: string;
@@ -121,8 +128,9 @@ export interface AlpacaOptionSettlementPreviewDTO {
   activityId: string;
   date: string;
   optionSymbol: string;
-  activityType: 'OPASN' | 'OPEXC';
-  optionPositionSide: 'LONG' | 'SHORT';
+  activityType: 'OPASN' | 'OPEXC' | 'OPEXP';
+  settlementKind: 'UNDERLYING_DELIVERY' | 'CASH_SETTLEMENT' | 'WORTHLESS_EXPIRY';
+  optionPositionSide: 'LONG' | 'SHORT' | null;
   contracts: number;
   underlyingSymbol: string;
   underlyingShareDelta: number;
@@ -133,6 +141,9 @@ export interface AlpacaOptionSettlementPreviewDTO {
   premiumCashDelta: number | null;
   effectiveUnderlyingPrice: number | null;
   combinedCashDeltaPreview: number | null;
+  optionExitPrice: number | null;
+  optionRealizedPnlPreview: number | null;
+  settlementCashDelta: number | null;
   allocations: AlpacaOptionSettlementLotAllocationDTO[];
   pricingSources: Array<'FILL_ACTIVITIES' | 'ORDER_FILLED_AVG_PRICE'>;
   status: AlpacaOptionSettlementPreviewStatus;
