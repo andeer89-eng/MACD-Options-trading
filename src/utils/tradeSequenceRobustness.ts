@@ -1,3 +1,5 @@
+import type { BacktestResult } from './backtestEngine.ts';
+
 export interface TradeSequenceRobustnessOptions {
   iterations?: number;
   randomSeed?: number;
@@ -60,7 +62,6 @@ const MAX_ITERATIONS = 20_000;
 const MAX_TRADE_COUNT = 10_000;
 const MAX_RESAMPLING_WORK = 20_000_000;
 
-import type { BacktestResult } from './backtestEngine.ts';
 
 function createSeededRandom(seed: number): () => number {
   let state = seed >>> 0;
