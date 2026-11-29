@@ -83,7 +83,7 @@ export interface AlpacaFillActivity {
 
 export interface AlpacaOptionLifecycleActivity {
   id: string;
-  activity_type: 'OPASN' | 'OPEXC' | 'OPEXP' | 'OPTRD' | string;
+  activity_type: 'OPASN' | 'OPEXC' | 'OPEXP' | 'OPTRD' | 'OPCA' | 'OPCSH' | string;
   date: string;
   symbol: string;
   qty: number;
@@ -543,7 +543,7 @@ export function createAlpacaService(options: AlpacaServiceOptions = {}) {
     for (let pageIndex = 0; pageIndex < maxPages; pageIndex++) {
       const cursor = pageToken ? `&page_token=${encodeURIComponent(pageToken)}` : '';
       const page = await alpacaRequest<any[]>(
-        `/v2/account/activities?activity_types=OPASN,OPEXC,OPEXP,OPTRD&page_size=${pageSize}&direction=asc${cursor}`
+        `/v2/account/activities?activity_types=OPASN,OPEXC,OPEXP,OPTRD,OPCA,OPCSH&page_size=${pageSize}&direction=asc${cursor}`
       );
       const rows = Array.isArray(page) ? page : [];
       for (const row of rows) {
