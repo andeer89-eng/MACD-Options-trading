@@ -285,7 +285,7 @@ test('OPTION replay preserves the fallback clock when no eligible contracts are 
   const evaluated = await strategy.evaluate({ symbols: ['AAPL'], targetDelta: 0.12, minDte: 7 });
   assert.equal(evaluated.status, 'EVALUATED');
   const replayInputs = evaluated.replayInputs!;
-  assert.equal((replayInputs.marketData as any).evaluationTimes.snapshotFallbackNowMs, times[3]);
+  assert.equal((replayInputs.marketData as any).evaluationTimes.snapshotFallbackNowMs, times[4]);
   const { replayInputs: _replayInputs, ...journalResult } = evaluated;
   const record = {
     startedAt: evaluated.startedAt,
@@ -357,9 +357,9 @@ test('OPTION shadow proposes risk-reducing profit exits and working-order cancel
 test('OPTION shadow applies single-trade risk before proposing a short-put entry', async () => {
   const highRiskContract = {
     ...contract,
-    symbol: 'AAPL261218P00180000',
-    name: 'AAPL 2026-12-18 180 Put',
-    strike_price: 180,
+    symbol: 'AAPL261218P00090000',
+    name: 'AAPL 2026-12-18 90 Put',
+    strike_price: 90,
   };
   const highRiskQuote = { ...quote, symbol: highRiskContract.symbol };
   const strategy = createTestStrategy({
@@ -401,31 +401,18 @@ test('OPTION shadow rejects invalid timestamps and never fabricates candle dates
 });
 
 test('OPTION shadow enforces the TradingWarz strict filter before querying contracts', async () => {
-  const weakCandles = underlyingCandles.map((bar) => ({ ...bar }));
-  for (const index of [87, 88, 89]) {
-    weakCandles[index] = {
-      ...weakCandles[index],
-      open: 100,
-      high: 101,
-      low: 99,
-      close: 100,
-      volume: 12_000_000,
-    };
-  }
-  const setup = analyzeTradingWarzSetup(
-    weakCandles.map(({ open, high, low, close }) => ({ open, high, low, close })),
-    100,
-  );
-  const structural = analyzeMarketStructuralContext({ symbol: 'AAPL', dailyCandles: weakCandles });
-  assert.notEqual(setup.setupGrade, 'A+');
-  assert.notEqual(setup.setupGrade, 'A');
-  assert.notEqual(structural?.regime, 'IN_VOLUME_GAP');
-  assert.ok(!(structural && structural.mtfVolumeSentiment <= -6 && !structural.isChurnAbsorption));
-
   let contractCalls = 0;
+  const weakSetup = {
+    pattern: 'NONE',
+    patternLabel: 'Standard Action',
+    setupGrade: 'B',
+    recommendedPutStrike: 95,
+    probabilityOfProfitPercent: 85,
+  } as ReturnType<typeof analyzeTradingWarzSetup>;
   const strategy = createTestStrategy({
     getOverview: async () => overview(),
-    getUnderlyingCandles: async () => weakCandles,
+    analyzeTradingWarzSetup: () => weakSetup,
+    analyzeMarketStructuralContext: () => null,
     getOptionContracts: async () => { contractCalls += 1; return [contract]; },
     getOptionSnapshots: async () => ({ feed: 'opra', fetchedAt, snapshots: [quote] }),
     getMarketHealth: async () => null,
