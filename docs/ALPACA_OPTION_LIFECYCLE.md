@@ -6,6 +6,8 @@ The Alpaca Paper overview now fetches the documented option lifecycle activity t
 - `OPEXC`: option exercise
 - `OPEXP`: option expiration
 - `OPTRD`: underlying-security trade paired with assignment or exercise
+- `OPCA`: option corporate action
+- `OPCSH`: cash deliverable for a non-standard option contract
 
 Each activity is normalized into a broker-sourced DTO containing activity ID, type, date, OCC/equity symbol, quantity, net amount, price, status, and description. The endpoint is paginated with `page_token`, de-duplicates activity IDs, and caps retrieval at 100 pages of 100 records. The overview exposes `optionLifecycleHistoryComplete` and `optionLifecycleHistoryError`; an incomplete or failed lifecycle query does not invalidate otherwise successful account, position, order, or fill data.
 
