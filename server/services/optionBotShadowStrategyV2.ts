@@ -1,0 +1,409 @@
+import { createShadowInputManifest } from './shadowInputManifest.ts';
+import { buildShadowBrokerSnapshot, buildShadowReplayInputs } from './shadowReplaySnapshot.ts';
+import { evaluatePortfolioRisk, evaluateShortPutOrderRisk } from '../../src/utils/portfolioRiskEngine.ts';
+import { alpacaPositionsToOptionsPositions } from '../../src/utils/alpacaJournalSync.ts';
+import {
+  validateShortPutEntryQuote,
+} from './optionQuotePolicy.ts';
+import type {
+  AlpacaOptionContractItem,
+  AlpacaOptionSnapshotItem,
+  AlpacaOverviewResponse,
+} from './alpaca.ts';
+
+const DEFAULT_UNDERLYINGS = ['SPY', 'QQQ', 'IWM', 'AAPL', 'NVDA', 'MSFT'];
+
+export interface OptionBotShadowPortfolio {
+  targetDelta?: number;
+  profitTakePercent?: number;
+  minDte?: number;
+  maxOpenPositions?: number;
+  symbols?: string[];
+  tradingWarzStrictFilter?: boolean;
+}
+
+export interface OptionBotShadowDependencies {
+  getOverview: () => Promise<AlpacaOverviewResponse | any>;
+  getOptionContracts: (params: {
+    underlying: string;
+    type: 'put';
+    minDte: number;
+    maxDte: number;
+    limit: number;
+  }) => Promise<AlpacaOptionContractItem[]>;
+  getOptionSnapshots: (params: {
+    symbols: string[];
+    feed: 'opra';
+  }) => Promise<{ feed: 'opra' | 'indicative'; fetchedAt: string; snapshots: AlpacaOptionSnapshotItem[] }>;
+  getMarketHealth: () => Promise<any>;
+  now?: () => number;
+}
+
+function normalizeUnderlyings(input: unknown): string[] {
+  const raw = Array.isArray(input) ? input : DEFAULT_UNDERLYINGS;
+  return [...new Set(raw.map((value) => String(value || '').trim().toUpperCase())
+    .filter((symbol) => /^[A-Z][A-Z0-9.\\-]{0,9}$/.test(symbol)))].slice(0, 12);
+}
+
+function daysToExpiry(expiration: string, nowMs: number): number {
+  const expiry = Date.parse(`${expiration}T21:00:00.000Z`);
+  if (!Number.isFinite(expiry)) return -1;
+  return Math.floor((expiry - nowMs) / 86_400_000);
+}
+
+function quoteMidpoint(quote: AlpacaOptionSnapshotItem): number | null {
+  if (quote.bidPrice === null || quote.askPrice === null) return null;
+  const midpoint = (quote.bidPrice + quote.askPrice) / 2;
+  return Number.isFinite(midpoint) && midpoint > 0 ? Number(midpoint.toFixed(2)) : null;
+}
+
+function safeError(error: unknown): string {
+  return error instanceof Error ? error.message.slice(0, 240) : 'OPTIONS_DATA_ERROR';
+}
+
+/**
+ * Read-only OPTION shadow evaluator. It mirrors the supported short-put
+ * candidate constraints, but intentionally has no order-submission dependency.
+ */
+export function createOptionBotShadowStrategy(deps: OptionBotShadowDependencies) {
+  const now = deps.now ?? Date.now;
+
+  async function evaluate(
+    portfolio: OptionBotShadowPortfolio,
+    options: { signal?: AbortSignal } = {},
+  ) {
+    const startedAt = now();
+    const throwIfAborted = () => {
+      if (options.signal?.aborted) throw new Error('OPTION shadow cycle aborted.');
+    };
+    throwIfAborted();
+
+    const [overview, marketHealth] = await Promise.all([
+      deps.getOverview(),
+      deps.getMarketHealth().catch(() => null),
+    ]);
+
+    if (!overview?.configured || !overview?.account) {
+      return {
+        mode: 'SHADOW' as const,
+        assetClass: 'OPTION' as const,
+        status: 'BLOCKED' as const,
+        reason: 'ALPACA_PAPER_UNAVAILABLE',
+        startedAt: new Date(startedAt).toISOString(),
+        completedAt: new Date(now()).toISOString(),
+        execution: { ordersSubmitted: 0, brokerSideEffects: false },
+      };
+    }
+
+    if (overview.orderHistoryComplete !== true ||
+        overview.portfolioHistoryComplete !== true ||
+        overview.fillHistoryComplete !== true) {
+      return {
+        mode: 'SHADOW' as const,
+        assetClass: 'OPTION' as const,
+        status: 'BLOCKED' as const,
+        reason: 'INCOMPLETE_BROKER_SNAPSHOT',
+        brokerHistory: {
+          ordersComplete: overview.orderHistoryComplete === true,
+          portfolioComplete: overview.portfolioHistoryComplete === true,
+          fillsComplete: overview.fillHistoryComplete === true,
+        },
+        startedAt: new Date(startedAt).toISOString(),
+        completedAt: new Date(now()).toISOString(),
+        execution: { ordersSubmitted: 0, brokerSideEffects: false },
+      };
+    }
+
+    const targetDelta = Math.max(0.08, Math.min(0.16, Number(portfolio.targetDelta) || 0.12));
+    const minDte = Math.max(5, Math.min(60, Math.floor(Number(portfolio.minDte) || 5)));
+    const maxOpenPositions = Math.max(1, Math.min(10, Math.floor(Number(portfolio.maxOpenPositions) || 2)));
+    const profitTakePercent = Math.max(10, Math.min(95, Number(portfolio.profitTakePercent) || 75));
+    const underlyings = normalizeUnderlyings(portfolio.symbols);
+    const positions = Array.isArray(overview.optionPositions) ? overview.optionPositions : [];
+    const orders = Array.isArray(overview.orders) ? overview.orders : [];
+    const riskNowMs = now();
+    const currentOpenPositions = alpacaPositionsToOptionsPositions(
+      positions,
+      orders,
+      profitTakePercent,
+      riskNowMs,
+    );
+    const risk = evaluatePortfolioRisk({
+      account: overview.account,
+      positions: [...(overview.equityPositions || []), ...positions],
+      openOrders: orders,
+      equityHistory: overview.portfolioHistory || [],
+      fetchedAt: overview.fetchedAt,
+      now: new Date(riskNowMs),
+    });
+
+    const openUnderlyings = new Set(currentOpenPositions.map((position) => position.ticker).filter(Boolean));
+    const pendingSymbols = new Set(orders
+      .filter((order: any) => ['new', 'accepted', 'pending_new', 'partially_filled'].includes(String(order.status).toLowerCase()))
+      .map((order: any) => String(order.symbol || '').toUpperCase()));
+    const openSlots = Math.max(0, maxOpenPositions - currentOpenPositions.length);
+    const workingOrderStatuses = new Set(['new', 'accepted', 'pending_new', 'partially_filled']);
+    const positionsToClose = currentOpenPositions
+      .filter((position) => position.unrealizedPnLPercent >= profitTakePercent || position.dteDaysRemaining <= 0)
+      .map((position) => ({
+        symbol: position.contract,
+        underlying: position.ticker,
+        closeSide: position.boughtSold === 'Sold' ? 'buy' : 'sell',
+        quantity: position.contractsCount,
+        cancelOrdersBeforeClose: true,
+        reason: position.unrealizedPnLPercent >= profitTakePercent ? 'PROFIT_TARGET' : 'EXPIRATION',
+        unrealizedPnLPercent: position.unrealizedPnLPercent,
+        dteDaysRemaining: position.dteDaysRemaining,
+        cancelOrderIds: orders
+          .filter((order: any) => String(order.symbol || '').toUpperCase() === position.contract.toUpperCase() &&
+            workingOrderStatuses.has(String(order.status || '').toLowerCase()))
+          .map((order: any) => String(order.id || ''))
+          .filter(Boolean),
+      }));
+    const optionsLevel = Number(overview.account.options_approved_level || 0);
+    const crashHalted = Boolean(marketHealth?.current &&
+      (marketHealth.current.safetyStatus === 'CRASH_DEFENSE' || !marketHealth.current.allowNewEntries));
+    const entryBlockReasons: string[] = [];
+    if (!risk.allowNewEntries) entryBlockReasons.push(...(risk.reasons || ['PORTFOLIO_RISK_BLOCK']));
+    if (optionsLevel < 2) entryBlockReasons.push('OPTIONS_APPROVAL_LEVEL_BELOW_2');
+    if (crashHalted) entryBlockReasons.push('MARKET_HEALTH_ENTRY_HALT');
+
+    const scanErrors: Array<{ underlying: string; error: string }> = [];
+    const contractEvaluationNowMs = now();
+    const contracts: AlpacaOptionContractItem[] = [];
+    if (openSlots > 0 && entryBlockReasons.length === 0) {
+      for (const underlying of underlyings) {
+        throwIfAborted();
+        if (openUnderlyings.has(underlying)) continue;
+        try {
+          const found = await deps.getOptionContracts({
+            underlying,
+            type: 'put',
+            minDte,
+            maxDte: minDte + 14,
+            limit: 40,
+          });
+          contracts.push(...found.filter((contract) =>
+            contract.tradable &&
+            contract.type === 'put' &&
+            contract.underlying_symbol.toUpperCase() === underlying &&
+            !pendingSymbols.has(contract.symbol.toUpperCase()) &&
+            Number(contract.strike_price) > 0 &&
+            daysToExpiry(contract.expiration_date, contractEvaluationNowMs) >= minDte
+          ).slice(0, 12));
+        } catch (error) {
+          scanErrors.push({ underlying, error: safeError(error) });
+        }
+      }
+    }
+
+    throwIfAborted();
+    const snapshotFallbackNowMs = contracts.length > 0 ? null : now();
+    const snapshots = contracts.length > 0
+      ? await deps.getOptionSnapshots({
+          symbols: [...new Set(contracts.map((contract) => contract.symbol.toUpperCase()))].slice(0, 100),
+          feed: 'opra',
+        })
+      : { feed: 'opra' as const, fetchedAt: new Date(snapshotFallbackNowMs as number).toISOString(), snapshots: [] };
+    if (snapshots.feed !== 'opra') {
+      return {
+        mode: 'SHADOW' as const,
+        assetClass: 'OPTION' as const,
+        status: 'BLOCKED' as const,
+        reason: 'OPRA_FEED_REQUIRED',
+        startedAt: new Date(startedAt).toISOString(),
+        completedAt: new Date(now()).toISOString(),
+        execution: { ordersSubmitted: 0, brokerSideEffects: false },
+      };
+    }
+
+    const decisionNowMs = now();
+    const bySymbol = new Map(snapshots.snapshots.map((snapshot) => [snapshot.symbol.toUpperCase(), snapshot]));
+    const candidates = contracts
+      .map((contract) => {
+        const quote = bySymbol.get(contract.symbol.toUpperCase());
+        const delta = quote?.delta === null || quote?.delta === undefined ? null : Math.abs(quote.delta);
+        const limitPrice = quote ? quoteMidpoint(quote) : null;
+        const quoteViolation = validateShortPutEntryQuote(quote, limitPrice);
+        if (!quote || quoteViolation || delta === null ||
+            delta < Math.max(0.08, targetDelta - 0.04) ||
+            delta > Math.min(0.16, targetDelta + 0.04)) return null;
+        return {
+          underlying: contract.underlying_symbol,
+          symbol: contract.symbol,
+          expiration: contract.expiration_date,
+          dte: daysToExpiry(contract.expiration_date, decisionNowMs),
+          strike: Number(contract.strike_price),
+          targetDelta,
+          observedDelta: Number(quote.delta),
+          bid: quote.bidPrice,
+          ask: quote.askPrice,
+          spreadPercent: quote.spreadPercent,
+          bidSize: quote.bidSize,
+          askSize: quote.askSize,
+          impliedVolatility: quote.impliedVolatility,
+          limitPrice,
+          quoteTimestamp: quote.quoteTimestamp,
+          quoteAgeMs: quote.quoteAgeMs,
+          quoteStatus: quote.quoteStatus,
+        };
+      })
+      .filter((candidate): candidate is NonNullable<typeof candidate> => candidate !== null)
+      .sort((a, b) =>
+        Math.abs(Math.abs(a.observedDelta) - targetDelta) - Math.abs(Math.abs(b.observedDelta) - targetDelta) ||
+        (a.spreadPercent || 100) - (b.spreadPercent || 100)
+      );
+
+    const candidateEntries: Array<Record<string, unknown>> = [];
+    const skippedByRiskGates: Array<{ symbol: string; gate: string; reason: string }> = [];
+    const projectedOrders: any[] = [...orders];
+    if (risk.allowNewEntries && optionsLevel >= 2 && !crashHalted && openSlots > 0) {
+      for (const candidate of candidates) {
+        if (candidateEntries.length >= openSlots) break;
+        const proposedPortfolioRisk = evaluatePortfolioRisk({
+          account: overview.account,
+          positions: [...(overview.equityPositions || []), ...positions],
+          openOrders: [
+            ...projectedOrders,
+            { symbol: candidate.symbol, asset_class: 'us_option', side: 'sell', qty: 1, status: 'new' },
+          ],
+          equityHistory: overview.portfolioHistory || [],
+          fetchedAt: overview.fetchedAt,
+          now: new Date(riskNowMs),
+        });
+        if (!proposedPortfolioRisk.allowNewEntries) {
+          skippedByRiskGates.push({
+            symbol: candidate.symbol,
+            gate: 'PROPOSED_PORTFOLIO_RISK',
+            reason: (proposedPortfolioRisk.reasons || ['PROPOSED_PORTFOLIO_RISK_BLOCK']).join(' '),
+          });
+          continue;
+        }
+        const orderRisk = evaluateShortPutOrderRisk({
+          symbol: candidate.symbol,
+          contracts: 1,
+          premiumPerShare: candidate.bid ?? 0,
+          equity: risk.equity,
+        });
+        if (!orderRisk.allowed) {
+          skippedByRiskGates.push({
+            symbol: candidate.symbol,
+            gate: 'SINGLE_TRADE_RISK',
+            reason: orderRisk.reason || 'SINGLE_TRADE_RISK_BLOCK',
+          });
+          continue;
+        }
+        candidateEntries.push({
+          ...candidate,
+          proposedPortfolioRisk: {
+            status: proposedPortfolioRisk.status,
+            allowNewEntries: proposedPortfolioRisk.allowNewEntries,
+            reasons: proposedPortfolioRisk.reasons,
+            equity: proposedPortfolioRisk.equity,
+          },
+          orderRisk: {
+            allowed: orderRisk.allowed,
+            maxLossUsd: orderRisk.maxLossUsd,
+            maxLossPct: orderRisk.maxLossPct,
+          },
+        });
+        projectedOrders.push({
+          symbol: candidate.symbol,
+          asset_class: 'us_option',
+          side: 'sell',
+          qty: 1,
+          status: 'new',
+        });
+      }
+    }
+    const completedAt = now();
+    const capturedAt = new Date(completedAt).toISOString();
+    const configInput = {
+      underlyings,
+      targetDelta,
+      minDte,
+      maxDte: minDte + 14,
+      maxOpenPositions,
+      profitTakePercent,
+      tradingWarzStrictFilter: Boolean(portfolio.tradingWarzStrictFilter),
+    };
+    const brokerSnapshotInput = buildShadowBrokerSnapshot(overview, 'OPTION');
+    const marketDataInput = {
+      provider: 'ALPACA_OPTIONS',
+      feed: snapshots.feed,
+      fetchedAt: snapshots.fetchedAt,
+      contracts,
+      snapshots: snapshots.snapshots,
+      errors: [...scanErrors].sort((a, b) => a.underlying.localeCompare(b.underlying)),
+      evaluationTimes: { riskNowMs, contractEvaluationNowMs, ...(snapshotFallbackNowMs !== null ? { snapshotFallbackNowMs } : {}), decisionNowMs },
+    };
+    const inputManifest = createShadowInputManifest({
+      assetClass: 'OPTION',
+      strategyVersion: 'SERVER_OPTION_SHADOW_V2',
+      capturedAt,
+      config: configInput,
+      brokerSnapshot: brokerSnapshotInput,
+      marketData: marketDataInput,
+      marketHealth,
+    });
+    const replayInputs = buildShadowReplayInputs({
+      assetClass: 'OPTION',
+      strategyVersion: 'SERVER_OPTION_SHADOW_V2',
+      capturedAt,
+      config: configInput,
+      brokerSnapshot: brokerSnapshotInput,
+      marketData: marketDataInput,
+      marketHealth,
+    });
+    const configDigest = inputManifest.configDigest;
+
+    return {
+      mode: 'SHADOW' as const,
+      assetClass: 'OPTION' as const,
+      source: 'SERVER_OPTION_SHADOW_V2' as const,
+      status: 'EVALUATED' as const,
+      startedAt: new Date(startedAt).toISOString(),
+      completedAt: new Date(completedAt).toISOString(),
+      durationMs: Math.max(0, completedAt - startedAt),
+      configDigest,
+      inputManifest,
+      replayInputs,
+      marketData: {
+        provider: 'ALPACA_OPTIONS',
+        feed: 'OPRA',
+        fetchedAt: snapshots.fetchedAt,
+        snapshotCount: snapshots.snapshots.length,
+      },
+      portfolio: {
+        openOptionPositions: currentOpenPositions.length,
+        maxOpenPositions,
+        openSlots,
+        optionsApprovalLevel: optionsLevel,
+        profitTakePercent,
+      },
+      risk: {
+        status: risk.status,
+        allowNewEntries: risk.allowNewEntries,
+        reasons: risk.reasons,
+        equity: risk.equity,
+      },
+      scan: {
+        requestedUnderlyings: underlyings.length,
+        contractsEvaluated: contracts.length,
+        usableCandidates: candidates.length,
+        errors: scanErrors,
+      },
+      decisions: {
+        strategy: 'CASH_SECURED_SHORT_PUT',
+        entryBlockReasons,
+        positionsToClose,
+        candidateEntries,
+        skippedByRiskGates,
+        rejectedCandidateCount: Math.max(0, contracts.length - candidates.length),
+      },
+      execution: { ordersSubmitted: 0, brokerSideEffects: false },
+    };
+  }
+
+  return { evaluate };
+}
