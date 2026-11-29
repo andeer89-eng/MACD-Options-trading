@@ -482,9 +482,9 @@ test('OPTION shadow applies the learned Active Memory delta ceiling and replays 
   assert.equal(evaluated.status, 'EVALUATED');
   assert.equal(evaluated.decisions!.candidateEntries.length, 1);
   assert.equal(evaluated.decisions!.candidateEntries[0].targetDelta, 0.10);
-  assert.equal(evaluated.portfolio.configuredTargetDelta, 0.14);
-  assert.equal(evaluated.portfolio.effectiveTargetDelta, 0.10);
-  assert.equal(evaluated.portfolio.calibratedMaxDelta, 0.10);
+  assert.equal((evaluated as any).portfolio.configuredTargetDelta, 0.14);
+  assert.equal((evaluated as any).portfolio.effectiveTargetDelta, 0.10);
+  assert.equal((evaluated as any).portfolio.calibratedMaxDelta, 0.10);
   assert.equal(evaluated.inputManifest!.configDigest, evaluated.configDigest);
   assert.equal((evaluated.replayInputs!.config as any).targetDelta, 0.14);
   assert.equal((evaluated.replayInputs!.config as any).effectiveTargetDelta, 0.10);
