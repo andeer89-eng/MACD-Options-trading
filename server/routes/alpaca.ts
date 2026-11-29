@@ -1160,7 +1160,7 @@ export function createAlpacaRouter(
         completedAt,
         status: nonMatched === 0 ? 'completed' : 'partial',
         scanned: snapshot.positions.length,
-        reconciled: reconciliation.summary.ledgerNetEqualsBroker,
+        reconciled: reconciliation.summary.matchedPositionProvenance,
         skippedTerminal: 0,
         failed: nonMatched,
         errorCount: nonMatched,
