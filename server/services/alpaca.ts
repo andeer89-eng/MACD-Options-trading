@@ -83,7 +83,8 @@ export interface AlpacaFillActivity {
 
 export interface AlpacaOptionLifecycleActivity {
   id: string;
-  activity_type: 'OPASN' | 'OPEXC' | 'OPEXP' | 'OPTRD' | string;
+  activity_type: 'OPASN' | 'OPEXC' | 'OPEXP' | 'OPTRD' | 'OPCA' | 'OPCSH' | string;
+  activity_sub_type?: string;
   date: string;
   symbol: string;
   qty: number;
@@ -514,9 +515,16 @@ export function createAlpacaService(options: AlpacaServiceOptions = {}) {
       );
       const rows = Array.isArray(page) ? page : [];
       for (const row of rows) {
-        const id = String(row?.id || '');
-        if (!id || seenIds.has(id)) continue;
-        seenIds.add(id);
+        const id = String(row?.id || '').trim();
+        const activityType = String(row?.activity_type || '').trim().toUpperCase();
+        const date = String(row?.date || '').trim();
+        const symbol = String(row?.symbol || '').trim().toUpperCase();
+        if (!id || !activityType || !date) continue;
+        // Alpaca intentionally reuses an activity ID for paired OPASN/OPEXC + OPTRD rows.
+        // Include type/date/symbol so sibling records are retained while page duplicates are removed.
+        const activityKey = [id, activityType, symbol].join('|');
+        if (seenActivityKeys.has(activityKey)) continue;
+        seenActivityKeys.add(activityKey);
         items.push(row);
       }
       if (rows.length < pageSize) return { items, complete: true };
@@ -536,14 +544,14 @@ export function createAlpacaService(options: AlpacaServiceOptions = {}) {
     const pageSize = 100;
     const maxPages = 100;
     const items: any[] = [];
-    const seenIds = new Set<string>();
+    const seenActivityKeys = new Set<string>();
     const seenCursors = new Set<string>();
     let pageToken = '';
 
     for (let pageIndex = 0; pageIndex < maxPages; pageIndex++) {
       const cursor = pageToken ? `&page_token=${encodeURIComponent(pageToken)}` : '';
       const page = await alpacaRequest<any[]>(
-        `/v2/account/activities?activity_types=OPASN,OPEXC,OPEXP,OPTRD&page_size=${pageSize}&direction=asc${cursor}`
+        `/v2/account/activities?activity_types=OPASN,OPEXC,OPEXP,OPTRD,OPCA,OPCSH&page_size=${pageSize}&direction=asc${cursor}`
       );
       const rows = Array.isArray(page) ? page : [];
       for (const row of rows) {
@@ -751,6 +759,7 @@ export function createAlpacaService(options: AlpacaServiceOptions = {}) {
         .map((activity) => ({
           id: String(activity?.id || ''),
           activity_type: String(activity?.activity_type || ''),
+          activity_sub_type: String(activity?.activity_sub_type || activity?.activity_subtype || ''),
           date: String(activity?.date || ''),
           symbol: String(activity?.symbol || '').toUpperCase(),
           qty: toNum(activity?.qty),

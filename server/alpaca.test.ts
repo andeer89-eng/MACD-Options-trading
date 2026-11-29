@@ -407,14 +407,17 @@ describe('Alpaca Paper Trading Enforcement & Proxy Routes', () => {
           let insertedCount = 0;
           let duplicateCount = 0;
           for (const activity of input.activities || []) {
-            const existing = rows.find((row: any) => row.activityId === activity.id);
+            const activityKey = [activity.id, activity.activity_type, activity.symbol].join('|');
+            const existing = rows.find((row: any) => row.activityKey === activityKey);
             if (existing) {
               duplicateCount++;
               continue;
             }
             rows.push({
               activityId: activity.id,
+              activityKey,
               activityType: activity.activity_type,
+              activitySubType: activity.activity_sub_type || '',
               date: activity.date,
               symbol: activity.symbol,
               qty: activity.qty,
@@ -700,7 +703,7 @@ describe('Alpaca Paper Trading Enforcement & Proxy Routes', () => {
 
           if (url.includes('/v2/account/activities?activity_types=')) {
             const requestUrl = new URL(url);
-            assert.equal(requestUrl.searchParams.get('activity_types'), 'OPASN,OPEXC,OPEXP,OPTRD');
+            assert.equal(requestUrl.searchParams.get('activity_types'), 'OPASN,OPEXC,OPEXP,OPTRD,OPCA,OPCSH');
             return new Response(JSON.stringify([
               {
                 id: 'activity-assignment-1',
@@ -713,7 +716,7 @@ describe('Alpaca Paper Trading Enforcement & Proxy Routes', () => {
                 status: 'executed',
               },
               {
-                id: 'activity-underlying-trade-1',
+                id: 'activity-assignment-1',
                 activity_type: 'OPTRD',
                 date: '2026-11-20',
                 net_amount: '-56000',
@@ -741,6 +744,38 @@ describe('Alpaca Paper Trading Enforcement & Proxy Routes', () => {
                 description: 'Option Exercise',
                 symbol: 'AAPL261121C00200000',
                 qty: '-1',
+                status: 'executed',
+              },
+              {
+                id: 'activity-corporate-action-1',
+                activity_type: 'OPCA',
+                activity_sub_type: 'SPLIT.FSPLIT',
+                date: '2026-11-22',
+                net_amount: '0',
+                description: 'Option Corporate Action - remove old contract',
+                symbol: 'AAPL261218C00200000',
+                qty: '-1',
+                status: 'executed',
+              },
+              {
+                id: 'activity-corporate-action-1',
+                activity_type: 'OPCA',
+                activity_sub_type: 'SPLIT.FSPLIT',
+                date: '2026-11-22',
+                net_amount: '0',
+                description: 'Option Corporate Action - add adjusted contract',
+                symbol: 'AAPL261218C00199000',
+                qty: '1',
+                status: 'executed',
+              },
+              {
+                id: 'activity-cash-settlement-1',
+                activity_type: 'OPCSH',
+                date: '2026-11-22',
+                net_amount: '-115.88',
+                description: 'Options Cash',
+                symbol: '',
+                qty: '0',
                 status: 'executed',
               },
             ]), { status: 200, headers: { 'Content-Type': 'application/json' } });
@@ -1139,9 +1174,10 @@ describe('Alpaca Paper Trading Enforcement & Proxy Routes', () => {
       assert.equal(data.account.account_blocked, false);
       assert.equal(data.fillHistoryComplete, true);
       assert.equal(data.optionLifecycleHistoryComplete, true);
-      assert.deepEqual(data.optionLifecycleActivities.map((activity: any) => activity.activity_type), ['OPASN', 'OPTRD', 'OPEXP', 'OPEXC']);
+      assert.deepEqual(data.optionLifecycleActivities.map((activity: any) => activity.activity_type), ['OPASN', 'OPTRD', 'OPEXP', 'OPEXC', 'OPCA', 'OPCA', 'OPCSH']);
       assert.equal(data.optionLifecycleActivities[0].symbol, 'SPY261120P00560000');
       assert.equal(data.optionLifecycleActivities[1].qty, 100);
+      assert.equal(data.optionLifecycleActivities.find((activity: any) => activity.activity_type === 'OPCA').activity_sub_type, 'SPLIT.FSPLIT');
       assert.ok(calls.some((call) => call.url.includes('activity_types=OPASN%2COPEXC%2COPEXP%2COPTRD') || call.url.includes('activity_types=OPASN,OPEXC,OPEXP,OPTRD')));
       assert.ok(calls.some((call) => call.url.includes('before_order_id=ord-eq-open-1')));
       assert.ok(calls.some((call) => call.url.includes('page_token=fill-page-099')));
@@ -1153,14 +1189,14 @@ describe('Alpaca Paper Trading Enforcement & Proxy Routes', () => {
       assert.equal(syncResponse.status, 200);
       const syncBody = await syncResponse.json() as any;
       assert.equal(syncBody.mode, 'PAPER');
-      assert.equal(syncBody.sync.insertedCount, 4);
+      assert.equal(syncBody.sync.insertedCount, 7);
       assert.equal(syncBody.sync.historyComplete, true);
       const lifecycleHistory = await fetch(`${baseUrl}/api/alpaca/option-lifecycle/events?limit=10`, {
         headers: firebaseAuthHeaders(),
       });
       assert.equal(lifecycleHistory.status, 200);
       const lifecycleBody = await lifecycleHistory.json() as any;
-      assert.equal(lifecycleBody.events.length, 4);
+      assert.equal(lifecycleBody.events.length, 7);
       assert.ok(lifecycleBody.events.some((event: any) => event.activityType === 'OPASN'));
       assert.ok(lifecycleBody.events.some((event: any) => event.activityType === 'OPTRD'));
 

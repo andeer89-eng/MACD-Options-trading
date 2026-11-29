@@ -543,9 +543,24 @@ describe('Persistent Firestore execution ledger', () => {
         status: 'executed', description: 'Option Assignment',
       },
       {
-        id: 'activity-underlying-trade-1', activity_type: 'OPTRD', date: '2026-11-20',
+        id: 'activity-assignment-1', activity_type: 'OPTRD', date: '2026-11-20',
         symbol: 'SPY', qty: 100, net_amount: -56_000, price: 560,
         status: 'executed', description: 'Underlying shares delivered after assignment',
+      },
+      {
+        id: 'activity-corporate-action-1', activity_type: 'OPCA', activity_sub_type: 'SPLIT.FSPLIT', date: '2026-11-22',
+        symbol: 'AAPL261218C00200000', qty: -1, net_amount: 0, price: null,
+        status: 'executed', description: 'Option Corporate Action - remove old contract',
+      },
+      {
+        id: 'activity-corporate-action-1', activity_type: 'OPCA', activity_sub_type: 'SPLIT.FSPLIT', date: '2026-11-22',
+        symbol: 'AAPL261218C00199000', qty: 1, net_amount: 0, price: null,
+        status: 'executed', description: 'Option Corporate Action - add adjusted contract',
+      },
+      {
+        id: 'activity-cash-settlement-1', activity_type: 'OPCSH', date: '2026-11-22',
+        symbol: '', qty: 0, net_amount: -115.88, price: null,
+        status: 'executed', description: 'Options Cash',
       },
     ];
     const input = {
@@ -556,20 +571,22 @@ describe('Persistent Firestore execution ledger', () => {
       historyError: 'Paper lifecycle activity history may be delayed or capped.',
     };
     const first = await ledger.recordOptionLifecycleActivities(input);
-    assert.equal(first.insertedCount, 2);
+    assert.equal(first.insertedCount, 5);
     assert.equal(first.duplicateCount, 0);
     assert.equal(first.historyComplete, false);
     assert.equal(first.historyError, input.historyError);
 
     const retry = await ledger.recordOptionLifecycleActivities(input);
     assert.equal(retry.insertedCount, 0);
-    assert.equal(retry.duplicateCount, 2);
+    assert.equal(retry.duplicateCount, 5);
     assert.equal(retry.syncId, first.syncId);
 
     const listed = await ledger.listOptionLifecycleActivities('owner-a', { limit: 10 });
-    assert.equal(listed.events.length, 2);
+    assert.equal(listed.events.length, 5);
     assert.equal(listed.nextPageToken, null);
-    assert.deepEqual(listed.events.map(event => event.activityType), ['OPASN', 'OPTRD']);
+    assert.deepEqual(new Set(listed.events.map(event => event.activityType)), new Set(['OPASN', 'OPTRD', 'OPCA', 'OPCSH']));
+    assert.equal(listed.events.filter(event => event.activityType === 'OPCA').length, 2);
+    assert.ok(listed.events.filter(event => event.activityType === 'OPCA').every(event => event.activitySubType === 'SPLIT.FSPLIT'));
     assert.equal(listed.events[0].ownerId, 'owner-a');
     assert.equal(listed.events[0].source, 'ALPACA_PAPER_ACCOUNT_ACTIVITY');
     assert.equal((await ledger.listOptionLifecycleActivities('owner-b')).events.length, 0);
