@@ -140,7 +140,7 @@ export function classifyOptionLifecycleActivities(
         classification === 'CASH_SETTLEMENT' ||
         classification === 'UNCLASSIFIED' ||
         standardMultiplierCheck === 'DIFFERENT_OR_NONSTANDARD',
-      accountingApplied: false,
+      accountingApplied: false as const,
     };
   }).sort((a, b) => a.dates[0]?.localeCompare(b.dates[0] || '') || a.activityId.localeCompare(b.activityId));
 }
