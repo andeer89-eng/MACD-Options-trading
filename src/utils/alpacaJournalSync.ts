@@ -271,23 +271,43 @@ function isUsableLifecycleSettlementPreview(
     (sum, allocation) => sum + Number(allocation.contracts || 0),
     0,
   );
+  const allocatedPremiumAmount = (preview.allocations || []).reduce(
+    (sum, allocation) => sum +
+      Number(allocation.contracts || 0) * Number(allocation.openingPremiumPerShare || 0) * 100,
+    0,
+  );
+  const expectedPremiumCashDelta = preview.optionPositionSide === 'SHORT'
+    ? allocatedPremiumAmount
+    : -allocatedPremiumAmount;
+  const expectedEffectiveUnderlyingPrice =
+    Number(preview.underlyingExecutionPrice) -
+    Math.sign(Number(preview.underlyingShareDelta)) *
+      expectedPremiumCashDelta / Math.abs(Number(preview.underlyingShareDelta));
   return preview.status === 'PREVIEW_READY' &&
     preview.accountingApplied === false &&
     preview.feesIncluded === false &&
     Boolean(preview.activityId && preview.optionSymbol && preview.underlyingSymbol) &&
     Number.isFinite(preview.contracts) && preview.contracts > 0 &&
+    (preview.optionPositionSide === 'LONG' || preview.optionPositionSide === 'SHORT') &&
     Math.abs(allocatedContracts - preview.contracts) <= 0.00001 &&
     preview.allocations.length > 0 &&
     preview.allocations.every(allocation =>
       Boolean(allocation.openingOrderId) &&
       Number.isFinite(allocation.contracts) && allocation.contracts > 0 &&
-      Number.isFinite(allocation.openingPremiumPerShare) && allocation.openingPremiumPerShare > 0
+      Number.isFinite(allocation.openingPremiumPerShare) && allocation.openingPremiumPerShare > 0 &&
+      Number.isFinite(allocation.premiumAmount) &&
+      Math.abs(allocation.premiumAmount -
+        allocation.contracts * allocation.openingPremiumPerShare * 100) <= 0.01
     ) &&
     Number.isFinite(preview.underlyingShareDelta) && Math.abs(preview.underlyingShareDelta) > 0 &&
     Number.isFinite(preview.underlyingExecutionPrice) && preview.underlyingExecutionPrice > 0 &&
-    Number.isFinite(preview.premiumAmount) && Number(preview.premiumAmount) >= 0 &&
-    Number.isFinite(preview.premiumCashDelta) &&
-    Number.isFinite(preview.effectiveUnderlyingPrice) && Number(preview.effectiveUnderlyingPrice) > 0;
+    typeof preview.premiumAmount === 'number' && Number.isFinite(preview.premiumAmount) &&
+    Math.abs(preview.premiumAmount - allocatedPremiumAmount) <= 0.01 &&
+    typeof preview.premiumCashDelta === 'number' && Number.isFinite(preview.premiumCashDelta) &&
+    Math.abs(preview.premiumCashDelta - expectedPremiumCashDelta) <= 0.01 &&
+    typeof preview.effectiveUnderlyingPrice === 'number' &&
+    Number.isFinite(preview.effectiveUnderlyingPrice) && preview.effectiveUnderlyingPrice > 0 &&
+    Math.abs(preview.effectiveUnderlyingPrice - expectedEffectiveUnderlyingPrice) <= 0.0001;
 }
 
 function buildAlpacaExecutionEvents(
