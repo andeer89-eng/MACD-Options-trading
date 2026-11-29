@@ -4,7 +4,7 @@ import http from 'node:http';
 import { generateKeyPairSync, sign as signJwt } from 'node:crypto';
 import { createApp } from '../server.ts';
 import { ExecutionLedgerConflictError } from './services/executionLedger.ts';
-import { digestShadowInput } from './services/shadowInputManifest.ts';
+import { createShadowInputManifest, digestShadowInput } from './services/shadowInputManifest.ts';
 import { createOptionDecisionInputDigest } from '../src/utils/optionsDecisionParity.ts';
 import { createStockBotShadowStrategy } from './services/stockBotShadowStrategy.ts';
 import type { Candle } from '../src/utils/trullasStrategy.ts';
@@ -504,6 +504,16 @@ describe('Alpaca Paper Trading Enforcement & Proxy Routes', () => {
           return { ...tradingControl };
         },
       } as any;
+      const capturedBotDecisions: Array<{ ownerId: string; input: any }> = [];
+      const predictionJournalOverride = {
+        recordBotDecision: async (ownerId: string, input: any) => {
+          capturedBotDecisions.push({ ownerId, input });
+          return {
+            replayed: false,
+            event: { eventType: 'BOT_DECISION_RECORDED', decision: input },
+          };
+        },
+      };
       const stockShadowNow = Date.parse('2026-11-28T12:00:00.000Z');
       const stockShadowStrategy = createStockBotShadowStrategy({
         getOverview: async () => ({
@@ -552,22 +562,47 @@ describe('Alpaca Paper Trading Enforcement & Proxy Routes', () => {
         alpacaAllowedUidsOverride: [TEST_FIREBASE_UID],
         firebaseAuthFetchOverride,
         executionLedgerOverride,
+        predictionJournalOverride: predictionJournalOverride as any,
         stockBotShadowStrategyOverride: stockShadowStrategy,
         optionBotShadowStrategyOverride: {
-          evaluate: async (portfolio: Record<string, unknown>) => ({
-            mode: 'SHADOW', status: 'EVALUATED', assetClass: 'OPTION',
-            source: 'SERVER_OPTION_SHADOW_V1',
-            startedAt: '2026-11-28T12:00:00.000Z',
-            completedAt: '2026-11-28T12:00:01.000Z',
-            configDigest: 'c'.repeat(64),
-            inputManifest: { schemaVersion: 1, assetClass: 'OPTION', strategyVersion: 'SERVER_OPTION_SHADOW_V1' },
-            replayInputs: {
-              schemaVersion: 1, assetClass: 'OPTION', strategyVersion: 'SERVER_OPTION_SHADOW_V1',
-              capturedAt: '2026-11-28T12:00:01.000Z', config: {}, brokerSnapshot: {}, marketData: {}, marketHealth: null,
-            },
-            receivedPortfolio: portfolio,
-            execution: { ordersSubmitted: 0, brokerSideEffects: false },
-          }),
+          evaluate: async (portfolio: Record<string, unknown>) => {
+            const capturedAt = '2026-11-28T12:00:01.000Z';
+            const inputManifest = createShadowInputManifest({
+              assetClass: 'OPTION',
+              strategyVersion: 'SERVER_OPTION_SHADOW_V3',
+              capturedAt,
+              config: { targetDelta: 0.12 },
+              brokerSnapshot: { mode: 'PAPER', fetchedAt: '2026-11-28T12:00:00.000Z' },
+              marketData: { feed: 'opra', contracts: ['AAPL261218P00200000'] },
+              marketHealth: { status: 'OK' },
+            });
+            return {
+              mode: 'SHADOW', status: 'EVALUATED', assetClass: 'OPTION',
+              source: 'SERVER_OPTION_SHADOW_V3',
+              startedAt: '2026-11-28T12:00:00.000Z',
+              completedAt: capturedAt,
+              configDigest: inputManifest.configDigest,
+              inputManifest,
+              replayInputs: {
+                schemaVersion: 1, assetClass: 'OPTION', strategyVersion: 'SERVER_OPTION_SHADOW_V3',
+                capturedAt, config: {}, brokerSnapshot: {}, marketData: {}, marketHealth: null,
+              },
+              receivedPortfolio: portfolio,
+              risk: { status: 'OK', allowNewEntries: true, equity: 100_000, reasons: [] },
+              decisions: {
+                candidateEntries: [{
+                  underlying: 'AAPL', symbol: 'AAPL261218P00200000',
+                  strike: 200, observedDelta: 0.12, limitPrice: 2.4,
+                }],
+                skippedByRiskGates: [{
+                  symbol: 'MSFT261218P00300000', reason: 'PROPOSED_PORTFOLIO_RISK',
+                }],
+                skippedByStrategyFilters: [{ underlying: 'NVDA', gate: 'HEAVY_MTF_SELLING' }],
+                positionsToClose: [{ underlying: 'AAPL', symbol: 'AAPL261218P00200000', reason: 'PROFIT_TARGET' }],
+              },
+              execution: { ordersSubmitted: 0, brokerSideEffects: false },
+            };
+          },
         },
         alpacaBotExecutionEnabledOverride: true,
         alpacaEnvOverride: {
