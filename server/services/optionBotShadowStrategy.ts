@@ -42,6 +42,8 @@ export interface OptionBotShadowDependencies {
     feed: 'opra';
   }) => Promise<{ feed: 'opra' | 'indicative'; fetchedAt: string; snapshots: AlpacaOptionSnapshotItem[] }>;
   getMarketHealth: () => Promise<any>;
+  analyzeTradingWarzSetup?: typeof analyzeTradingWarzSetup;
+  analyzeMarketStructuralContext?: typeof analyzeMarketStructuralContext;
   now?: () => number;
 }
 
@@ -73,6 +75,8 @@ function safeError(error: unknown): string {
  */
 export function createOptionBotShadowStrategy(deps: OptionBotShadowDependencies) {
   const now = deps.now ?? Date.now;
+  const analyzeTradingWarz = deps.analyzeTradingWarzSetup ?? analyzeTradingWarzSetup;
+  const analyzeStructuralContext = deps.analyzeMarketStructuralContext ?? analyzeMarketStructuralContext;
 
   async function evaluate(
     portfolio: OptionBotShadowPortfolio,
@@ -255,8 +259,8 @@ export function createOptionBotShadowStrategy(deps: OptionBotShadowDependencies)
         if (openUnderlyings.has(underlying)) continue;
         const marketCandidate = marketCandidateBySymbol.get(underlying);
         if (!marketCandidate) continue;
-        const tradingWarz = analyzeTradingWarzSetup(marketCandidate.candles, marketCandidate.currentPrice);
-        const structural = analyzeMarketStructuralContext({
+        const tradingWarz = analyzeTradingWarz(marketCandidate.candles, marketCandidate.currentPrice);
+        const structural = analyzeStructuralContext({
           symbol: underlying,
           dailyCandles: marketCandidate.fullCandles,
         });
