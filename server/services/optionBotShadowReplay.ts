@@ -1,5 +1,5 @@
 import { createOptionBotShadowStrategy } from './optionBotShadowStrategy.ts';
-import { digestShadowInput } from './shadowInputManifest.ts';
+import { createShadowInputManifest, digestShadowInput } from './shadowInputManifest.ts';
 
 type ShadowRecord = {
   startedAt: string;
@@ -116,5 +116,60 @@ export async function replayOptionShadowRun(
     expectedResultDigest,
     replayResultDigest,
     result: replayResult,
+  };
+}
+
+/**
+ * Evaluate a browser-captured OPTION snapshot with the exact same deterministic
+ * server evaluator used by historical replay. This path never reads the broker,
+ * fetches market data, persists a run, or submits an order.
+ */
+export async function evaluateOptionShadowSnapshot(
+  snapshot: ReplaySnapshot,
+  startedAt: string,
+): Promise<{
+  inputDigest: string;
+  resultDigest: string;
+  result: Record<string, unknown>;
+}> {
+  if (!snapshot || typeof snapshot !== 'object' ||
+      snapshot.schemaVersion !== 1 ||
+      snapshot.assetClass !== 'OPTION' ||
+      snapshot.strategyVersion !== 'SERVER_OPTION_SHADOW_V3' ||
+      !Number.isFinite(Date.parse(startedAt)) ||
+      !Number.isFinite(Date.parse(snapshot.capturedAt))) {
+    throw new Error('Unsupported or invalid shared OPTION decision snapshot.');
+  }
+  const marketData = snapshot.marketData;
+  if (!marketData || !Array.isArray(marketData.underlyingInputs) ||
+      marketData.underlyingInputs.length < 1 || marketData.underlyingInputs.length > 12 ||
+      !Array.isArray(marketData.contracts) || marketData.contracts.length > 1200 ||
+      !Array.isArray(marketData.snapshots) || marketData.snapshots.length > 1200 ||
+      !marketData.evaluationTimes || marketData.feed !== 'opra') {
+    throw new Error('Shared OPTION decision snapshot is incomplete or exceeds supported limits.');
+  }
+  const serialized = JSON.stringify(snapshot);
+  if (!serialized || Buffer.byteLength(serialized, 'utf8') > 2 * 1024 * 1024) {
+    throw new Error('Shared OPTION decision snapshot exceeds the 2 MiB limit.');
+  }
+  const inputManifest = createShadowInputManifest({
+    assetClass: 'OPTION',
+    strategyVersion: snapshot.strategyVersion,
+    capturedAt: snapshot.capturedAt,
+    config: snapshot.config,
+    brokerSnapshot: snapshot.brokerSnapshot,
+    marketData: snapshot.marketData,
+    marketHealth: snapshot.marketHealth,
+  });
+  const seedResult = { source: snapshot.strategyVersion, inputManifest };
+  const replay = await replayOptionShadowRun({
+    startedAt,
+    result: seedResult,
+    resultDigest: digestShadowInput(seedResult),
+  }, snapshot);
+  return {
+    inputDigest: digestShadowInput(snapshot),
+    resultDigest: replay.replayResultDigest,
+    result: replay.result,
   };
 }
