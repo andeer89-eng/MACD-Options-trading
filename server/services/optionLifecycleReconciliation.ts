@@ -132,7 +132,7 @@ export function classifyOptionLifecycleActivities(
       cashSettlements,
       underlyingShareDelta: underlyingTrades.reduce((sum, event) => sum + event.qty, 0),
       cashDelta: events.reduce((sum, event) => sum + event.netAmount, 0),
-      standardMultiplierCheck,
+      standardMultiplierCheck: standardMultiplierCheck as OptionLifecycleReconciliationGroup['standardMultiplierCheck'],
       requiresFollowUp: classification === 'PENDING_UNDERLYING_TRADE' ||
         classification === 'UNDERLYING_TRADE_ONLY' ||
         classification === 'CORPORATE_ACTION_REPLACEMENT' ||
