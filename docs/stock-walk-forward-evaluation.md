@@ -1,4 +1,4 @@
-# Single-fold STOCK walk-forward evaluation
+# STOCK walk-forward evaluation
 
 The research module `src/utils/walkForwardOptimizer.ts` adds a first, explicit train/validation/frozen-out-of-sample evaluator for the existing STOCK backtest modes.
 
@@ -39,7 +39,7 @@ The current training/validation ranking metric is net return percentage after th
 
 ## Explicit limitations
 
-This is one configured fold, not yet a rolling multi-fold walk-forward optimizer. It does not implement purged label construction, Deflated Sharpe Ratio, Probability of Backtest Overfitting, Monte Carlo/block bootstrap or parameter sensitivity. The drawdown summary is based on closed-trade P&L in exit-time order rather than intraday mark-to-market equity.
+The single-fold API evaluates one explicitly configured fold. The rolling API evaluates multiple disjoint OOS folds in chronological order; every later training window must start after the previous OOS window ends. Neither API yet implements purged label construction, Deflated Sharpe Ratio, Probability of Backtest Overfitting, Monte Carlo/block bootstrap or parameter sensitivity. Drawdown summaries are based on closed-trade P&L in exit-time order rather than intraday mark-to-market equity.
 
 The increment applies to the existing STOCK backtester. OCC option quote/IV modelling, option-specific fills, expiry, early exercise, assignment and cash settlement remain separate work.
 
