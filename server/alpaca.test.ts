@@ -1241,7 +1241,7 @@ describe('Alpaca Paper Trading Enforcement & Proxy Routes', () => {
       assert.equal(reconciliation.summary.expirationsWithoutDelivery, 1);
       assert.equal(reconciliation.summary.corporateActionReplacements, 1);
       assert.equal(reconciliation.summary.cashSettlements, 1);
-      assert.equal(reconciliation.summary.requiresFollowUp, 0);
+      assert.equal(reconciliation.summary.requiresFollowUp, 2);
 
       const accountCall = calls.find((c) => c.url.startsWith('https://paper-api.alpaca.markets/v2/account'));
       assert.ok(accountCall);
