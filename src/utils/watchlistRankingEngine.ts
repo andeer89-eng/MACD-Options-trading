@@ -22,6 +22,7 @@ import {
   scoreToUnifiedConvictionGrade,
   UnifiedConvictionGrade,
 } from './confluenceScoringEngine';
+import type { SymbolMl4t1DProfile } from './ml4tFactorsEngine';
 
 export { HIGH_CONVICTION_MIN_SCORE };
 export type ConvictionGrade = UnifiedConvictionGrade;
@@ -41,6 +42,7 @@ export interface RankedMarketLeader {
   scoringSource: 'UNIFIED_360' | 'HEURISTIC_FALLBACK';
   legacyHeuristicScore: number;
   confluence360: Candidate360Confluence | null;
+  ml4tProfile: SymbolMl4t1DProfile | null;
   primarySetup: string;
   hasDivergence: boolean;
   hasTripleDivergence: boolean;
@@ -419,6 +421,12 @@ export function evaluateDirectionalLeader(
   if (stage !== null) {
     why.push(`${stageLabel} · ATR ${atrPercent.toFixed(2)}%`);
   }
+  const ml4tProfile = confluence360?.ml4tProfile ?? null;
+  if (ml4tProfile) {
+    why.push(
+      `ML4T 1D Causal (${ml4tProfile.ml4tScore}% · Δ ${ml4tProfile.edgeDeltaPts >= 0 ? '+' : ''}${ml4tProfile.edgeDeltaPts} pts): ${ml4tProfile.headline}`
+    );
+  }
 
   return {
     rank: 0,
@@ -433,6 +441,7 @@ export function evaluateDirectionalLeader(
     scoringSource,
     legacyHeuristicScore,
     confluence360,
+    ml4tProfile,
     primarySetup,
     hasDivergence: matchingSetups.length > 0,
     hasTripleDivergence: hasTriple,

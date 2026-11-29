@@ -298,8 +298,12 @@ test('evaluateDirectionalLeader ignores stopped-out bearish and completed histor
   assert.ok(!longLeader.why.some((line) => line.includes('BULLISH DOUBLE')));
   // Without bogus +13 dualEngineBonus, score reflects pure TOS + SPY alpha + RelVol + Stage 2
   assert.ok(longLeader.score < 90 && longLeader.score >= 78);
+  assert.ok(longLeader.ml4tProfile !== null);
+  assert.equal(longLeader.ml4tProfile?.causalLagApplied, true);
+  assert.ok(longLeader.why.some((line) => line.includes('ML4T 1D Causal')));
 
   const shortLeader = evaluateDirectionalLeader(dltrItem, 'short');
   assert.equal(shortLeader, null, 'Stopped-out bearish setup must not qualify DLTR for short watchlist');
 });
+
 

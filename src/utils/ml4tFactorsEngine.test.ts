@@ -28,6 +28,7 @@ import {
   computeWilliamsVixFix,
   SIMULATION_HORIZONS,
   evaluateIndicatorCombination,
+  evaluateSymbolMl4t1DProfile,
   extractFactorSeriesMap,
   runCrossSectionalFactorAudit,
   spearmanRankCorrelation,
@@ -441,4 +442,42 @@ test('computeFeatureConfigFingerprint, ADF stationarity, Triple-Barrier SL-befor
   assert.ok(py.includes('triple_barrier_labels'));
   assert.ok(py.includes('adfuller'));
 });
+
+test('evaluateSymbolMl4t1DProfile is strictly causal (.shift(1)) and scores bull vs bear trends cleanly', () => {
+  const bullCandles = makeSyntheticTrendCandles(80, 100, 0.0045, 2);
+  const bearCandles = makeSyntheticTrendCandles(80, 200, -0.0045, 2);
+
+  assert.equal(evaluateSymbolMl4t1DProfile(bullCandles.slice(0, 20), 'BULLISH'), null);
+
+  const baseProfile = evaluateSymbolMl4t1DProfile(bullCandles, 'BULLISH');
+  assert.ok(baseProfile !== null);
+  assert.equal(baseProfile.causalLagApplied, true);
+  assert.equal(baseProfile.factors.length, 8);
+  assert.equal(baseProfile.evaluatedBarDate, bullCandles[bullCandles.length - 2].dateStr);
+  assert.ok(baseProfile.ml4tScore >= 25 && baseProfile.ml4tScore <= 96);
+  assert.ok(baseProfile.edgeDeltaPts >= -3 && baseProfile.edgeDeltaPts <= 3);
+
+  // Mutating the unclosed final bar drastically MUST NOT alter the causal ML4T 1D profile
+  const mutated = bullCandles.map((c) => ({ ...c }));
+  mutated[mutated.length - 1] = {
+    ...mutated[mutated.length - 1],
+    open: 5,
+    high: 999,
+    low: 1,
+    close: 12,
+    volume: 99_000_000,
+  };
+  const mutatedProfile = evaluateSymbolMl4t1DProfile(mutated, 'BULLISH');
+  assert.deepEqual(mutatedProfile, baseProfile);
+
+  // Bearish trend evaluated as BEARISH must beat evaluating the same bull trend as BEARISH
+  const bearAligned = evaluateSymbolMl4t1DProfile(bearCandles, 'BEARISH');
+  const bearCounter = evaluateSymbolMl4t1DProfile(bullCandles, 'BEARISH');
+  assert.ok(bearAligned && bearCounter);
+  assert.ok(
+    bearAligned.ml4tScore > bearCounter.ml4tScore,
+    `Expected bear-aligned ML4T (${bearAligned.ml4tScore}) > bear-counter (${bearCounter.ml4tScore})`
+  );
+});
+
 

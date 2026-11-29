@@ -141,5 +141,9 @@ test('evaluateCandidate360Confluence allows elite Stage 2 + TOS + Divergence lea
   assert.ok(res !== null);
   assert.ok(res.overallScore >= 88, `Expected elite A+ score >= 88, got ${res.overallScore}`);
   assert.equal(res.overallGrade, 'A+');
+  assert.ok(res.ml4tProfile !== null && res.ml4tProfile !== undefined);
+  assert.equal(res.ml4tProfile.causalLagApplied, true);
+  assert.ok(res.angles.signalWeighting.metrics['ML4T 1D Quant'] !== undefined);
 });
+
 

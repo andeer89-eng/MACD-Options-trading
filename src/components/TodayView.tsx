@@ -93,6 +93,7 @@ import {
   buildSignalPostmortemReport,
   SignalPostmortemReport,
 } from '../utils/signalPostmortemEngine';
+import type { SymbolMl4t1DProfile } from '../utils/ml4tFactorsEngine';
 
 interface TodayViewProps {
   onOpenChart?: (symbol: string) => void;
@@ -133,6 +134,7 @@ interface WatchlistDisplayRow {
   gate: ReturnType<typeof canTrade>;
   scoringSource?: 'UNIFIED_360' | 'HEURISTIC_FALLBACK';
   legacyHeuristicScore?: number;
+  ml4tProfile?: SymbolMl4t1DProfile | null;
 }
 
 type WatchlistSortKey = 'score' | 'days' | 'alpha' | 'rr' | 'symbol';
@@ -643,6 +645,7 @@ export const TodayView: React.FC<TodayViewProps> = ({
         gate,
         scoringSource: leader.scoringSource,
         legacyHeuristicScore: leader.legacyHeuristicScore,
+        ml4tProfile: leader.ml4tProfile,
       };
     });
   }, [gradeGate, savedWatchlist, directionView, leaderboards, settings, regimeScore, presenceMap, circuitBreaker]);
@@ -1900,6 +1903,45 @@ export const TodayView: React.FC<TodayViewProps> = ({
                       ))}
                     </ul>
                   </div>
+                  {selectedItem.ml4tProfile && (
+                    <div
+                      data-testid="watchlist-ml4t-profile"
+                      className="bg-zinc-950 rounded-lg p-2.5 border border-zinc-800 space-y-2"
+                      title={`Evaluat strict causal (.shift(1)) pe bare 1D închise (${selectedItem.ml4tProfile.evaluatedBarDate || 'ultima bară închisă'}) · Triple-Barrier ${selectedItem.ml4tProfile.tripleBarrierConfig}`}
+                    >
+                      <div className="flex items-center justify-between text-[10px] font-mono">
+                        <span className="text-zinc-300 font-bold uppercase tracking-wide">
+                          ML4T 1D Causal Consensus
+                        </span>
+                        <span className="text-emerald-400 font-bold">
+                          {selectedItem.ml4tProfile.ml4tScore}% · {selectedItem.ml4tProfile.alignedCount}/{selectedItem.ml4tProfile.totalEvaluated} aliniați (Δ {selectedItem.ml4tProfile.edgeDeltaPts >= 0 ? '+' : ''}{selectedItem.ml4tProfile.edgeDeltaPts} pts)
+                        </span>
+                      </div>
+                      <div className="flex items-center justify-between text-[10px] text-zinc-400 font-mono">
+                        <span>
+                          ADF Staționari: {selectedItem.ml4tProfile.adfTestedCount > 0 ? `${selectedItem.ml4tProfile.adfStationaryCount}/${selectedItem.ml4tProfile.adfTestedCount}` : 'N/A (<42b)'}
+                        </span>
+                        <span>TB: {selectedItem.ml4tProfile.tripleBarrierConfig}</span>
+                      </div>
+                      <div className="grid grid-cols-2 gap-1.5 font-mono text-[10px]">
+                        {selectedItem.ml4tProfile.factors.map((f) => (
+                          <div
+                            key={f.id}
+                            title={`${f.roleTooltip}${f.adfStationary !== null ? ` · ADF: ${f.adfStationary ? 'Staționar (p<5%)' : 'Nestaționar'}` : ''}`}
+                            className={`flex items-center justify-between px-2 py-1 rounded border cursor-help ${
+                              f.aligned
+                                ? 'bg-emerald-950/30 border-emerald-500/30 text-emerald-200'
+                                : 'bg-zinc-900/70 border-zinc-800 text-zinc-400'
+                            }`}
+                          >
+                            <span className="truncate mr-1">{f.shortLabel}</span>
+                            <span className="font-semibold shrink-0">{f.reading}</span>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
                   <div>
                     <span className="text-zinc-400 block font-bold text-[10px] uppercase mb-0.5">
                       Invalidation Rule:

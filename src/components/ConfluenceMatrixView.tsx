@@ -920,6 +920,18 @@ export const ConfluenceMatrixView: React.FC<ConfluenceMatrixViewProps> = ({
                             style={{ width: `${cand.angles.indicatorLibrary.score}%` }}
                           />
                         </div>
+
+                        {cand.ml4tProfile && (
+                          <div
+                            className="flex items-center justify-between text-[10px] pt-0.5 text-zinc-400 cursor-help"
+                            title={`${cand.ml4tProfile.headline} · Causal 1D .shift(1) · TB ${cand.ml4tProfile.tripleBarrierConfig}`}
+                          >
+                            <span>ML4T 1D Quant ({cand.ml4tProfile.alignedCount}/{cand.ml4tProfile.totalEvaluated})</span>
+                            <span className="font-mono text-emerald-300">
+                              {cand.ml4tProfile.ml4tScore}% ({cand.ml4tProfile.edgeDeltaPts >= 0 ? '+' : ''}{cand.ml4tProfile.edgeDeltaPts})
+                            </span>
+                          </div>
+                        )}
                       </div>
                     </td>
 
@@ -1156,6 +1168,51 @@ export const ConfluenceMatrixView: React.FC<ConfluenceMatrixViewProps> = ({
                   <AngleCard angle={selectedCandidate.angles.sectorMacro} color="purple" />
                 </div>
               </div>
+
+              {selectedCandidate.ml4tProfile && (
+                <div
+                  data-testid="confluence-ml4t-panel"
+                  className="bg-zinc-950/80 p-4 rounded-xl border border-zinc-800 space-y-3"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <span className="font-bold text-white text-xs block">
+                        ML4T 1D Causal Factor Consensus (.shift(1) Anti-Lookahead)
+                      </span>
+                      <span className="text-[11px] text-zinc-400">
+                        Evaluat pe bara închisă {selectedCandidate.ml4tProfile.evaluatedBarDate || 'anterioră'} · Triple-Barrier {selectedCandidate.ml4tProfile.tripleBarrierConfig}
+                      </span>
+                    </div>
+                    <div className="text-right font-mono text-xs">
+                      <span className="text-emerald-400 font-bold">
+                        {selectedCandidate.ml4tProfile.ml4tScore}% ({selectedCandidate.ml4tProfile.alignedCount}/{selectedCandidate.ml4tProfile.totalEvaluated} aliniați)
+                      </span>
+                      <span className="block text-[10px] text-zinc-400">
+                        Ajustare 360°: {selectedCandidate.ml4tProfile.edgeDeltaPts >= 0 ? '+' : ''}{selectedCandidate.ml4tProfile.edgeDeltaPts} pts · ADF: {selectedCandidate.ml4tProfile.adfTestedCount > 0 ? `${selectedCandidate.ml4tProfile.adfStationaryCount}/${selectedCandidate.ml4tProfile.adfTestedCount} staționari` : 'N/A'}
+                      </span>
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 font-mono text-[11px]">
+                    {selectedCandidate.ml4tProfile.factors.map((f) => (
+                      <div
+                        key={f.id}
+                        title={`${f.roleTooltip}${f.adfStationary !== null ? ` · ADF: ${f.adfStationary ? 'Staționar (p<5%)' : 'Nestaționar'}` : ''}`}
+                        className={`p-2 rounded-lg border cursor-help ${
+                          f.aligned
+                            ? 'bg-emerald-950/30 border-emerald-500/35 text-emerald-200'
+                            : 'bg-zinc-900/70 border-zinc-800 text-zinc-400'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between text-[10px]">
+                          <span className="truncate">{f.shortLabel}</span>
+                          <span>{f.aligned ? 'OK' : '—'}</span>
+                        </div>
+                        <div className="font-bold text-white mt-0.5">{f.reading}</div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
 
               {/* Summary Rationale */}
               <div className="bg-zinc-950 p-4 rounded-xl border border-zinc-800 space-y-2">

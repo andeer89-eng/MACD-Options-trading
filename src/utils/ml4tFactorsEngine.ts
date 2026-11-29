@@ -3650,3 +3650,232 @@ if __name__ == '__main__':
         print(name, f'ADF t={adf_t} stat={is_stat}', 'Mean IC:', ic.mean().to_dict())
 `;
 }
+
+// ============================================================
+// PER-SYMBOL CAUSAL 1D ML4T QUANT PROFILE (360° & WATCHLIST)
+// ============================================================
+
+export interface SymbolMl4tFactorReadout {
+  id: string;
+  shortLabel: string;
+  reading: string;
+  aligned: boolean;
+  adfStationary: boolean | null;
+  roleTooltip: string;
+}
+
+export interface SymbolMl4t1DProfile {
+  ml4tScore: number; // 0-100 calibrated directional causal score
+  edgeDeltaPts: number; // Bounded -3..+3 pt calibration applied to Confluence 360°
+  alignedCount: number;
+  totalEvaluated: number;
+  adfStationaryCount: number;
+  adfTestedCount: number;
+  tripleBarrierConfig: string;
+  causalLagApplied: boolean;
+  evaluatedBarDate: string | null;
+  headline: string;
+  factors: SymbolMl4tFactorReadout[];
+}
+
+/**
+ * Evaluates a symbol's 1D ML4T factor consensus strictly causally:
+ * slices `candles.slice(0, -1)` so the active/unclosed final bar NEVER leaks
+ * into `ml4tScore` or factor states (equivalent to `.shift(1)` on daily bars).
+ */
+export function evaluateSymbolMl4t1DProfile(
+  candles: Candle[],
+  direction: 'BULLISH' | 'BEARISH'
+): SymbolMl4t1DProfile | null {
+  if (!Array.isArray(candles) || candles.length < 30) {
+    return null;
+  }
+
+  // Strict .shift(1) anti-lookahead guard: evaluate on completed prior closed bars only
+  const causalCandles = candles.slice(0, -1);
+  const idx = causalCandles.length - 1;
+  if (idx < 25) return null;
+
+  const isBull = direction === 'BULLISH';
+  const bxSeries = computeBXtrender(causalCandles);
+  const wfSeries = computeWhaleFusionMetrics(causalCandles);
+  const wvfSeries = computeWilliamsVixFix(causalCandles);
+  const stSeries = computeSuperTrendV10Prime(causalCandles);
+  const ssSeries = computeStartupSsStratAlignment(causalCandles);
+  const shSeries = computeShannonYtdAvwap(causalCandles);
+  const mcdxSeries = computeMcdxPlusMetrics(causalCandles);
+
+  const bx = bxSeries[idx];
+  const bxPrev = bxSeries[idx - 1];
+  const wf = wfSeries[idx];
+  const wvf = wvfSeries[idx];
+  const st = stSeries[idx];
+  const ss = ssSeries[idx];
+  const sh = shSeries[idx];
+  const mcdx = mcdxSeries[idx];
+
+  const canTestAdf = causalCandles.length >= 42;
+  const adfCache: Record<string, boolean | null> = {
+    bxtrender_short: canTestAdf
+      ? computeAdfStationarityTest(bxSeries.map((p) => p.t3Short)).stationary
+      : null,
+    whalefusion_linreg: canTestAdf
+      ? computeAdfStationarityTest(wfSeries.map((p) => p.linRegMom)).stationary
+      : null,
+    whalefusion_ptrend: canTestAdf
+      ? computeAdfStationarityTest(wfSeries.map((p) => p.pTrend)).stationary
+      : null,
+    williams_vix_fix: canTestAdf
+      ? computeAdfStationarityTest(wvfSeries.map((p) => p.wvf)).stationary
+      : null,
+    supertrend_v10_prime: canTestAdf
+      ? computeAdfStationarityTest(stSeries.map((p) => p.combinedScore)).stationary
+      : null,
+    ss_strat_alignment: canTestAdf
+      ? computeAdfStationarityTest(ssSeries.map((p) => p.onlineIcScore)).stationary
+      : null,
+    shannon_ytd_avwap_z: canTestAdf
+      ? computeAdfStationarityTest(shSeries.map((p) => p.zScore)).stationary
+      : null,
+    mcdx_net_chip_edge: canTestAdf
+      ? computeAdfStationarityTest(mcdxSeries.map((p) => p.netChipEdge)).stationary
+      : null,
+  };
+
+  const bxAligned = isBull
+    ? bx.t3Short > 0 || (bx.t3Short > bxPrev.t3Short && bx.longTerm > -10)
+    : bx.t3Short < 0 || (bx.t3Short < bxPrev.t3Short && bx.longTerm < 10);
+
+  const linRegAligned = isBull ? wf.linRegMom > 0 : wf.linRegMom < 0;
+  const pTrendAligned = wf.pTrend >= 0.45;
+  const wvfAligned = isBull
+    ? wvf.filteredReversal || wvf.isExtreme || wvf.wvf >= 3.2
+    : !wvf.isExtreme && wvf.wvf < 3.0;
+  const stAligned = isBull
+    ? st.isUp && st.combinedScore > 0
+    : !st.isUp && st.combinedScore < 0;
+  const ssAligned = isBull ? ss.onlineIcScore > 8 : ss.onlineIcScore < -8;
+  const shAligned = isBull
+    ? sh.zScore >= -0.25 && sh.slopeSign >= 0
+    : sh.zScore <= 0.25 && sh.slopeSign <= 0;
+  const mcdxAligned = isBull ? mcdx.netChipEdge > 5 : mcdx.netChipEdge < -5;
+
+  const factors: SymbolMl4tFactorReadout[] = [
+    {
+      id: 'bxtrender_short',
+      shortLabel: 'B-Xtrender T3',
+      reading: `${bx.t3Short >= 0 ? '+' : ''}${bx.t3Short.toFixed(1)}`,
+      aligned: bxAligned,
+      adfStationary: adfCache.bxtrender_short,
+      roleTooltip:
+        'Tillson T3(5) pe RSI(EMA5-EMA20,15): detectează inflexiunea timpurie de momentum pe bare 1D (lag causal 1D).',
+    },
+    {
+      id: 'whalefusion_linreg',
+      shortLabel: 'WF LinReg',
+      reading: `${wf.linRegMom >= 0 ? '+' : ''}${wf.linRegMom.toFixed(2)}%`,
+      aligned: linRegAligned,
+      adfStationary: adfCache.whalefusion_linreg,
+      roleTooltip:
+        'WhaleFusion LinReg(20): măsoară impulsul statistic față de linia mediană pentru breakouts instituționale.',
+    },
+    {
+      id: 'whalefusion_ptrend',
+      shortLabel: 'WF pTrend',
+      reading: `${Math.round(wf.pTrend * 100)}%`,
+      aligned: pTrendAligned,
+      adfStationary: adfCache.whalefusion_ptrend,
+      roleTooltip:
+        'Probabilitatea de regim (0.6×ADX + 0.4×BBWidth): filtrează piața laterală fără expansiune direcțională.',
+    },
+    {
+      id: 'williams_vix_fix',
+      shortLabel: 'WVF Panic',
+      reading: `${wvf.wvf.toFixed(1)}${wvf.filteredReversal ? ' Rev' : wvf.isExtreme ? ' Spike' : ''}`,
+      aligned: wvfAligned,
+      adfStationary: adfCache.williams_vix_fix,
+      roleTooltip:
+        'Williams Vix Fix: captează capitularea/frica pentru LONG contrarian sau complăcerea joasă pentru SHORT.',
+    },
+    {
+      id: 'supertrend_v10_prime',
+      shortLabel: 'ST v10 PRIME',
+      reading: `${st.isUp ? 'UP' : 'DN'} (${st.primeCount}/3)`,
+      aligned: stAligned,
+      adfStationary: adfCache.supertrend_v10_prime,
+      roleTooltip:
+        'SuperTrend v10.1 PRIME: trend ATR(10,3) validat de EMA200, RSI(14) și sweep de lichiditate.',
+    },
+    {
+      id: 'ss_strat_alignment',
+      shortLabel: 'SS Online-IC',
+      reading: `${ss.onlineIcScore >= 0 ? '+' : ''}${ss.onlineIcScore.toFixed(0)}%`,
+      aligned: ssAligned,
+      adfStationary: adfCache.ss_strat_alignment,
+      roleTooltip:
+        'SS Strat 7-Pane ponderat adaptiv în timp real după Information Coefficient (IC) istoric causal.',
+    },
+    {
+      id: 'shannon_ytd_avwap_z',
+      shortLabel: 'YTD AVWAP Z',
+      reading: `${sh.zScore >= 0 ? '+' : ''}${sh.zScore.toFixed(2)}σ`,
+      aligned: shAligned,
+      adfStationary: adfCache.shannon_ytd_avwap_z,
+      roleTooltip:
+        'Distanța standardizată (Z-score) față de Anchored VWAP anual instituțional + panta pe 3 zile.',
+    },
+    {
+      id: 'mcdx_net_chip_edge',
+      shortLabel: 'MCDX+ Chip',
+      reading: `${mcdx.netChipEdge >= 0 ? '+' : ''}${mcdx.netChipEdge.toFixed(0)}`,
+      aligned: mcdxAligned,
+      adfStationary: adfCache.mcdx_net_chip_edge,
+      roleTooltip:
+        'Net Banker Chips % (Profitable minus Trapped chips): urmărește acumularea vs distribuția instituțională.',
+    },
+  ];
+
+  const alignedCount = factors.filter((f) => f.aligned).length;
+  const totalEvaluated = factors.length;
+  const tested = factors.filter((f) => f.adfStationary !== null);
+  const adfStationaryCount = tested.filter((f) => f.adfStationary === true).length;
+
+  // Weighted directional ML4T score centered at 50
+  let rawScore = 32;
+  rawScore += bxAligned ? (isBull ? (bx.t3Short > bxPrev.t3Short ? 10 : 7) : bx.t3Short < bxPrev.t3Short ? 10 : 7) : 0;
+  rawScore += linRegAligned ? 9 : 0;
+  rawScore += pTrendAligned ? 8 : 2;
+  rawScore += wvfAligned ? (wvf.filteredReversal ? 10 : 6) : 2;
+  rawScore += stAligned ? (st.primeCount >= 2 ? 11 : 8) : 0;
+  rawScore += ssAligned ? 10 : 0;
+  rawScore += shAligned ? 8 : 0;
+  rawScore += mcdxAligned ? 8 : 0;
+
+  const ml4tScore = Math.round(clamp(rawScore, 25, 96));
+  const edgeDeltaPts = Math.round(clamp((ml4tScore - 56) / 11, -3, 3));
+
+  const topAligned = factors
+    .filter((f) => f.aligned)
+    .slice(0, 3)
+    .map((f) => f.shortLabel);
+
+  const headline =
+    topAligned.length > 0
+      ? `${alignedCount}/${totalEvaluated} factori 1D aliniați (${topAligned.join(', ')})`
+      : `${alignedCount}/${totalEvaluated} factori 1D aliniați (semnal slab ML4T)`;
+
+  return {
+    ml4tScore,
+    edgeDeltaPts,
+    alignedCount,
+    totalEvaluated,
+    adfStationaryCount,
+    adfTestedCount: tested.length,
+    tripleBarrierConfig: '+2R / -1R / 15D (10 bps)',
+    causalLagApplied: true,
+    evaluatedBarDate: causalCandles[idx]?.dateStr ?? null,
+    headline,
+    factors,
+  };
+}
+

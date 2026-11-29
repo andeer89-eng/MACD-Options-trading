@@ -17,6 +17,10 @@ import { calculateNadarayaWatsonEnvelope, calculateSmartMoneyConcepts } from './
 import { calculateRollingPriceMacdCorrelation, computeEmpiricalHistoricalAccuracy } from './signalWeightingEngine';
 import { calculateStageAnalysis } from './trendSpiderEngine';
 import { TickerOptionsSummary } from './cboeOptionsEngine';
+import {
+  evaluateSymbolMl4t1DProfile,
+  SymbolMl4t1DProfile,
+} from './ml4tFactorsEngine';
 import { SP500_UNIVERSE } from '../data/sp500Universe';
 import { lookupGlobalCompany } from '../data/globalTickers';
 
@@ -81,6 +85,7 @@ export interface Candidate360Confluence {
     sectorMacro: AngleEvaluation;
   };
   confirmedEvidenceBadges: string[];
+  ml4tProfile?: SymbolMl4t1DProfile | null;
   executionPlan: {
     recommendedAction: 'FULL_TRANCHE_BUY' | 'STARTER_BUY' | 'CAUTION_WAIT' | 'AVOID';
     entryTrigger: number;
@@ -488,7 +493,8 @@ function evaluateSignalWeightingAngle(
   candles: Candle[],
   recordedStats?: { wins: number; total: number },
   tosSignals?: Array<{ id: string; label: string; direction: 'BULLISH' | 'BEARISH'; strength: number }>,
-  direction: 'BULLISH' | 'BEARISH' = 'BULLISH'
+  direction: 'BULLISH' | 'BEARISH' = 'BULLISH',
+  ml4tProfile?: SymbolMl4t1DProfile | null
 ): AngleEvaluation {
   const rollingCorrelation = calculateRollingPriceMacdCorrelation(candles, 30);
   const { winRate, totalSignals, hasHistory } = computeEmpiricalHistoricalAccuracy(
@@ -517,6 +523,12 @@ function evaluateSignalWeightingAngle(
       : `No prior resolved setups in this candle window for ${symbol} (neutral prior weight applied)`,
   ];
 
+  if (ml4tProfile) {
+    evidence.push(
+      `ML4T 1D Causal (.shift(1)): ${ml4tProfile.ml4tScore}% · ${ml4tProfile.headline}`
+    );
+  }
+
   return {
     id: 'signal-weighting',
     name: 'Signal Weighting & Accuracy',
@@ -532,6 +544,9 @@ function evaluateSignalWeightingAngle(
       'Rolling Correlation (r)': rollingCorrelation.toFixed(2),
       'Empirical Win Rate': hasHistory ? `${winRate.toFixed(1)}%` : 'N/A',
       'Resolved Setups': totalSignals,
+      ...(ml4tProfile
+        ? { 'ML4T 1D Quant': `${ml4tProfile.ml4tScore}% (${ml4tProfile.alignedCount}/${ml4tProfile.totalEvaluated})` }
+        : {}),
     },
   };
 }
@@ -656,6 +671,8 @@ export function evaluateCandidate360Confluence(
   const volMetrics = getLatestVolatilityMetrics(candles, 14);
   const atrVal = volMetrics.atr > 0 ? volMetrics.atr : currentPrice * 0.015;
 
+  const ml4tProfile = evaluateSymbolMl4t1DProfile(candles, forcedDirection);
+
   const angle1 = evaluateTrullasPillarsAngle(stockMeta.symbol, candles, forcedDirection, context);
   const angle2 = evaluateLuxAlgoAngle(candles, forcedDirection);
   const angle3 = evaluateIndicatorLibraryAngle(
@@ -670,7 +687,8 @@ export function evaluateCandidate360Confluence(
     candles,
     context?.recordedStats,
     context?.tosSignals,
-    forcedDirection
+    forcedDirection,
+    ml4tProfile
   );
   const angle6 = evaluateSectorMacroAngle(
     stockMeta.sector,
@@ -707,9 +725,11 @@ export function evaluateCandidate360Confluence(
     conflictPenalty -= 5;
   }
 
+  const ml4tEdgeDelta = ml4tProfile ? ml4tProfile.edgeDeltaPts : 0;
+
   const compositeScore = Math.min(
     100,
-    Math.max(20, Math.round(weightedSum / activeWeightSum) + stagnationPenalty + conflictPenalty)
+    Math.max(20, Math.round(weightedSum / activeWeightSum) + stagnationPenalty + conflictPenalty + ml4tEdgeDelta)
   );
 
   const mapped = scoreToUnifiedConvictionGrade(compositeScore);
@@ -724,6 +744,13 @@ export function evaluateCandidate360Confluence(
   if (angle3.score >= 75) allBadges.push('Anchored VWAP Support');
   if (angle5.score >= 80) allBadges.push('High Empirical Reliability');
   if (angle6.score >= 75) allBadges.push('Sector Alpha Outperformance');
+  if (ml4tProfile && ml4tProfile.alignedCount >= 5) {
+    allBadges.push('ML4T 1D Quant Consensus');
+  }
+  const wvfReadout = ml4tProfile?.factors.find((f) => f.id === 'williams_vix_fix');
+  if (wvfReadout?.aligned && (wvfReadout.reading.includes('Rev') || wvfReadout.reading.includes('Spike'))) {
+    allBadges.push('WVF Panic Reversal');
+  }
   if (angle3.evidencePoints.some((e) => e.includes('Stage 4 Markdown'))) {
     allBadges.push('Stage 4 Markdown');
   } else if (angle3.evidencePoints.some((e) => e.includes('Stage 2 Markup'))) {
@@ -770,6 +797,11 @@ export function evaluateCandidate360Confluence(
 
   const executionReasons = [
     `Grade ${grade} (${compositeScore}%): 6 analytical angles evaluated on ${candles.length} real bars.`,
+    ...(ml4tProfile
+      ? [
+          `ML4T 1D Quant (${ml4tProfile.ml4tScore}%, Δ ${ml4tEdgeDelta >= 0 ? '+' : ''}${ml4tEdgeDelta} pts): ${ml4tProfile.headline} · TB ${ml4tProfile.tripleBarrierConfig}.`,
+        ]
+      : []),
     `Stop loss calibrated to 1.2x real 14d ATR ($${atrVal.toFixed(2)}) -> $${stopLoss.toFixed(2)}.`,
     `Risk:Reward ratio ${rrRatio}:1 towards Target 1 ($${target1.toFixed(2)}).`,
   ];
@@ -795,6 +827,7 @@ export function evaluateCandidate360Confluence(
       sectorMacro: angle6,
     },
     confirmedEvidenceBadges: allBadges,
+    ml4tProfile,
     executionPlan: {
       recommendedAction,
       entryTrigger,
