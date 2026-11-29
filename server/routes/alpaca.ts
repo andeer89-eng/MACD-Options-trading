@@ -11,6 +11,7 @@ import { createOrderIntent, OrderIntentValidationError, type OrderIntentSource }
 import { replayOptionShadowRun } from '../services/optionBotShadowReplay.ts';
 import { replayOptionShadowRunV2 } from '../services/optionBotShadowReplayV2.ts';
 import { replayStockShadowRun } from '../services/stockBotShadowReplay.ts';
+import { buildOptionLifecycleAudit } from '../services/optionLifecycleReconciliation.ts';
 type ExecutionLedger = ReturnType<typeof createExecutionLedger>;
 type StockBotShadowRunner = (ownerId: string, portfolio: any) => Promise<any>;
 type OptionBotShadowRunner = (ownerId: string, portfolio: any) => Promise<any>;
@@ -114,6 +115,69 @@ export function createAlpacaRouter(
     try {
       const result = await executionLedger.listOptionLifecycleActivities(ownerId, { limit: rawLimit, pageToken });
       res.json({ mode: 'PAPER', ...result });
+    } catch (err) {
+      handleAlpacaError(res, err);
+    }
+  });
+
+  router.get('/api/alpaca/option-lifecycle/reconciliation', async (req: Request, res: Response) => {
+    if (!executionLedger ||
+        typeof executionLedger.listOptionLifecycleActivities !== 'function' ||
+        typeof executionLedger.getLatestOptionLifecycleSyncManifest !== 'function') {
+      res.status(503).json({ error: 'Persistent option lifecycle audit storage is required.', mode: 'PAPER' });
+      return;
+    }
+    const ownerId = (req as Request & { alpacaUid?: string }).alpacaUid || '';
+    if (!ownerId) {
+      res.status(401).json({ error: 'Verified Alpaca owner identity is missing.', mode: 'PAPER' });
+      return;
+    }
+    try {
+      const overview = await alpaca.getOverview();
+      if (!overview.configured || overview.mode !== 'PAPER' || overview.paperViolation || !overview.account) {
+        res.status(503).json({ error: 'A verified Alpaca Paper account snapshot is required for lifecycle reconciliation.', mode: 'PAPER' });
+        return;
+      }
+      const syncManifest = await executionLedger.getLatestOptionLifecycleSyncManifest(ownerId) as any;
+      const events: Record<string, any>[] = [];
+      const seenTokens = new Set<string>();
+      let pageToken: string | undefined;
+      let historyTruncated = false;
+      for (let page = 0; page < 20; page++) {
+        const result = await executionLedger.listOptionLifecycleActivities(ownerId, {
+          limit: 500,
+          ...(pageToken ? { pageToken } : {}),
+        });
+        events.push(...result.events);
+        const next = result.nextPageToken || '';
+        if (!next) {
+          pageToken = undefined;
+          break;
+        }
+        if (seenTokens.has(next)) {
+          historyTruncated = true;
+          break;
+        }
+        seenTokens.add(next);
+        pageToken = next;
+        if (page === 19) historyTruncated = true;
+      }
+      const audit = buildOptionLifecycleAudit({
+        ownerId,
+        events: events as any,
+        syncManifest,
+        brokerPositions: (overview.positions || []).map((position: any) => ({
+          symbol: position.symbol,
+          qty: position.qty,
+          side: position.side,
+          asset_class: position.asset_class,
+        })),
+        asOf: new Date(overview.fetchedAt),
+        historyTruncated,
+        currentBrokerHistoryComplete: overview.optionLifecycleHistoryComplete === true,
+        currentBrokerHistoryError: overview.optionLifecycleHistoryError,
+      });
+      res.json({ mode: 'PAPER', audit });
     } catch (err) {
       handleAlpacaError(res, err);
     }
