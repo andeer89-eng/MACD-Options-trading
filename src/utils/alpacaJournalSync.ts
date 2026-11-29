@@ -83,6 +83,18 @@ export interface AlpacaFillDTO {
   transaction_time: string;
 }
 
+export interface AlpacaOptionLifecycleActivityDTO {
+  id: string;
+  activity_type: string;
+  date: string;
+  symbol: string;
+  qty: number;
+  net_amount: number;
+  price: number | null;
+  status: string;
+  description: string;
+}
+
 export interface AlpacaPortfolioEquityPointDTO { timestamp: number; equity: number; }
 
 export interface AlpacaOverviewDTO {
@@ -104,6 +116,9 @@ export interface AlpacaOverviewDTO {
   fillHistoryComplete?: boolean;
   fillHistoryError?: string;
   orderHistoryComplete?: boolean;
+  optionLifecycleActivities?: AlpacaOptionLifecycleActivityDTO[];
+  optionLifecycleHistoryComplete?: boolean;
+  optionLifecycleHistoryError?: string;
   error?: string;
 }
 
