@@ -55,6 +55,107 @@ export interface BacktestConfig {
     oversold: number;
     overbought: number;
   };
+  /** Optional per-execution friction and commission assumptions. Defaults to 5 bps on entry and exit. */
+  costModel?: BacktestCostModelInput | BacktestCostModel;
+}
+
+export interface BacktestCostModel {
+  version: 1;
+  /** Combined spread, slippage and market-impact allowance applied to the entry notional. */
+  entryCostBps: number;
+  /** Combined spread, slippage and market-impact allowance applied to each exit notional. */
+  exitCostBps: number;
+  /** Commission charged per share on each execution leg. */
+  commissionPerShare: number;
+  /** Minimum commission charged on each execution leg. */
+  minimumCommissionPerOrder: number;
+}
+
+export type BacktestCostModelInput = Partial<Omit<BacktestCostModel, 'version'>>;
+
+export const DEFAULT_BACKTEST_COST_MODEL: BacktestCostModel = Object.freeze({
+  version: 1,
+  entryCostBps: 5,
+  exitCostBps: 5,
+  commissionPerShare: 0,
+  minimumCommissionPerOrder: 0,
+});
+
+export function resolveBacktestCostModel(input?: BacktestCostModelInput): BacktestCostModel {
+  const resolved: BacktestCostModel = {
+    ...DEFAULT_BACKTEST_COST_MODEL,
+    ...(input || {}),
+    version: 1,
+  };
+  const bpsAreValid = [resolved.entryCostBps, resolved.exitCostBps]
+    .every(value => Number.isFinite(value) && value >= 0 && value <= 1_000);
+  const commissionsAreValid = [resolved.commissionPerShare, resolved.minimumCommissionPerOrder]
+    .every(value => Number.isFinite(value) && value >= 0 && value <= 1_000);
+  if (!bpsAreValid || !commissionsAreValid) {
+    throw new Error('Backtest cost model values must be finite, non-negative, and within supported bounds.');
+  }
+  return resolved;
+}
+
+export interface BacktestCostBreakdown {
+  entryCost: number;
+  partialExitCosts: number[];
+  finalExitCost: number;
+  totalCost: number;
+}
+
+function calculateExecutionCost(
+  price: number,
+  quantity: number,
+  costBps: number,
+  model: BacktestCostModel,
+): number {
+  const absoluteQuantity = Math.abs(quantity);
+  if (absoluteQuantity <= 0) return 0;
+  if (!Number.isFinite(price) || price < 0 || !Number.isFinite(absoluteQuantity)) {
+    throw new Error('Backtest execution cost requires a finite non-negative price and quantity.');
+  }
+  const notional = Math.abs(price) * absoluteQuantity;
+  const friction = notional * costBps / 10_000;
+  const commission = Math.max(
+    model.minimumCommissionPerOrder,
+    absoluteQuantity * model.commissionPerShare,
+  );
+  return Number((friction + commission).toFixed(2));
+}
+
+/**
+ * Calculates costs per simulated execution leg. Partial exits are charged as
+ * separate fills, and a position marked open at the end of the data window
+ * includes an estimated exit cost at its final mark.
+ */
+export function calculateBacktestCostBreakdown(input: {
+  entryPrice: number;
+  entryQuantity: number;
+  partialExits?: Array<{ price: number; quantity: number }>;
+  finalExitPrice: number;
+  finalExitQuantity: number;
+}, modelInput: BacktestCostModelInput = {}): BacktestCostBreakdown {
+  const model = resolveBacktestCostModel(modelInput);
+  const entryCost = calculateExecutionCost(
+    input.entryPrice,
+    input.entryQuantity,
+    model.entryCostBps,
+    model,
+  );
+  const partialExitCosts = (input.partialExits || []).map(exit =>
+    calculateExecutionCost(exit.price, exit.quantity, model.exitCostBps, model)
+  );
+  const finalExitCost = calculateExecutionCost(
+    input.finalExitPrice,
+    input.finalExitQuantity,
+    model.exitCostBps,
+    model,
+  );
+  const totalCost = Number((
+    entryCost + partialExitCosts.reduce((sum, cost) => sum + cost, 0) + finalExitCost
+  ).toFixed(2));
+  return { entryCost, partialExitCosts, finalExitCost, totalCost };
 }
 
 export interface SimulatedTrade {
@@ -138,6 +239,10 @@ export function runBacktest(
   candles: Candle[],
   config: BacktestConfig
 ): BacktestResult {
+  const effectiveConfig: BacktestConfig = {
+    ...config,
+    costModel: resolveBacktestCostModel(config.costModel),
+  };
   const {
     symbol,
     timeframe,
@@ -145,7 +250,7 @@ export function runBacktest(
     initialBalance = 10000,
     riskPerTradePct = 1.0,
     minQualityScore = 55,
-  } = config;
+  } = effectiveConfig;
 
   if (!candles || candles.length < 30) {
     const emptyMetrics = computeMetrics([], { initialBalance });
@@ -176,7 +281,7 @@ export function runBacktest(
 
   const strategyMode: BacktestStrategyMode = config.strategyMode || 'trullas_divergence';
   if (strategyMode !== 'trullas_divergence') {
-    return runTosStrategyBacktest(candles, { ...config, strategyMode });
+    return runTosStrategyBacktest(candles, { ...effectiveConfig, strategyMode });
   }
 
   const indicators = calculateIndicators(candles);
@@ -355,10 +460,18 @@ export function runBacktest(
             Math.max(1, activeTrade.quantity)
           ).toFixed(2)
         );
-        // Consistent 10 bps (0.10%) round-trip spread/slippage cost model
         const notional = Math.max(0, activeTrade.entryPrice * activeTrade.quantity);
-        const feeAndSlippageDollars = Number((notional * 0.001).toFixed(2));
-        const feeDragPct = notional > 0 ? Number(((feeAndSlippageDollars / notional) * 100).toFixed(3)) : 0;
+        const costBreakdown = calculateBacktestCostBreakdown({
+          entryPrice: activeTrade.entryPrice,
+          entryQuantity: activeTrade.quantity,
+          partialExits: activeTrade.partialExecutions,
+          finalExitPrice: exitPrice,
+          finalExitQuantity: activeTrade.remainingQuantity,
+        }, effectiveConfig.costModel);
+        const feeAndSlippageDollars = costBreakdown.totalCost;
+        const feeDragPct = notional > 0
+          ? Number(((feeAndSlippageDollars / notional) * 100).toFixed(3))
+          : 0;
         const netPnl = Number((grossPnl - feeAndSlippageDollars).toFixed(2));
         const returnPct = Number(
           ((netPnl / Math.max(1, notional)) * 100).toFixed(2)
@@ -403,8 +516,7 @@ export function runBacktest(
           rulesFired: buildRulesFiredTags(activeTrade.setup, config),
         });
 
-        const entryFee = Number((feeAndSlippageDollars / 2).toFixed(2));
-        let exitFeeRemaining = Number((feeAndSlippageDollars - entryFee).toFixed(2));
+        const entryFee = costBreakdown.entryCost;
         executions.push({
           id: `exec-${tradeCounter}-entry`,
           accountId: 'trullas-backtest-acc',
@@ -417,10 +529,7 @@ export function runBacktest(
           source: 'sync',
         });
         activeTrade.partialExecutions.forEach((pe, peIdx) => {
-          const legFee = Number(
-            (exitFeeRemaining * (pe.quantity / Math.max(1, activeTrade!.quantity))).toFixed(2)
-          );
-          exitFeeRemaining = Number((exitFeeRemaining - legFee).toFixed(2));
+          const legFee = costBreakdown.partialExitCosts[peIdx] || 0;
           executions.push({
             id: `exec-${tradeCounter}-tp1-${peIdx}`,
             accountId: 'trullas-backtest-acc',
@@ -440,7 +549,7 @@ export function runBacktest(
           side: isLong ? 'sell' : 'buy',
           quantity: activeTrade.remainingQuantity,
           price: Number(exitPrice.toFixed(2)),
-          fee: exitFeeRemaining,
+          fee: costBreakdown.finalExitCost,
           executedAt: new Date(curCandle.timestamp).toISOString(),
           source: 'sync',
         });
@@ -489,8 +598,14 @@ export function runBacktest(
           if (quantity < 1) quantity = 1;
 
           const maxSharesByCapital = Math.floor((initialBalance * 0.4) / entryPrice);
-          if (maxSharesByCapital > 0 && quantity > maxSharesByCapital) {
-            quantity = maxSharesByCapital;
+          if (maxSharesByCapital < 1) {
+            pendingSetups.splice(pIdx, 1);
+            continue;
+          }
+          quantity = Math.min(quantity, maxSharesByCapital);
+          if (quantity < 1) {
+            pendingSetups.splice(pIdx, 1);
+            continue;
           }
 
           activeTrade = {
@@ -532,8 +647,17 @@ export function runBacktest(
       (activeTrade.partialGrossPnl + priceDiff * activeTrade.remainingQuantity).toFixed(2)
     );
     const notional = Math.max(0, activeTrade.entryPrice * activeTrade.quantity);
-    const feeAndSlippageDollars = Number((notional * 0.0005).toFixed(2));
-    const feeDragPct = notional > 0 ? Number(((feeAndSlippageDollars / notional) * 100).toFixed(3)) : 0;
+    const costBreakdown = calculateBacktestCostBreakdown({
+      entryPrice: activeTrade.entryPrice,
+      entryQuantity: activeTrade.quantity,
+      partialExits: activeTrade.partialExecutions,
+      finalExitPrice: exitPrice,
+      finalExitQuantity: activeTrade.remainingQuantity,
+    }, effectiveConfig.costModel);
+    const feeAndSlippageDollars = costBreakdown.totalCost;
+    const feeDragPct = notional > 0
+      ? Number(((feeAndSlippageDollars / notional) * 100).toFixed(3))
+      : 0;
     const netPnl = Number((grossPnl - feeAndSlippageDollars).toFixed(2));
     const returnPct = Number(
       ((netPnl / Math.max(1, notional)) * 100).toFixed(2)
@@ -628,7 +752,7 @@ export function runBacktest(
     symbol,
     timeframe,
     range,
-    config,
+    config: effectiveConfig,
     candleCount: candles.length,
     startDate: candles[0]?.dateStr || '',
     endDate: candles[candles.length - 1]?.dateStr || '',
@@ -659,6 +783,11 @@ function runTosStrategyBacktest(
   candles: Candle[],
   config: BacktestConfig & { strategyMode: Exclude<BacktestStrategyMode, 'trullas_divergence'> }
 ): BacktestResult {
+  const costModel = resolveBacktestCostModel(config.costModel);
+  const resolvedConfig: BacktestConfig & { strategyMode: Exclude<BacktestStrategyMode, 'trullas_divergence'> } = {
+    ...config,
+    costModel,
+  };
   const {
     symbol,
     timeframe,
@@ -666,7 +795,7 @@ function runTosStrategyBacktest(
     initialBalance = 10000,
     riskPerTradePct = 1.0,
     strategyMode,
-  } = config;
+  } = resolvedConfig;
 
   const closes = candles.map((c) => c.close);
   const ema8 = calculateEMA(closes, 8);
@@ -750,11 +879,11 @@ function runTosStrategyBacktest(
         (signal.direction === 'long' ? entryPrice + stopDistance * signal.tp2Mult : entryPrice - stopDistance * signal.tp2Mult).toFixed(2)
       );
       const riskDollars = (initialBalance * riskPerTradePct) / 100;
-      let quantity = Math.max(1, Math.floor(riskDollars / stopDistance));
+      let quantity = Math.floor(riskDollars / stopDistance);
       const maxSharesByCapital = Math.floor((initialBalance * 0.4) / entryPrice);
-      if (maxSharesByCapital > 0 && quantity > maxSharesByCapital) {
-        quantity = maxSharesByCapital;
-      }
+      if (maxSharesByCapital < 1) continue;
+      quantity = Math.min(quantity, maxSharesByCapital);
+      if (quantity < 1) continue;
 
       activeTrade = {
         setupType: signal.setupType,
@@ -868,9 +997,17 @@ function runTosStrategyBacktest(
           ).toFixed(2)
         );
         const notional = Math.max(0, activeTrade.entryPrice * activeTrade.quantity);
-        const feeAndSlippageDollars = Number((notional * 0.001).toFixed(2));
-        const feeDragPct =
-          notional > 0 ? Number(((feeAndSlippageDollars / notional) * 100).toFixed(3)) : 0;
+        const costBreakdown = calculateBacktestCostBreakdown({
+          entryPrice: activeTrade.entryPrice,
+          entryQuantity: activeTrade.quantity,
+          partialExits: activeTrade.partialExecutions,
+          finalExitPrice: exitPrice,
+          finalExitQuantity: activeTrade.remainingQuantity,
+        }, costModel);
+        const feeAndSlippageDollars = costBreakdown.totalCost;
+        const feeDragPct = notional > 0
+          ? Number(((feeAndSlippageDollars / notional) * 100).toFixed(3))
+          : 0;
         const netPnl = Number((grossPnl - feeAndSlippageDollars).toFixed(2));
         const returnPct = Number(((netPnl / Math.max(1, notional)) * 100).toFixed(2));
         const realizedR =
@@ -913,8 +1050,7 @@ function runTosStrategyBacktest(
           rulesFired: activeTrade.rulesFired,
         });
 
-        const entryFee = Number((feeAndSlippageDollars / 2).toFixed(2));
-        let exitFeeRemaining = Number((feeAndSlippageDollars - entryFee).toFixed(2));
+        const entryFee = costBreakdown.entryCost;
         executions.push({
           id: `exec-${tradeCounter}-entry`,
           accountId: 'trullas-backtest-acc',
@@ -927,10 +1063,7 @@ function runTosStrategyBacktest(
           source: 'sync',
         });
         activeTrade.partialExecutions.forEach((pe, peIdx) => {
-          const legFee = Number(
-            (exitFeeRemaining * (pe.quantity / Math.max(1, activeTrade!.quantity))).toFixed(2)
-          );
-          exitFeeRemaining = Number((exitFeeRemaining - legFee).toFixed(2));
+          const legFee = costBreakdown.partialExitCosts[peIdx] || 0;
           executions.push({
             id: `exec-${tradeCounter}-tp1-${peIdx}`,
             accountId: 'trullas-backtest-acc',
@@ -950,7 +1083,7 @@ function runTosStrategyBacktest(
           side: isLong ? 'sell' : 'buy',
           quantity: activeTrade.remainingQuantity,
           price: Number(exitPrice.toFixed(2)),
-          fee: exitFeeRemaining,
+          fee: costBreakdown.finalExitCost,
           executedAt: new Date(cur.timestamp).toISOString(),
           source: 'sync',
         });
@@ -1039,8 +1172,17 @@ function runTosStrategyBacktest(
       (activeTrade.partialGrossPnl + priceDiff * activeTrade.remainingQuantity).toFixed(2)
     );
     const notional = Math.max(0, activeTrade.entryPrice * activeTrade.quantity);
-    const feeAndSlippageDollars = Number((notional * 0.0005).toFixed(2));
-    const feeDragPct = notional > 0 ? Number(((feeAndSlippageDollars / notional) * 100).toFixed(3)) : 0;
+    const costBreakdown = calculateBacktestCostBreakdown({
+      entryPrice: activeTrade.entryPrice,
+      entryQuantity: activeTrade.quantity,
+      partialExits: activeTrade.partialExecutions,
+      finalExitPrice: exitPrice,
+      finalExitQuantity: activeTrade.remainingQuantity,
+    }, effectiveConfig.costModel);
+    const feeAndSlippageDollars = costBreakdown.totalCost;
+    const feeDragPct = notional > 0
+      ? Number(((feeAndSlippageDollars / notional) * 100).toFixed(3))
+      : 0;
     const netPnl = Number((grossPnl - feeAndSlippageDollars).toFixed(2));
     const returnPct = Number(((netPnl / Math.max(1, notional)) * 100).toFixed(2));
     const realizedR =
