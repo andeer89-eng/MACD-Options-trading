@@ -43,7 +43,7 @@ The manifest stores digests and metadata, not the raw broker or market-data payl
 
 ## Replay snapshot
 
-Each evaluated STOCK cycle stores its sanitized, versioned configuration, exact validated daily candles, whitelisted broker risk inputs, market-health input, and evaluation timestamps in immutable Firestore chunks. The owner-authenticated replay-input endpoint is documented in `docs/shadow-replay-snapshots.md`. The snapshot is integrity-verified on write/read. STOCK uses strategy version SERVER_STOCK_SHADOW_V2, which records ordered per-symbol success/error outcomes, exact candle validation/fetch timestamps, and evaluation clocks.
+Each evaluated STOCK cycle stores its sanitized, versioned configuration, exact validated daily candles, whitelisted broker risk inputs, market-health input, and evaluation timestamps in immutable Firestore chunks. The owner-authenticated replay-input endpoint is documented in `docs/shadow-replay-snapshots.md`. The snapshot is integrity-verified on write/read. STOCK V3 records ordered per-symbol success/error outcomes, exact raw Yahoo candle responses, candle validation/fetch timestamps, and evaluation clocks. V2 remains supported for historical replay and continues to use the previously stored filtered candle arrays.
 
 ## Known validation boundary
 
@@ -59,4 +59,4 @@ Yahoo Finance is treated as a non-contractual market-data source. The conservati
 
 ## Deterministic replay
 
-STOCK now supports owner-authenticated read-only verification at `GET /api/alpaca/bot/cycles/STOCK/shadow/{runId}/replay/verify`. Replay rebuilds indicators and candidates from the recorded closed candles, broker snapshot, market-health input and captured evaluation times. The legacy Alpaca position/session projection now accepts an explicit as-of time. HTTP 200 means the canonical result digest matches; HTTP 409 means it differs.
+STOCK supports owner-authenticated read-only verification at `GET /api/alpaca/bot/cycles/STOCK/shadow/{runId}/replay/verify`. V3 replay re-runs candle filtering from the raw provider response, then rebuilds indicators and candidates from the broker snapshot, market-health input and captured evaluation times. Historical V2 snapshots remain replayable. The legacy Alpaca position/session projection now accepts an explicit as-of time. HTTP 200 means the canonical result digest matches; HTTP 409 means it differs.
