@@ -63,7 +63,7 @@ test('release assessment keeps fixture-backed and unverified live gates partial 
 test('release assessment fails safety when either bot is armed or execution master gate is enabled', () => {
   const armed = completeInputs();
   armed.deployment.botExecutionEnabled = true;
-  armed.ownerControl.optionBotEnabled = true;
+  armed.ownerControl!.optionBotEnabled = true;
   const report = evaluatePaperProductionReleaseGate(armed);
   assert.equal(report.gates.find(gate => gate.id === 'SAFETY')?.status, 'FAIL');
   assert.equal(report.releaseReady, false);
