@@ -199,3 +199,56 @@ test('flags an underlying trade without its option lifecycle sibling', () => {
   assert.equal(group.classification, 'UNDERLYING_TRADE_ONLY');
   assert.equal(group.requiresFollowUp, true);
 });
+
+
+test('classifies index exercise plus OPCSH as cash settlement without inventing OPTRD', () => {
+  const [group] = classifyOptionLifecycleActivities([
+    event({
+      activityId: 'spx-cash-exercise',
+      activityType: 'OPEXC',
+      symbol: 'SPXW261120C06000000',
+      qty: -1,
+      date: '2026-11-20',
+    }),
+    event({
+      activityId: 'spx-cash-exercise',
+      activityType: 'OPCSH',
+      symbol: '',
+      qty: 0,
+      netAmount: 5_000,
+      date: '2026-11-21',
+      description: 'Index option cash settlement',
+    }),
+  ]);
+  assert.equal(group.classification, 'CASH_SETTLEMENT');
+  assert.equal(group.optionEvents.length, 1);
+  assert.equal(group.cashSettlements.length, 1);
+  assert.equal(group.underlyingTrades.length, 0);
+  assert.equal(group.cashDelta, 5_000);
+  assert.equal(group.requiresFollowUp, true);
+  assert.equal(group.accountingApplied, false);
+});
+
+test('classifies index assignment plus OPCSH as cash settlement ahead of pending share delivery', () => {
+  const [group] = classifyOptionLifecycleActivities([
+    event({
+      activityId: 'spx-cash-assignment',
+      activityType: 'OPASN',
+      symbol: 'SPXW261120P06000000',
+      qty: 1,
+      date: '2026-11-20',
+    }),
+    event({
+      activityId: 'spx-cash-assignment',
+      activityType: 'OPCSH',
+      symbol: '',
+      qty: 0,
+      netAmount: -5_000,
+      date: '2026-11-21',
+      description: 'Index option cash settlement',
+    }),
+  ]);
+  assert.equal(group.classification, 'CASH_SETTLEMENT');
+  assert.equal(group.cashSettlements.length, 1);
+  assert.equal(group.underlyingTrades.length, 0);
+});
