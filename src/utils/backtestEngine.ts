@@ -57,6 +57,8 @@ export interface BacktestConfig {
   };
   /** Optional per-execution friction and commission assumptions. Defaults to 5 bps on entry and exit. */
   costModel?: BacktestCostModelInput | BacktestCostModel;
+  /** Zero-based candle index; entries before this bar are suppressed, while earlier bars remain available for indicator warm-up. */
+  evaluationStartIndex?: number;
 }
 
 export interface BacktestCostModel {
@@ -239,6 +241,11 @@ export function runBacktest(
   candles: Candle[],
   config: BacktestConfig
 ): BacktestResult {
+  if (config.evaluationStartIndex !== undefined &&
+      (!Number.isInteger(config.evaluationStartIndex) || config.evaluationStartIndex < 0 ||
+       config.evaluationStartIndex > candles.length)) {
+    throw new Error('Backtest evaluationStartIndex must be a zero-based integer within the candle series.');
+  }
   const effectiveConfig: BacktestConfig = {
     ...config,
     costModel: resolveBacktestCostModel(config.costModel),
@@ -328,7 +335,7 @@ export function runBacktest(
   }
   const pendingSetups: PendingSetup[] = [];
 
-  for (let i = 25; i < candles.length; i++) {
+  for (let i = Math.max(25, effectiveConfig.evaluationStartIndex ?? 0); i < candles.length; i++) {
     const curCandle = candles[i];
     const prevCandle = candles[i - 1];
 
@@ -860,7 +867,8 @@ function runTosStrategyBacktest(
   let activeTrade: ActiveTosTrade | null = null;
   let pendingEntry: PendingTosEntry | null = null;
 
-  const startIdx = strategyMode === 'stacked_ema_pullback' ? 50 : 35;
+  const strategyWarmup = strategyMode === 'stacked_ema_pullback' ? 50 : 35;
+  const startIdx = Math.max(strategyWarmup, resolvedConfig.evaluationStartIndex ?? 0);
 
   for (let i = startIdx; i < n; i++) {
     const cur = candles[i];
