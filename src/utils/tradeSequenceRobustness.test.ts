@@ -86,6 +86,22 @@ test('sequence permutation isolates order risk while preserving the original tra
     report.sequencePermutation.medianMaxDrawdownPct);
 });
 
+test('zero seed remains deterministic and arithmetic overflow is rejected', () => {
+  const input = {
+    closedTradeNetPnls: [25, -10, 30, -5],
+    initialBalance: 1_000,
+    options: { iterations: 100, randomSeed: 0 },
+  };
+  assert.deepEqual(runTradeSequenceRobustness(input), runTradeSequenceRobustness(input));
+  assert.equal(runTradeSequenceRobustness(input).sample.randomSeed, 0);
+
+  assert.throws(() => runTradeSequenceRobustness({
+    closedTradeNetPnls: [1e308, 1e308],
+    initialBalance: 1_000,
+    options: { iterations: 100 },
+  }), /finite arithmetic bounds/);
+});
+
 test('trade-sequence robustness rejects malformed data and excessive computation settings', () => {
   assert.throws(() => runTradeSequenceRobustness({
     closedTradeNetPnls: [],
