@@ -144,7 +144,7 @@ test('CSCV rejects incomplete trial libraries, unsynchronized data and malformed
     sliceCount: 4,
     allTrialsIncluded: true,
     observationsSynchronized: true,
-    minimumObservationsPerSlice: 100,
+    minimumObservationsPerSlice: 0,
   }), /minimumObservationsPerSlice/);
 });
 
