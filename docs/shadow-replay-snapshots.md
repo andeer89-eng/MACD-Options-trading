@@ -45,3 +45,10 @@ STOCK deterministic replay verification is available at `GET /api/alpaca/bot/cyc
 
 
 OPTION strategy V2 also includes profit-target/expiry exit proposals and both proposed-portfolio and single-trade short-put risk gates. Exit proposals remain informational; they do not cancel orders or close positions.
+
+
+## STOCK replay input hardening
+
+New STOCK runs use strategy version `SERVER_STOCK_SHADOW_V3` and store the raw Yahoo candle arrays rather than only the filtered closed-candle arrays. Replay re-runs the exact closed-bar/OHLC/ordering validation against each raw array and its captured validation timestamp, and checks rejected-data outcomes. Historical STOCK V2 snapshots remain supported using their original validated-candle format. The authenticated replay endpoint accepts both versions; V1 snapshots remain unsupported.
+
+The journal now binds the stored record source, result source, snapshot strategy version and input-manifest strategy version. Writes fail closed if those identities disagree; reads and replay verification repeat the check before evaluating inputs.
