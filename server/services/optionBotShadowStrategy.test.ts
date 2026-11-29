@@ -453,17 +453,8 @@ test('OPTION shadow requires an A+ TradingWarz setup when market health is CAUTI
 
 
 test('OPTION shadow applies the learned Active Memory delta ceiling and replays the exact policy', async () => {
-  const strongSetup = {
-    pattern: 'BULLISH_GOLDEN_ZONE',
-    patternLabel: 'Bullish Golden Zone',
-    setupGrade: 'A+',
-    recommendedPutStrike: 95,
-    probabilityOfProfitPercent: 90,
-  } as ReturnType<typeof analyzeTradingWarzSetup>;
   const strategy = createTestStrategy({
     getOverview: async () => overview(),
-    analyzeTradingWarzSetup: () => strongSetup,
-    analyzeMarketStructuralContext: () => null,
     getOptionContracts: async () => [contract],
     getOptionSnapshots: async () => ({ feed: 'opra', fetchedAt, snapshots: [quote] }),
     getMarketHealth: async () => null,
@@ -472,7 +463,6 @@ test('OPTION shadow applies the learned Active Memory delta ceiling and replays 
   const evaluated = await strategy.evaluate({
     symbols: ['AAPL'],
     targetDelta: 0.14,
-    tradingWarzStrictFilter: true,
     activeMemory: {
       calibratedMaxDelta: 0.10,
       learningIterations: 8,
