@@ -42,6 +42,7 @@ test('Deflated Sharpe Ratio reports non-excess kurtosis and a multiple-testing t
     selectedStrategyReturns: returns,
     trialSharpeEstimates: trialSharpes,
     effectiveIndependentTrialCount: 6,
+    options: { minimumTrialsForSufficiency: 6 },
   });
 
   assert.equal(report.method, 'BAILEY_LOPEZ_DE_PRADO_DEFLATED_SHARPE_RATIO');
@@ -66,7 +67,7 @@ test('DSR deflates the selected Sharpe more as effective independent trials incr
   const returns = sampleReturns();
   const selectedSharpe = sampleSharpe(returns);
   const trialSharpes = Array.from({ length: 20 }, (_, index) =>
-    selectedSharpe + (index - 9.5) * 0.025
+    selectedSharpe + (index - 10) * 0.025
   );
   const fewerTrials = calculateDeflatedSharpeRatio({
     selectedStrategyReturns: returns,
