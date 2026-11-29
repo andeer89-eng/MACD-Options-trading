@@ -159,6 +159,58 @@ test('allocates premium across opening orders in FIFO order and returns the weig
   assert.deepEqual(result[0].allocations.map(row => row.premiumAmount), [200, 300]);
 });
 
+test('previews sale proceeds for short call assignment and long put exercise', () => {
+  const shortCall = lifecycleGroup({
+    id: 'short-call-sale',
+    type: 'OPASN',
+    symbol: 'AAPL261218C00200000',
+    qty: 1,
+    underlyingQty: -100,
+    strike: 200,
+    cashDelta: 20_000,
+  });
+  const longPut = lifecycleGroup({
+    id: 'long-put-sale',
+    type: 'OPEXC',
+    symbol: 'AAPL261218P00150000',
+    qty: -1,
+    underlyingQty: -100,
+    strike: 150,
+    cashDelta: 15_000,
+  });
+  const result = buildOptionLifecycleSettlementPreview({
+    groups: [shortCall, longPut],
+    orders: [
+      optionOrder({
+        id: 'short-call-open',
+        symbol: 'AAPL261218C00200000',
+        side: 'sell',
+        qty: 1,
+        price: 2,
+        at: '2026-11-18T15:00:00Z',
+      }),
+      optionOrder({
+        id: 'long-put-open',
+        symbol: 'AAPL261218P00150000',
+        side: 'buy',
+        qty: 1,
+        price: 5,
+        at: '2026-11-18T15:00:00Z',
+      }),
+    ],
+    fills: [],
+    ...completeHistory,
+  });
+  assert.equal(result[0].status, 'PREVIEW_READY');
+  assert.equal(result[0].premiumCashDelta, 200);
+  assert.equal(result[0].effectiveUnderlyingPrice, 202);
+  assert.equal(result[0].combinedCashDeltaPreview, 20_200);
+  assert.equal(result[1].status, 'PREVIEW_READY');
+  assert.equal(result[1].premiumCashDelta, -500);
+  assert.equal(result[1].effectiveUnderlyingPrice, 145);
+  assert.equal(result[1].combinedCashDeltaPreview, 14_500);
+});
+
 test('uses fill activities when the fill quantities reconcile to the broker order', () => {
   const group = lifecycleGroup({
     type: 'OPEXC',
