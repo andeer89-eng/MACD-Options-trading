@@ -236,8 +236,15 @@ export function runTradeSequenceRobustness(input: {
     throw new Error('Trade-sequence robustness equityThresholdPct must be between 0 and 100.');
   }
 
-  const equityThreshold = input.initialBalance * equityThresholdPct / 100;
+  const equityThreshold = input.initialBalance * (equityThresholdPct / 100);
   const totalHistoricalNetPnl = tradePnls.reduce((sum, value) => sum + value, 0);
+  const sumOfAbsoluteTradePnls = tradePnls.reduce((sum, value) => sum + Math.abs(value), 0);
+  if (!Number.isFinite(equityThreshold) ||
+      !Number.isFinite(totalHistoricalNetPnl) ||
+      !Number.isFinite(sumOfAbsoluteTradePnls) ||
+      !Number.isFinite(input.initialBalance + sumOfAbsoluteTradePnls)) {
+    throw new Error('Trade-sequence robustness inputs exceed finite arithmetic bounds.');
+  }
   const random = createSeededRandom(randomSeed);
   const tradeBootstrapPaths: PathMetrics[] = [];
   const blockBootstrapPaths: PathMetrics[] = [];
