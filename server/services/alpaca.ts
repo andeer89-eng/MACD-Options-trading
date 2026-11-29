@@ -521,7 +521,7 @@ export function createAlpacaService(options: AlpacaServiceOptions = {}) {
         if (!id || !activityType || !date) continue;
         // Alpaca intentionally reuses an activity ID for paired OPASN/OPEXC + OPTRD rows.
         // Include type/date/symbol so sibling records are retained while page duplicates are removed.
-        const activityKey = [id, activityType, date, symbol].join('|');
+        const activityKey = [id, activityType].join('|');
         if (seenActivityKeys.has(activityKey)) continue;
         seenActivityKeys.add(activityKey);
         items.push(row);
