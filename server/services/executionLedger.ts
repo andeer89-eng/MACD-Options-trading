@@ -1271,7 +1271,7 @@ export function createExecutionLedger(options: ExecutionLedgerOptions) {
     const ownerKey = createHash('sha256').update(ownerId).digest('hex');
     const eventCollection = `alpacaOptionLifecycleEvents_${ownerKey}`;
     const syncCollection = `alpacaOptionLifecycleSyncRuns_${ownerKey}`;
-    const allowedTypes = new Set(['OPASN', 'OPEXC', 'OPEXP', 'OPTRD']);
+    const allowedTypes = new Set(['OPASN', 'OPEXC', 'OPEXP', 'OPTRD', 'OPCA', 'OPCSH']);
     const normalized = new Map<string, Record<string, unknown>>();
 
     for (const raw of input.activities) {
@@ -1285,14 +1285,16 @@ export function createExecutionLedger(options: ExecutionLedgerOptions) {
       const status = String(raw?.status || '').trim();
       const description = String(raw?.description || '').slice(0, 500);
       if (!activityId || activityId.length > 256 || !allowedTypes.has(activityType) ||
-          !Number.isFinite(Date.parse(date)) || !symbol || symbol.length > 32 ||
+          !Number.isFinite(Date.parse(date)) || (!symbol && activityType !== 'OPCSH') || symbol.length > 32 ||
           !Number.isFinite(qty) || !Number.isFinite(netAmount) ||
           (price !== null && (!Number.isFinite(price) || price < 0)) ||
           !status || status.length > 64) {
         throw new Error('Broker returned a malformed option lifecycle activity; refusing to persist it.');
       }
+      const activityKey = [activityId, activityType, date, symbol].join('|');
       const payload = {
-        schemaVersion: 1,
+        schemaVersion: 2,
+        activityKey,
         activityId,
         activityType,
         date,
@@ -1305,15 +1307,19 @@ export function createExecutionLedger(options: ExecutionLedgerOptions) {
         source: 'ALPACA_PAPER_ACCOUNT_ACTIVITY',
       };
       const eventDigest = digestShadowInput(payload);
-      const previous = normalized.get(activityId);
+      const previous = normalized.get(activityKey);
       if (previous && previous.eventDigest !== eventDigest) {
-        throw new ExecutionLedgerConflictError('Alpaca returned conflicting payloads for one option lifecycle activity ID.');
+        throw new ExecutionLedgerConflictError('Alpaca returned conflicting payloads for one option lifecycle activity key.');
       }
-      if (!previous) normalized.set(activityId, { ...payload, ownerId, eventDigest, firstObservedAt: fetchedAt });
+      if (!previous) normalized.set(activityKey, { ...payload, ownerId, eventDigest, firstObservedAt: fetchedAt });
     }
 
     const eventRows = [...normalized.values()].map((event) => ({
-      documentId: createHash('sha256').update(String(event.activityId)).digest('hex'),
+      // Keep the legacy ID for the primary option event so existing schema-v1
+      // records remain idempotent; OPTRD is a sibling row and gets its own key.
+      documentId: event.activityType === 'OPTRD'
+        ? createHash('sha256').update(String(event.activityKey)).digest('hex')
+        : createHash('sha256').update(String(event.activityId)).digest('hex'),
       event,
     }));
     let insertedCount = 0;
@@ -1351,7 +1357,25 @@ export function createExecutionLedger(options: ExecutionLedgerOptions) {
           const existingResponse = await request(`/${eventCollection}/${item.documentId}`);
           if (existingResponse.ok) {
             const existing = fromDocument(await existingResponse.json());
-            if (existing.eventDigest !== item.event.eventDigest ||
+            const legacyPayload = {
+              schemaVersion: 1,
+              activityId: item.event.activityId,
+              activityType: item.event.activityType,
+              date: item.event.date,
+              symbol: item.event.symbol,
+              qty: item.event.qty,
+              netAmount: item.event.netAmount,
+              price: item.event.price,
+              status: item.event.status,
+              description: item.event.description,
+              source: item.event.source,
+            };
+            const matchesLegacy = existing.schemaVersion === 1 &&
+              existing.eventDigest === digestShadowInput(legacyPayload);
+            const matchesCurrent = existing.schemaVersion === 2 &&
+              existing.eventDigest === item.event.eventDigest &&
+              existing.activityKey === item.event.activityKey;
+            if ((!matchesLegacy && !matchesCurrent) ||
                 existing.activityId !== item.event.activityId ||
                 existing.ownerId !== ownerId) {
               throw new ExecutionLedgerConflictError('An immutable Alpaca option lifecycle activity changed after it was first recorded.');
@@ -1449,8 +1473,25 @@ export function createExecutionLedger(options: ExecutionLedgerOptions) {
     for (let index = 0; index < events.length; index++) {
       const event = events[index];
       const documentId = String(body.documents?.[index]?.name || '').split('/').pop();
-      const payload = {
-        schemaVersion: event.schemaVersion,
+      const activityKey = String(event.activityKey || [
+        event.activityId, event.activityType, event.date, event.symbol,
+      ].join('|'));
+      const schemaVersion = Number(event.schemaVersion || 1);
+      const payload = schemaVersion === 1 ? {
+        schemaVersion: 1,
+        activityId: event.activityId,
+        activityType: event.activityType,
+        date: event.date,
+        symbol: event.symbol,
+        qty: event.qty,
+        netAmount: event.netAmount,
+        price: event.price,
+        status: event.status,
+        description: event.description,
+        source: event.source,
+      } : {
+        schemaVersion: 2,
+        activityKey,
         activityId: event.activityId,
         activityType: event.activityType,
         date: event.date,
@@ -1462,11 +1503,15 @@ export function createExecutionLedger(options: ExecutionLedgerOptions) {
         description: event.description,
         source: event.source,
       };
-      const expectedDocumentId = createHash('sha256').update(String(event.activityId || '')).digest('hex');
+      const expectedDocumentId = schemaVersion === 1 || event.activityType !== 'OPTRD'
+        ? createHash('sha256').update(String(event.activityId || '')).digest('hex')
+        : createHash('sha256').update(activityKey).digest('hex');
       if (event.ownerId !== ownerId || documentId !== expectedDocumentId ||
-          event.source !== 'ALPACA_PAPER_ACCOUNT_ACTIVITY' || event.eventDigest !== digestShadowInput(payload)) {
+          ![1, 2].includes(schemaVersion) || event.source !== 'ALPACA_PAPER_ACCOUNT_ACTIVITY' ||
+          event.eventDigest !== digestShadowInput(payload)) {
         throw new ExecutionLedgerUnavailableError('Option lifecycle event history failed immutable integrity verification.');
       }
+      event.activityKey = activityKey;
     }
     return { events, nextPageToken: body.nextPageToken || null };
   }
