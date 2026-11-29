@@ -86,6 +86,7 @@ export interface AlpacaFillDTO {
 export interface AlpacaOptionLifecycleActivityDTO {
   id: string;
   activity_type: string;
+  activity_sub_type?: string;
   date: string;
   symbol: string;
   qty: number;
