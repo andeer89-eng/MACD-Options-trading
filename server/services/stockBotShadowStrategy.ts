@@ -217,7 +217,7 @@ export function createStockBotShadowStrategy(deps: StockBotShadowDependencies) {
     });
     const replayInputs = buildShadowReplayInputs({
       assetClass: 'STOCK',
-      strategyVersion: 'SERVER_STOCK_SHADOW_V2',
+      strategyVersion: 'SERVER_STOCK_SHADOW_V3',
       capturedAt,
       config: configInput,
       brokerSnapshot: brokerSnapshotInput,
