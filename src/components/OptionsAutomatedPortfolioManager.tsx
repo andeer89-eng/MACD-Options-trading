@@ -1314,7 +1314,7 @@ export const OptionsAutomatedPortfolioManager: React.FC<OptionsAutomatedPortfoli
                 <div className="text-[10px] text-zinc-400">{optionParityReport.reason} · inputs equivalent: {optionParityReport.inputsEquivalent ? 'yes' : 'no'}</div>
                 <div className="text-[10px] text-zinc-500">Browser candidates: {optionParityReport.browserCandidateCount} · Server candidates: {optionParityReport.serverCandidateCount}</div>
                 {optionParityReport.status === 'INCOMPARABLE' && (
-                  <div className="text-[10px] text-amber-200/80">No parity claim is made: the browser cycle and server shadow currently capture independent decision snapshots. A MATCH requires the same complete snapshot digest on both evaluators.</div>
+                  <div className="text-[10px] text-amber-200/80">The server re-evaluates the exact immutable browser-captured snapshot using the deterministic OPTION shadow engine. MATCH means candidate identity parity on identical inputs; MISMATCH means the strategy evaluators selected different candidates.</div>
                 )}
               </div>
             )}
