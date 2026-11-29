@@ -134,7 +134,7 @@ function utcDayStart(value: string): number | null {
 
 function utcDate(value: string): string | null {
   const rawDate = String(value || '').slice(0, 10);
-  if (!/^\\d{4}-\\d{2}-\\d{2}$/.test(rawDate) || utcDayStart(rawDate) === null) return null;
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(rawDate) || utcDayStart(rawDate) === null) return null;
   const parsed = Date.parse(value);
   return Number.isFinite(parsed) ? new Date(parsed).toISOString().slice(0, 10) : null;
 }
