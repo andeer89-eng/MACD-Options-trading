@@ -1,4 +1,4 @@
-# Single-fold STOCK walk-forward evaluation
+# STOCK walk-forward evaluation
 
 The research module `src/utils/walkForwardOptimizer.ts` adds a first, explicit train/validation/frozen-out-of-sample evaluator for the existing STOCK backtest modes.
 
@@ -39,6 +39,16 @@ The current training/validation ranking metric is net return percentage after th
 
 ## Explicit limitations
 
-This is one configured fold, not yet a rolling multi-fold walk-forward optimizer. It does not implement purged label construction, Deflated Sharpe Ratio, Probability of Backtest Overfitting, Monte Carlo/block bootstrap or parameter sensitivity. The drawdown summary is based on closed-trade P&L in exit-time order rather than intraday mark-to-market equity.
+The single-fold API evaluates one explicitly configured fold. The rolling API evaluates multiple disjoint OOS folds in chronological order; every later training window must start after the previous OOS window ends. Neither API yet implements purged label construction, Deflated Sharpe Ratio, Probability of Backtest Overfitting, Monte Carlo/block bootstrap or parameter sensitivity. Drawdown summaries are based on closed-trade P&L in exit-time order rather than intraday mark-to-market equity.
 
 The increment applies to the existing STOCK backtester. OCC option quote/IV modelling, option-specific fills, expiry, early exercise, assignment and cash settlement remain separate work.
+
+## Rolling multi-fold evaluation
+
+`runRollingWalkForwardOptimization` evaluates an ordered array of folds. Each fold repeats the train → validation → frozen-OOS process independently. The next fold's training period must begin after the previous fold's OOS end; only then may those previously observed OOS bars become historical input for the later fold.
+
+The report includes the selected candidate per fold and OOS-only aggregates for trade count, wins/losses, gross/net P&L, fixed-capital net return and per-fold closed-trade drawdown. It also reports how many folds met the configured minimum OOS trade count.
+
+The total OOS return is explicitly calculated as the sum of fold OOS net P&L divided by one fixed starting balance. It is not a compounded equity curve because each fold's underlying backtest is initialized separately. Drawdown is reported as the worst and mean fold drawdown, not as a continuous portfolio drawdown across folds.
+
+OOS metrics remain report-only and do not influence any fold's candidate selection.
