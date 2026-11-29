@@ -97,6 +97,20 @@ const REQUIRED_STRATEGY_WARMUP_BARS = 50;
 const REQUIRED_EMBARGO_BARS = 45;
 const MAX_CANDIDATES = 20;
 
+function resolveIntegerOption(
+  name: string,
+  value: number | undefined,
+  fallback: number,
+  minimum: number,
+  maximum: number,
+): number {
+  const resolved = value ?? fallback;
+  if (!Number.isInteger(resolved) || resolved < minimum || resolved > maximum) {
+    throw new Error(`Walk-forward ${name} must be an integer between ${minimum} and ${maximum}.`);
+  }
+  return resolved;
+}
+
 function validateWindow(name: string, window: WalkForwardIndexWindow, candleCount: number): void {
   if (!Number.isInteger(window?.startIndex) || !Number.isInteger(window?.endIndex) ||
       window.startIndex < 0 || window.endIndex < window.startIndex ||
@@ -118,7 +132,7 @@ function validateCandidates(candidates: WalkForwardCandidate[]): void {
     ids.add(id);
     const parameters = candidate.parameters || {};
     const allowedKeys = new Set(['strategyMode', 'targetMode', 'minQualityScore', 'rsiFilter']);
-    if (Object.keys(parameters as Record<string, unknown>).some(key => !allowedKeys.has(key))) {
+    if (Object.keys(parameters).some(key => !allowedKeys.has(key))) {
       throw new Error(`Walk-forward candidate ${id} attempts to override a non-optimizable backtest setting.`);
     }
     if (parameters.strategyMode !== undefined &&
@@ -267,18 +281,33 @@ export function runWalkForwardOptimization(input: {
     throw new Error('Walk-forward initialBalance must be a positive finite number.');
   }
   validateCandidates(candidates);
-  const warmupBars = Math.max(
+  const warmupBars = resolveIntegerOption(
+    'warmupBars',
+    input.options?.warmupBars,
     REQUIRED_STRATEGY_WARMUP_BARS,
-    Math.floor(input.options?.warmupBars ?? REQUIRED_STRATEGY_WARMUP_BARS),
+    REQUIRED_STRATEGY_WARMUP_BARS,
+    Math.min(candles.length, 10_000),
   );
-  const minimumClosedTrades = Math.max(0, Math.floor(input.options?.minimumClosedTrades ?? 3));
-  const validationShortlistSize = Math.max(
-    1,
-    Math.min(candidates.length, Math.floor(input.options?.validationShortlistSize ?? 3)),
-  );
-  const minimumOutOfSampleTrades = Math.max(
+  const minimumClosedTrades = resolveIntegerOption(
+    'minimumClosedTrades',
+    input.options?.minimumClosedTrades,
+    3,
     0,
-    Math.floor(input.options?.minimumOutOfSampleTrades ?? 5),
+    100_000,
+  );
+  const validationShortlistSize = Math.min(candidates.length, resolveIntegerOption(
+    'validationShortlistSize',
+    input.options?.validationShortlistSize,
+    3,
+    1,
+    MAX_CANDIDATES,
+  ));
+  const minimumOutOfSampleTrades = resolveIntegerOption(
+    'minimumOutOfSampleTrades',
+    input.options?.minimumOutOfSampleTrades,
+    5,
+    0,
+    100_000,
   );
   validateFold(fold, candles.length, warmupBars);
 
