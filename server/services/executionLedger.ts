@@ -1291,7 +1291,7 @@ export function createExecutionLedger(options: ExecutionLedgerOptions) {
           !status || status.length > 64) {
         throw new Error('Broker returned a malformed option lifecycle activity; refusing to persist it.');
       }
-      const activityKey = [activityId, activityType, date, symbol].join('|');
+      const activityKey = [activityId, activityType].join('|');
       const payload = {
         schemaVersion: 2,
         activityKey,
@@ -1473,9 +1473,7 @@ export function createExecutionLedger(options: ExecutionLedgerOptions) {
     for (let index = 0; index < events.length; index++) {
       const event = events[index];
       const documentId = String(body.documents?.[index]?.name || '').split('/').pop();
-      const activityKey = String(event.activityKey || [
-        event.activityId, event.activityType, event.date, event.symbol,
-      ].join('|'));
+      const activityKey = String(event.activityKey || [event.activityId, event.activityType].join('|'));
       const schemaVersion = Number(event.schemaVersion || 1);
       const payload = schemaVersion === 1 ? {
         schemaVersion: 1,
