@@ -132,6 +132,8 @@ export function evaluatePaperProductionReleaseGate(input: PaperReleaseGateInput)
     input.broker.accountAvailable;
 
   const ownerDisarmed = Boolean(input.ownerControl) &&
+    Number.isSafeInteger(input.ownerControl?.version) &&
+    Number(input.ownerControl?.version) >= 1 &&
     input.ownerControl?.stockBotEnabled === false &&
     input.ownerControl?.optionBotEnabled === false;
 
