@@ -8,11 +8,61 @@ import {
   alpacaPositionsToAutomatedPositions,
   alpacaPositionsToOptionsPositions,
   type AlpacaOverviewDTO,
+  type AlpacaOptionSettlementPreviewDTO,
 } from './alpacaJournalSync.ts';
 import { DEFAULT_SETTINGS } from './masterPlanCore.ts';
 import type { JournalEntry } from './tradeJournal.ts';
 import { initDefaultActiveMemory, ingestTradeEpisode } from './activeLearningEngine.ts';
 import { buildEntryMarketContextFromReport } from './entryMarketContext.ts';
+
+function makeSettlementPreview(input: {
+  activityId: string;
+  optionSymbol: string;
+  activityType: 'OPASN' | 'OPEXC';
+  optionPositionSide: 'LONG' | 'SHORT';
+  contracts: number;
+  underlyingShareDelta: number;
+  strikePrice: number;
+  underlyingExecutionPrice: number;
+  underlyingSymbol?: string;
+  openingPremiumPerShare: number;
+}): AlpacaOptionSettlementPreviewDTO {
+  const premiumAmount = input.contracts * input.openingPremiumPerShare * 100;
+  const premiumCashDelta = input.optionPositionSide === 'SHORT' ? premiumAmount : -premiumAmount;
+  const effectiveUnderlyingPrice = input.underlyingExecutionPrice -
+    Math.sign(input.underlyingShareDelta) * premiumCashDelta / Math.abs(input.underlyingShareDelta);
+  return {
+    activityId: input.activityId,
+    date: '2026-11-20',
+    optionSymbol: input.optionSymbol,
+    activityType: input.activityType,
+    optionPositionSide: input.optionPositionSide,
+    contracts: input.contracts,
+    underlyingSymbol: input.underlyingSymbol || 'AAPL',
+    underlyingShareDelta: input.underlyingShareDelta,
+    strikePrice: input.strikePrice,
+    underlyingExecutionPrice: input.underlyingExecutionPrice,
+    openingPremiumPerShare: input.openingPremiumPerShare,
+    premiumAmount,
+    premiumCashDelta,
+    effectiveUnderlyingPrice,
+    combinedCashDeltaPreview: input.underlyingShareDelta > 0
+      ? -input.underlyingShareDelta * input.underlyingExecutionPrice + premiumCashDelta
+      : Math.abs(input.underlyingShareDelta) * input.underlyingExecutionPrice + premiumCashDelta,
+    allocations: [{
+      openingOrderId: 'option-open-order',
+      contracts: input.contracts,
+      openingPremiumPerShare: input.openingPremiumPerShare,
+      premiumAmount,
+      pricingSource: 'ORDER_FILLED_AVG_PRICE',
+    }],
+    pricingSources: ['ORDER_FILLED_AVG_PRICE'],
+    status: 'PREVIEW_READY',
+    reasons: [],
+    feesIncluded: false,
+    accountingApplied: false,
+  };
+}
 
 describe('alpacaJournalSync pure logic & FIFO journal ledger mapping', () => {
   it('uses an injected as-of time for deterministic option position expiry and entry-date projections', () => {
@@ -1036,6 +1086,248 @@ describe('alpacaJournalSync pure logic & FIFO journal ledger mapping', () => {
     assert.equal(xomSkip.signalPrice, 118);
     assert.ok(xomSkip.reasons.some((r) => r.includes('Active Memory Guard')));
   });
+  it('posts a verified short PUT assignment to stock basis once and replays idempotently', () => {
+    const optionSymbol = 'AAPL261218P00150000';
+    const orders = [{
+      id: 'option-open-order',
+      symbol: optionSymbol,
+      asset_class: 'us_option',
+      side: 'sell' as const,
+      qty: 1,
+      filled_qty: 1,
+      filled_avg_price: 2,
+      type: 'limit',
+      time_in_force: 'day',
+      limit_price: 2,
+      stop_price: null,
+      status: 'filled',
+      submitted_at: '2026-11-19T14:00:00Z',
+      filled_at: '2026-11-19T14:00:05Z',
+    }];
+    const positions = [{
+      asset_id: 'aapl-assigned',
+      symbol: 'AAPL',
+      asset_class: 'us_equity',
+      qty: 100,
+      side: 'long' as const,
+      avg_entry_price: 150,
+      current_price: 151,
+      market_value: 15100,
+      cost_basis: 15000,
+      unrealized_pl: 100,
+      unrealized_plpc: 0.67,
+      change_today: 0,
+    }];
+    const lifecycle = [
+      {
+        id: 'assignment-short-put',
+        activity_type: 'OPASN',
+        date: '2026-11-20',
+        symbol: optionSymbol,
+        qty: 1,
+        net_amount: 0,
+        price: null,
+        status: 'executed',
+        description: 'Short put assignment',
+      },
+      {
+        id: 'assignment-short-put',
+        activity_type: 'OPTRD',
+        date: '2026-11-20',
+        symbol: 'AAPL',
+        qty: 100,
+        net_amount: -15000,
+        price: 150,
+        status: 'executed',
+        description: 'Underlying shares acquired',
+      },
+    ];
+    const preview = makeSettlementPreview({
+      activityId: 'assignment-short-put',
+      optionSymbol,
+      activityType: 'OPASN',
+      optionPositionSide: 'SHORT',
+      contracts: 1,
+      underlyingShareDelta: 100,
+      strikePrice: 150,
+      underlyingExecutionPrice: 150,
+      openingPremiumPerShare: 2,
+    });
+
+    const first = mapAlpacaOrdersToJournalEntries(
+      orders, positions, [], null, [], true, lifecycle, true, [preview], true,
+    );
+    const optionEntry = first.entries.find(entry => entry.symbol === optionSymbol);
+    const stockEntry = first.entries.find(entry => entry.symbol === 'AAPL');
+    assert.ok(optionEntry);
+    assert.ok(stockEntry);
+    assert.equal(optionEntry.status, 'BREAKEVEN');
+    assert.equal(optionEntry.entryPrice, 2);
+    assert.equal(optionEntry.exitPrice, 2);
+    assert.equal(optionEntry.realizedPnL, 0);
+    assert.ok(optionEntry.tags.includes('OPTION_LIFECYCLE_SETTLED'));
+    assert.ok(optionEntry.tags.includes('alpaca-lifecycle-close:assignment-short-put'));
+    assert.equal(optionEntry.tags.includes('OPTION_LIFECYCLE_ACCOUNTING_PENDING'), false);
+    assert.equal(stockEntry.status, 'OPEN');
+    assert.equal(stockEntry.quantity, 100);
+    assert.equal(stockEntry.entryPrice, 148);
+    assert.ok(stockEntry.tags.includes('OPTION_LIFECYCLE_UNDERLYING_DELIVERY'));
+    assert.ok(stockEntry.tags.includes('alpaca-lifecycle:assignment-short-put'));
+    assert.equal(first.optionLifecycleReview.pendingLotCount, 0);
+    assert.equal(first.optionLifecycleSettlementAppliedCount, 1);
+
+    const replay = mapAlpacaOrdersToJournalEntries(
+      orders, positions, first.entries, null, [], true, lifecycle, true, [preview], true,
+    );
+    assert.equal(replay.entries.length, first.entries.length);
+    assert.equal(replay.addedCount, 0);
+    assert.equal(replay.updatedCount, 0);
+    assert.equal(replay.optionLifecycleSettlementAppliedCount, 1);
+    assert.equal(replay.entries.filter(entry => entry.symbol === 'AAPL').length, 1);
+    assert.equal(replay.entries.filter(entry => entry.symbol === optionSymbol).length, 1);
+  });
+
+  it('transfers short CALL assignment premium into equity sale proceeds and realizes equity FIFO P&L', () => {
+    const optionSymbol = 'AAPL261218C00160000';
+    const orders = [
+      {
+        id: 'stock-open-order',
+        symbol: 'AAPL',
+        asset_class: 'us_equity',
+        side: 'buy' as const,
+        qty: 100,
+        filled_qty: 100,
+        filled_avg_price: 140,
+        type: 'market',
+        time_in_force: 'day',
+        limit_price: null,
+        stop_price: null,
+        status: 'filled',
+        submitted_at: '2026-11-18T14:00:00Z',
+        filled_at: '2026-11-18T14:00:05Z',
+      },
+      {
+        id: 'option-open-order',
+        symbol: optionSymbol,
+        asset_class: 'us_option',
+        side: 'sell' as const,
+        qty: 1,
+        filled_qty: 1,
+        filled_avg_price: 2,
+        type: 'limit',
+        time_in_force: 'day',
+        limit_price: 2,
+        stop_price: null,
+        status: 'filled',
+        submitted_at: '2026-11-19T14:00:00Z',
+        filled_at: '2026-11-19T14:00:05Z',
+      },
+    ];
+    const lifecycle = [
+      {
+        id: 'assignment-short-call',
+        activity_type: 'OPASN',
+        date: '2026-11-20',
+        symbol: optionSymbol,
+        qty: 1,
+        net_amount: 0,
+        price: null,
+        status: 'executed',
+        description: 'Short call assignment',
+      },
+      {
+        id: 'assignment-short-call',
+        activity_type: 'OPTRD',
+        date: '2026-11-20',
+        symbol: 'AAPL',
+        qty: -100,
+        net_amount: 16000,
+        price: 160,
+        status: 'executed',
+        description: 'Underlying shares sold',
+      },
+    ];
+    const preview = makeSettlementPreview({
+      activityId: 'assignment-short-call',
+      optionSymbol,
+      activityType: 'OPASN',
+      optionPositionSide: 'SHORT',
+      contracts: 1,
+      underlyingShareDelta: -100,
+      strikePrice: 160,
+      underlyingExecutionPrice: 160,
+      openingPremiumPerShare: 2,
+    });
+    const result = mapAlpacaOrdersToJournalEntries(
+      orders, [], [], null, [], true, lifecycle, true, [preview], true,
+    );
+    const optionEntry = result.entries.find(entry => entry.symbol === optionSymbol);
+    const stockEntry = result.entries.find(entry => entry.symbol === 'AAPL');
+    assert.ok(optionEntry);
+    assert.ok(stockEntry);
+    assert.equal(optionEntry.status, 'BREAKEVEN');
+    assert.equal(optionEntry.realizedPnL, 0);
+    assert.equal(optionEntry.tags.includes('OPTION_LIFECYCLE_ACCOUNTING_PENDING'), false);
+    assert.equal(stockEntry.status, 'CLOSED_WIN');
+    assert.equal(stockEntry.quantity, 100);
+    assert.equal(stockEntry.entryPrice, 140);
+    assert.equal(stockEntry.exitPrice, 162);
+    assert.equal(stockEntry.realizedPnL, 2200);
+    assert.ok(stockEntry.tags.includes('alpaca-lifecycle-close:assignment-short-call'));
+    assert.equal(result.optionLifecycleSettlementAppliedCount, 1);
+  });
+
+  it('does not post a FIFO settlement preview when ledger integrity is unverified', () => {
+    const optionSymbol = 'AAPL261218P00150000';
+    const orders = [{
+      id: 'option-open-order',
+      symbol: optionSymbol,
+      asset_class: 'us_option',
+      side: 'sell' as const,
+      qty: 1,
+      filled_qty: 1,
+      filled_avg_price: 2,
+      type: 'limit',
+      time_in_force: 'day',
+      limit_price: 2,
+      stop_price: null,
+      status: 'filled',
+      submitted_at: '2026-11-19T14:00:00Z',
+      filled_at: '2026-11-19T14:00:05Z',
+    }];
+    const lifecycle = [{
+      id: 'assignment-unverified',
+      activity_type: 'OPASN',
+      date: '2026-11-20',
+      symbol: optionSymbol,
+      qty: 1,
+      net_amount: 0,
+      price: null,
+      status: 'executed',
+      description: 'Unverified assignment',
+    }];
+    const preview = makeSettlementPreview({
+      activityId: 'assignment-unverified',
+      optionSymbol,
+      activityType: 'OPASN',
+      optionPositionSide: 'SHORT',
+      contracts: 1,
+      underlyingShareDelta: 100,
+      strikePrice: 150,
+      underlyingExecutionPrice: 150,
+      openingPremiumPerShare: 2,
+    });
+    const result = mapAlpacaOrdersToJournalEntries(
+      orders, [], [], null, [], true, lifecycle, true, [preview], false,
+    );
+    const optionEntry = result.entries.find(entry => entry.symbol === optionSymbol);
+    assert.ok(optionEntry);
+    assert.equal(optionEntry.status, 'OPEN');
+    assert.ok(optionEntry.tags.includes('OPTION_LIFECYCLE_ACCOUNTING_PENDING'));
+    assert.equal(result.entries.some(entry => entry.symbol === 'AAPL'), false);
+    assert.equal(result.optionLifecycleSettlementAppliedCount, 0);
+  });
+
 });
 
 
