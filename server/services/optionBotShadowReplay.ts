@@ -167,6 +167,10 @@ export async function evaluateOptionShadowSnapshot(
     result: seedResult,
     resultDigest: digestShadowInput(seedResult),
   }, snapshot);
+  const execution = (replay.result as any)?.execution;
+  if (!execution || execution.ordersSubmitted !== 0 || execution.brokerSideEffects !== false) {
+    throw new Error('Shared OPTION snapshot evaluator violated the read-only execution contract.');
+  }
   return {
     inputDigest: digestShadowInput(snapshot),
     resultDigest: replay.replayResultDigest,
