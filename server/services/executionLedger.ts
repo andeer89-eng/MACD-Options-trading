@@ -1291,12 +1291,14 @@ export function createExecutionLedger(options: ExecutionLedgerOptions) {
           !status || status.length > 64) {
         throw new Error('Broker returned a malformed option lifecycle activity; refusing to persist it.');
       }
-      const activityKey = [activityId, activityType].join('|');
+      const activitySubType = String(raw?.activity_sub_type || '').trim().toUpperCase();
+      const activityKey = [activityId, activityType, symbol].join('|');
       const payload = {
         schemaVersion: 2,
         activityKey,
         activityId,
         activityType,
+        activitySubType,
         date,
         symbol,
         qty,
@@ -1317,7 +1319,7 @@ export function createExecutionLedger(options: ExecutionLedgerOptions) {
     const eventRows = [...normalized.values()].map((event) => ({
       // Keep the legacy ID for the primary option event so existing schema-v1
       // records remain idempotent; OPTRD is a sibling row and gets its own key.
-      documentId: event.activityType === 'OPTRD'
+      documentId: event.activityType === 'OPTRD' || event.activityType === 'OPCA'
         ? createHash('sha256').update(String(event.activityKey)).digest('hex')
         : createHash('sha256').update(String(event.activityId)).digest('hex'),
       event,
@@ -1473,7 +1475,7 @@ export function createExecutionLedger(options: ExecutionLedgerOptions) {
     for (let index = 0; index < events.length; index++) {
       const event = events[index];
       const documentId = String(body.documents?.[index]?.name || '').split('/').pop();
-      const activityKey = String(event.activityKey || [event.activityId, event.activityType].join('|'));
+      const activityKey = String(event.activityKey || [event.activityId, event.activityType, event.symbol].join('|'));
       const schemaVersion = Number(event.schemaVersion || 1);
       const payload = schemaVersion === 1 ? {
         schemaVersion: 1,
@@ -1492,6 +1494,7 @@ export function createExecutionLedger(options: ExecutionLedgerOptions) {
         activityKey,
         activityId: event.activityId,
         activityType: event.activityType,
+        activitySubType: event.activitySubType || '',
         date: event.date,
         symbol: event.symbol,
         qty: event.qty,
@@ -1501,7 +1504,7 @@ export function createExecutionLedger(options: ExecutionLedgerOptions) {
         description: event.description,
         source: event.source,
       };
-      const expectedDocumentId = schemaVersion === 1 || event.activityType !== 'OPTRD'
+      const expectedDocumentId = schemaVersion === 1 || !['OPTRD', 'OPCA'].includes(String(event.activityType))
         ? createHash('sha256').update(String(event.activityId || '')).digest('hex')
         : createHash('sha256').update(activityKey).digest('hex');
       if (event.ownerId !== ownerId || documentId !== expectedDocumentId ||
