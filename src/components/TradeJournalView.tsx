@@ -209,13 +209,10 @@ export const TradeJournalView: React.FC<TradeJournalViewProps> = ({
       const syncResult = syncAlpacaOverviewToLocalJournal(data, marketHealthRef.current);
       setEntries(syncResult.entries);
       if (!silent || syncResult.addedCount > 0 || syncResult.updatedCount > 0) {
-        const lifecycleNotice = syncResult.optionLifecycleReview.pendingLotCount > 0
-          ? ` ${syncResult.optionLifecycleReview.pendingLotCount} OPTION lot(s) remain pending lifecycle accounting; no estimated exit price or P&L was posted.`
-          : '';
         setExportToast(
-          `Synced Alpaca Paper history: ${syncResult.addedCount} added, ${syncResult.updatedCount} updated (${syncResult.totalAlpacaEntries} total Alpaca records).${lifecycleNotice}`
+          `Synced Alpaca Paper history: ${syncResult.addedCount} added, ${syncResult.updatedCount} updated (${syncResult.totalAlpacaEntries} total Alpaca records).`
         );
-        setTimeout(() => setExportToast(null), 6500);
+        setTimeout(() => setExportToast(null), 5000);
       }
     } catch {
       setAlpacaSyncStatus('disconnected');

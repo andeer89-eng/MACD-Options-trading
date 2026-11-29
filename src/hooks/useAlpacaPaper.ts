@@ -90,11 +90,6 @@ export function syncAlpacaOverviewToLocalJournal(
       addedCount: 0,
       updatedCount: 0,
       totalAlpacaEntries: existing.filter((e) => e.tags.includes('Alpaca Paper')).length,
-      optionLifecycleReview: {
-        historyComplete: false,
-        pendingLotCount: 0,
-        pendingLots: [],
-      },
     };
   }
 
@@ -105,9 +100,7 @@ export function syncAlpacaOverviewToLocalJournal(
     existing,
     marketHealth,
     overview.fills || [],
-    overview.fillHistoryComplete ?? Boolean(overview.fills?.length),
-    overview.optionLifecycleActivities || [],
-    overview.optionLifecycleHistoryComplete === true
+    overview.fillHistoryComplete ?? Boolean(overview.fills?.length)
   );
 
   // Automatically feed newly closed Alpaca lots into Active Learning Memory
@@ -134,7 +127,6 @@ export function syncAlpacaOverviewToLocalJournal(
         addedCount: result.addedCount,
         updatedCount: result.updatedCount,
         totalAlpacaEntries: result.totalAlpacaEntries,
-        optionLifecyclePendingLots: result.optionLifecycleReview.pendingLotCount,
       },
     });
 
@@ -145,7 +137,6 @@ export function syncAlpacaOverviewToLocalJournal(
             addedCount: result.addedCount,
             updatedCount: result.updatedCount,
             totalAlpacaEntries: result.totalAlpacaEntries,
-            optionLifecyclePendingLots: result.optionLifecycleReview.pendingLotCount,
           },
         })
       );
