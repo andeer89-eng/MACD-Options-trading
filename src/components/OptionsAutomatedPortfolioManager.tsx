@@ -216,12 +216,10 @@ export const OptionsAutomatedPortfolioManager: React.FC<OptionsAutomatedPortfoli
             `/api/candles?symbol=${encodeURIComponent(symbol)}&timeframe=1d&range=6mo`,
             { signal }
           );
-          if (!resp.ok || !resp.data) return null;
-          const json = resp.data;
-          const bars = Array.isArray(json?.candles) ? json.candles : [];
-          if (bars.length < 5) return null;
-          const latestClose = Number(bars[bars.length - 1]?.close);
-          if (!Number.isFinite(latestClose) || latestClose <= 0) return null;
+          if (!resp.ok || !resp.data) {
+            return { symbol, error: resp.error || 'UNDERLYING_MARKET_DATA_UNAVAILABLE', rawCandles: [], candidate: null };
+          }
+          const bars = Array.isArray(resp.data?.candles) ? resp.data.candles : [];
           const normalizedCandles: Candle[] = bars.map((b: any, idx: number) => ({
             timestamp: Number(b.timestamp ?? Date.now() - (bars.length - idx) * 86400000),
             dateStr: String(b.dateStr ?? ''),
@@ -231,23 +229,49 @@ export const OptionsAutomatedPortfolioManager: React.FC<OptionsAutomatedPortfoli
             close: Number(b.close),
             volume: Number(b.volume ?? 0),
           }));
+          if (normalizedCandles.length < 5) {
+            return { symbol, error: 'INSUFFICIENT_UNDERLYING_CANDLES', rawCandles: normalizedCandles, candidate: null };
+          }
+          const latestClose = Number(normalizedCandles[normalizedCandles.length - 1]?.close);
+          if (!Number.isFinite(latestClose) || latestClose <= 0) {
+            return { symbol, error: 'INVALID_UNDERLYING_PRICE', rawCandles: normalizedCandles, candidate: null };
+          }
           return {
             symbol,
-            currentPrice: latestClose,
-            fullCandles: normalizedCandles,
-            candles: normalizedCandles.map((b) => ({
-              open: b.open,
-              high: b.high,
-              low: b.low,
-              close: b.close,
-            })) as CandleOHLC[],
+            rawCandles: normalizedCandles,
+            candidate: {
+              symbol,
+              currentPrice: latestClose,
+              fullCandles: normalizedCandles,
+              candles: normalizedCandles.map((b) => ({
+                open: b.open,
+                high: b.high,
+                low: b.low,
+                close: b.close,
+              })) as CandleOHLC[],
+            },
           };
-        } catch {
-          return null;
+        } catch (error) {
+          return {
+            symbol,
+            error: error instanceof Error ? error.message.slice(0, 200) : 'UNDERLYING_MARKET_DATA_ERROR',
+            rawCandles: [],
+            candidate: null,
+          };
         }
       })
     );
-    return settled.filter((item): item is NonNullable<typeof item> => item !== null);
+    return {
+      candidates: settled.map((item) => item.candidate).filter((item): item is NonNullable<typeof item> => item !== null),
+      underlyingInputs: settled.map((item) => ({
+        symbol: item.symbol,
+        status: item.error ? 'ERROR' : 'READY',
+        providerError: Boolean(item.error),
+        ...(item.error ? { error: item.error } : {}),
+        rawCandles: item.rawCandles,
+      })),
+      underlyingErrors: settled.filter((item) => item.error).map((item) => ({ symbol: item.symbol, error: item.error })),
+    };
   };
 
   // Run autonomous Alpaca Paper options cycle (shared by button & scheduler)
