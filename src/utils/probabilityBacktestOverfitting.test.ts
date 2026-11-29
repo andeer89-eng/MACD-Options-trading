@@ -78,12 +78,30 @@ test('CSCV reports adequate candidate rank granularity and observation density s
   assert.ok(report.pbo >= 0 && report.pbo <= 1);
 });
 
+test('CSCV marks thin slices insufficient while still returning the diagnostic', () => {
+  const returns = [0.01, -0.01, 0.02, -0.02, 0.03, -0.03, 0.04, -0.04];
+  const report = calculateProbabilityBacktestOverfitting({
+    candidates: [
+      { id: 'a', returns },
+      { id: 'b', returns: returns.slice().reverse() },
+    ],
+    sliceCount: 4,
+    allTrialsIncluded: true,
+    observationsSynchronized: true,
+  });
+  assert.equal(report.sample.observationsPerSlice, 2);
+  assert.equal(report.sample.minimumObservationsPerSlice, 10);
+  assert.equal(report.sample.observationsPerSliceSufficient, false);
+  assert.equal(report.sample.sufficientlySampled, false);
+  assert.equal(report.sample.splitCount, 6);
+});
+
 test('CSCV rejects incomplete trial libraries, unsynchronized data and malformed candidate grids', () => {
   const candidates = createPboCandidates();
   assert.throws(() => calculateProbabilityBacktestOverfitting({
     candidates,
     sliceCount: 4,
-    allTrialsIncluded: false as true,
+    allTrialsIncluded: false as unknown as true,
     observationsSynchronized: true,
   }), /complete tested candidate library/);
 
@@ -91,7 +109,7 @@ test('CSCV rejects incomplete trial libraries, unsynchronized data and malformed
     candidates,
     sliceCount: 4,
     allTrialsIncluded: true,
-    observationsSynchronized: false as true,
+    observationsSynchronized: false as unknown as true,
   }), /time-synchronized/);
 
   assert.throws(() => calculateProbabilityBacktestOverfitting({
