@@ -145,15 +145,15 @@ test('option shadow requires fresh OPRA quotes and remains read-only', async () 
   const requestedCandleSymbols: string[] = [];
   const strategy = createTestStrategy({
     getOverview: async () => overview(),
-    getUnderlyingCandles: async (symbol) => {
+    getUnderlyingCandles: async (symbol: string) => {
       requestedCandleSymbols.push(symbol);
       return underlyingCandles;
     },
-    getOptionContracts: async (params) => {
+    getOptionContracts: async (params: { underlying: string; type: 'put'; minDte: number; maxDte: number; maxStrike: number; limit: number }) => {
       requested.push(params.underlying);
       return [contract];
     },
-    getOptionSnapshots: async (params) => {
+    getOptionSnapshots: async (params: { symbols: string[]; feed: 'opra' }) => {
       assert.deepEqual(params.symbols, [contract.symbol]);
       assert.equal(params.feed, 'opra');
       return { feed: 'opra', fetchedAt, snapshots: [quote] };
