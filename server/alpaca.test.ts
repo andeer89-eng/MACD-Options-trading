@@ -964,7 +964,19 @@ describe('Alpaca Paper Trading Enforcement & Proxy Routes', () => {
       const expectedVersion = ((await currentPortfolio.json()) as any).state.version;
       const save = await fetch(`${baseUrl}/api/alpaca/bot/portfolio/OPTION`, {
         method: 'PUT', headers,
-        body: JSON.stringify({ expectedVersion, portfolio: { targetDelta: 0.14, minDte: 7, isAutoPilotActive: true } }),
+        body: JSON.stringify({
+          expectedVersion,
+          portfolio: {
+            targetDelta: 0.14,
+            minDte: 7,
+            isAutoPilotActive: true,
+            activeMemory: {
+              calibratedMaxDelta: 0.10,
+              learningIterations: 8,
+              lastUpdated: '2026-11-28T11:00:00.000Z',
+            },
+          },
+        }),
       });
       assert.equal(save.status, 200);
 
@@ -977,6 +989,7 @@ describe('Alpaca Paper Trading Enforcement & Proxy Routes', () => {
       assert.equal(body.cycle.value.result.mode, 'SHADOW');
       assert.equal(body.cycle.value.result.assetClass, 'OPTION');
       assert.equal(body.cycle.value.result.receivedPortfolio.targetDelta, 0.14);
+      assert.equal(body.cycle.value.result.receivedPortfolio.activeMemory.calibratedMaxDelta, 0.10);
       assert.equal(body.cycle.value.result.receivedPortfolio.isAutoPilotActive, false);
       assert.equal(body.cycle.value.result.execution.ordersSubmitted, 0);
       assert.equal(body.cycle.value.result.execution.brokerSideEffects, false);

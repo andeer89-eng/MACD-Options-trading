@@ -81,6 +81,7 @@ import {
 } from '../utils/entryMarketContext';
 import type { RegimePerformanceStat } from '../utils/activeLearningEngine';
 import { acquirePortfolioCycleLock, evaluatePortfolioRisk, evaluateShortPutOrderRisk } from '../utils/portfolioRiskEngine';
+import { resolveOptionsTargetDeltaPolicy } from '../utils/optionsDeltaPolicy';
 
 interface OptionsAutomatedPortfolioManagerProps {
   onSelectSymbolForChart: (sym: string) => void;
@@ -408,7 +409,19 @@ export const OptionsAutomatedPortfolioManager: React.FC<OptionsAutomatedPortfoli
           continue;
         }
         const snapshotsBySymbol = new Map(snapshotRes.snapshots.map((snapshot) => [snapshot.symbol, snapshot]));
-        const targetDelta = Math.max(0.08, Math.min(0.16, latestAccount.targetDelta || 0.12));
+        const deltaPolicy = resolveOptionsTargetDeltaPolicy(
+          latestAccount.targetDelta,
+          latestAccount.activeMemory?.calibratedMaxDelta,
+        );
+        const targetDelta = deltaPolicy.effectiveTargetDelta;
+        if (
+          deltaPolicy.calibratedMaxDelta !== null &&
+          deltaPolicy.effectiveTargetDelta < deltaPolicy.configuredTargetDelta
+        ) {
+          actionsLog.push(
+            `Active Memory capped short-put target delta from ${deltaPolicy.configuredTargetDelta.toFixed(2)} to ${deltaPolicy.effectiveTargetDelta.toFixed(2)}.`
+          );
+        }
         const candidates = tradable
           .map((contract) => ({ contract, quote: snapshotsBySymbol.get(contract.symbol.toUpperCase()) }))
           .filter((item) => {
@@ -718,6 +731,11 @@ export const OptionsAutomatedPortfolioManager: React.FC<OptionsAutomatedPortfoli
         minDte: Number(account.minDte),
         maxOpenPositions: Number(account.maxOpenPositions),
         tradingWarzStrictFilter: Boolean(account.tradingWarzStrictFilter),
+        activeMemory: {
+          calibratedMaxDelta: Number(account.activeMemory.calibratedMaxDelta),
+          learningIterations: Number(account.activeMemory.learningIterations || 0),
+          lastUpdated: String(account.activeMemory.lastUpdated || ''),
+        },
         symbols: ['SPY', 'QQQ', 'IWM', 'AAPL', 'NVDA', 'MSFT'],
       };
       const stored = await fetchJsonSafe<{ state?: { version?: number } }>(

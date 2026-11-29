@@ -63,3 +63,13 @@ OPTION V2 and V3 support owner-authenticated read-only verification at `GET /api
 
 1. Add browser/server decision parity reporting for the supported short-put subset, with explicit input-equivalence checks.
 2. Extend OCC lifecycle modeling for assignment, exercise, early exercise, and resulting equity positions before considering autonomous execution.
+
+
+## Active Memory delta ceiling
+
+The current browser OPTION entry selector and server shadow V3 use the same `resolveOptionsTargetDeltaPolicy` helper. The configured target delta is clamped to 0.08–0.16; a valid learned `activeMemory.calibratedMaxDelta` is applied as an upper ceiling, so it can make the target more conservative but can never increase it. A corrupt-but-present learned value fails conservatively to the 0.08 minimum. The Server Shadow dashboard action persists only the small policy summary (calibrated cap, learning iteration count, last-updated timestamp), not the complete episode archive. V3 fingerprints this summary and records both configured and effective delta values in the result and replay snapshot. OPTION V2 historical replay remains on its original evaluator and is not retroactively changed.
+
+
+## Active Memory delta ceiling
+
+The current browser OPTION entry selector and server shadow V3 use the same `resolveOptionsTargetDeltaPolicy` helper. The configured target delta is clamped to 0.08–0.16; a valid learned `activeMemory.calibratedMaxDelta` is applied as an upper ceiling, so it can make the target more conservative but can never increase it. A corrupt-but-present learned value fails conservatively to the 0.08 minimum. The Server Shadow dashboard action persists only the small policy summary (calibrated cap, learning iteration count, last-updated timestamp), not the complete episode archive. V3 fingerprints this summary and records both configured and effective delta values in the result and replay snapshot. OPTION V2 historical replay remains on its original evaluator and is not retroactively changed.
