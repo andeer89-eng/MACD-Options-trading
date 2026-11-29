@@ -296,6 +296,7 @@ describe('Alpaca Paper Trading Enforcement & Proxy Routes', () => {
     let includePendingNvdaClose = false;
     const submittedOrders = new Map<string, any>();
     const ledgerEvents: Array<Record<string, any>> = [];
+    const capturedBotDecisions: Array<{ ownerId: string; input: any }> = [];
     let simulateAcceptedPostTimeoutFor: string | null = null;
 
     before(async () => {
@@ -504,7 +505,6 @@ describe('Alpaca Paper Trading Enforcement & Proxy Routes', () => {
           return { ...tradingControl };
         },
       } as any;
-      const capturedBotDecisions: Array<{ ownerId: string; input: any }> = [];
       const predictionJournalOverride = {
         recordBotDecision: async (ownerId: string, input: any) => {
           capturedBotDecisions.push({ ownerId, input });
