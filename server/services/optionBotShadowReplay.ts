@@ -148,6 +148,21 @@ export async function evaluateOptionShadowSnapshot(
       !marketData.evaluationTimes || marketData.feed !== 'opra') {
     throw new Error('Shared OPTION decision snapshot is incomplete or exceeds supported limits.');
   }
+  const evaluationTimes = marketData.evaluationTimes;
+  const clockValues = [
+    Date.parse(startedAt),
+    Number(evaluationTimes.underlyingFetchedAtMs),
+    Number(evaluationTimes.riskNowMs),
+    Number(evaluationTimes.contractEvaluationNowMs),
+    ...(marketData.contracts.length === 0 ? [Number(evaluationTimes.snapshotFallbackNowMs)] : []),
+    Number(evaluationTimes.decisionNowMs),
+    Date.parse(snapshot.capturedAt),
+  ];
+  if (!clockValues.every(Number.isFinite) ||
+      clockValues.some((value, index) => index > 0 && value < clockValues[index - 1]) ||
+      !Number.isFinite(Date.parse(String(marketData.fetchedAt || '')))) {
+    throw new Error('Shared OPTION snapshot timestamps are missing or not chronologically ordered.');
+  }
   const serialized = JSON.stringify(snapshot);
   if (!serialized || Buffer.byteLength(serialized, 'utf8') > 2 * 1024 * 1024) {
     throw new Error('Shared OPTION decision snapshot exceeds the 2 MiB limit.');
