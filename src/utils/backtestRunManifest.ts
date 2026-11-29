@@ -1,4 +1,4 @@
-import type { BacktestResult } from './backtestEngine.ts';
+import type { BacktestCostModel, BacktestResult } from './backtestEngine.ts';
 import type { Candle } from './trullasStrategy.ts';
 
 export interface BacktestDataProvenance {
@@ -365,7 +365,7 @@ export async function createBacktestRunManifest(
   if (!['trullas_divergence', 'ttm_squeeze_stack', 'stacked_ema_pullback'].includes(mode)) {
     throw new Error('Backtest manifest strategy mode is unsupported.');
   }
-  const costModel = result.config.costModel;
+  const costModel = result.config.costModel as BacktestCostModel | undefined;
   if (!costModel || !Number.isInteger(costModel.version) || costModel.version < 1 ||
       ![costModel.entryCostBps, costModel.exitCostBps,
         costModel.commissionPerShare, costModel.minimumCommissionPerOrder]
