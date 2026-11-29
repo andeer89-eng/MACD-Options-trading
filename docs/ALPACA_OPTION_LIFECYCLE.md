@@ -55,9 +55,17 @@ For a short put assignment, Alpaca can report an `OPASN` event for the option an
 
 `OPCSH` can have an empty symbol and zero quantity while carrying a cash amount; the ledger preserves that cash event without fabricating an underlying position. `OPCA` is retained as corporate-action evidence, but this increment does not yet transform contract deliverables or infer replacement positions.
 
+## Expiration and cash-settled index options
+
+`OPEXP` is treated as a worthless OTM expiry only when the lifecycle history is complete, the event is executed and isolated (no paired OPTRD, OPCSH or corporate-action replacement), the opening OPTION FIFO side and quantity are fully established, the Paper snapshot is at least the following calendar day, and the current broker positions no longer contain the contract. The local journal then closes the option at zero and realizes the opening premium as gain for a short lot or loss for a long lot. A same-day OPEXP record or a still-open broker position remains review-only; position disappearance alone is never used to infer a zero-value close.
+
+For cash-settled index options, the supported evidence shape is one executed `OPEXC` (long exercise) or `OPASN` (short assignment) plus one executed `OPCSH` cash leg in the same broker lifecycle activity group, with no `OPTRD`. The current standard-multiplier whitelist is `SPX`, `SPXW`, `SPXO`, `XSP`, `VIX`, `VIXW`, `DJX` and `DJXW`. The cash leg must be dated after the option event and be present in the current broker snapshot; positive cash is required for a long option and negative cash for a short option. The exit value per contract share is `abs(OPCSH.net_amount) / (contracts × 100)`; realized OPTION P&L is then computed against the allocated FIFO opening premium. Unsupported roots, non-standard deliverables, missing/duplicate legs, invalid signs, incomplete histories or a still-open option position remain in review rather than being normalized to a 100 multiplier.
+
+Cash settlements and worthless expiries close only the local OPTION journal lots. They do not create an underlying equity leg. `OPCSH` is represented in the OPTION close note and provenance tag; the cash balance reported by Alpaca remains authoritative. Fees are excluded from the preview and journal calculations.
+
 ## Paper Trading timing
 
-Alpaca documents that option non-trade activities on Paper may appear in the Activities endpoint at the start of the following day even though balances and positions update immediately. A missing same-day assignment/exercise event is therefore not proof that no settlement occurred. Incomplete history remains inconclusive and must be reconciled against broker positions and cash.
+Alpaca documents that option non-trade activities on Paper may appear in the Activities endpoint at the start of the following day even though balances and positions update immediately. A missing same-day assignment/exercise event is therefore not proof that no settlement occurred. Incomplete history remains inconclusive and must be reconciled against broker positions and cash. For OPEXP and OPCSH, the implementation waits for the subsequent broker activity snapshot and verifies that the specific option position is absent before closing the local OPTION lot.
 
 ## Sources
 
