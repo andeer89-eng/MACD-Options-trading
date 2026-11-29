@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createStockBotShadowStrategy } from './stockBotShadowStrategy.ts';
+import { createStockBotShadowStrategy, selectClosedValidDailyCandles } from './stockBotShadowStrategy.ts';
 import { replayStockShadowRun } from './stockBotShadowReplay.ts';
 import { createShadowInputManifest, digestShadowInput } from './shadowInputManifest.ts';
 
