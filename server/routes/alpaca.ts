@@ -1129,7 +1129,7 @@ export function createAlpacaRouter(
           title: 'Option lifecycle accounting requires follow-up',
           message: 'Underlying OPTRD share movements are included only when the lifecycle evidence is complete and fresh. Option contract closure, adjusted deliverables, cash settlement and realized P&L are not posted by this position reconciliation.',
           source: 'POSITION_RECONCILIATION',
-          evidence: reconciliation.optionLifecycle as unknown as Record<string, unknown>,
+          evidence: reconciliation.optionLifecycle as unknown as Record<string, string | number | boolean | null>,
         });
       } else {
         await executionLedger.resolveOperationalAlert(
