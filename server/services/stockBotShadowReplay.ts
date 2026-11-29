@@ -87,15 +87,41 @@ export async function replayStockShadowRun(
       if (!errorBySymbol.has(item.symbol) || errorBySymbol.get(item.symbol) !== item.error) {
         throw new Error('STOCK replay symbol error does not match the recorded scan error.');
       }
+      if (item.rawCandles !== undefined) {
+        if (!Array.isArray(item.rawCandles) || !Number.isFinite(Number(item.candleAsOfMs))) {
+          throw new Error('STOCK replay error outcome is missing raw candles or its validation timestamp.');
+        }
+        let reproducedError = 'UNKNOWN_MARKET_DATA_ERROR';
+        try {
+          const rejectedCandles = selectClosedValidDailyCandles(item.rawCandles, Number(item.candleAsOfMs));
+          if (rejectedCandles.length < 30) {
+            reproducedError = 'INSUFFICIENT_CANDLES';
+          } else {
+            const indicators = calculateIndicators(rejectedCandles);
+            detectDivergences(String(item.symbol), '1d', indicators);
+            getLatestVolatilityMetrics(rejectedCandles, 14);
+            throw new Error('Recorded STOCK error cannot be reproduced from its raw candle input.');
+          }
+        } catch (error) {
+          reproducedError = error instanceof Error
+            ? error.message.slice(0, 240)
+            : 'MARKET_DATA_ERROR';
+        }
+        if (reproducedError !== item.error) {
+          throw new Error('STOCK replay raw candle error does not reproduce its recorded outcome.');
+        }
+      } else if (item.candleAsOfMs !== undefined) {
+        throw new Error('STOCK replay provider error has inconsistent candle metadata.');
+      }
       continue;
     }
     if (item.status !== 'EVALUATED' ||
         !Number.isFinite(Number(item.candleAsOfMs)) ||
         !Number.isFinite(Number(item.fetchedAtMs)) ||
-        !Array.isArray(item.candles)) {
+        !Array.isArray(item.rawCandles)) {
       throw new Error('STOCK replay symbol outcome is invalid.');
     }
-    const candles = selectClosedValidDailyCandles(item.candles, Number(item.candleAsOfMs));
+    const candles = selectClosedValidDailyCandles(item.rawCandles, Number(item.candleAsOfMs));
     if (candles.length < 30 ||
         candles.length !== Number(item.candleCount) ||
         Number(candles[0].timestamp) !== Number(item.firstTimestamp) ||
