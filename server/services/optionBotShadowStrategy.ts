@@ -578,6 +578,7 @@ export function createOptionBotShadowStrategy(deps: OptionBotShadowDependencies)
         maxOpenPositions,
         openSlots,
         optionsApprovalLevel: optionsLevel,
+        profitTakePercent,
         configuredProfitTakePercent: profitTakePolicy.configuredProfitTakePercent,
         effectiveProfitTakePercent: profitTakePolicy.effectiveProfitTakePercent,
         calibratedProfitTakePct: profitTakePolicy.calibratedProfitTakePct,
