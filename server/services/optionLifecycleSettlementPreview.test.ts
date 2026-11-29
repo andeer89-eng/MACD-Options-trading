@@ -555,6 +555,29 @@ test('rejects impossible calendar dates instead of normalizing lifecycle chronol
   assert.equal(result[0].accountingApplied, false);
 });
 
+test('rejects impossible calendar dates in the broker as-of timestamp', () => {
+  const symbol = 'AAPL261120P00150000';
+  const group = expiryGroup({ id: 'expiry-invalid-as-of', symbol, qty: 1, date: '2026-11-20' });
+  const result = buildOptionLifecycleSettlementPreview({
+    groups: [group],
+    orders: [optionOrder({
+      id: 'short-put-open',
+      symbol,
+      side: 'sell',
+      qty: 1,
+      price: 2,
+      at: '2026-11-18T15:00:00Z',
+    })],
+    fills: [],
+    brokerPositions: [],
+    asOf: '2026-11-30T12:00:00Z',
+    ...completeHistory,
+  });
+  assert.equal(result[0].status, 'EXPIRATION_NOT_CONFIRMED_BY_NEXT_DAY');
+  assert.equal(result[0].optionRealizedPnlPreview, null);
+  assert.equal(result[0].accountingApplied, false);
+});
+
 test('posts worthless short option expiry only after next-day activity and broker position removal', () => {
   const symbol = 'AAPL261120P00150000';
   const group = expiryGroup({ id: 'expiry-short-put', symbol, qty: 1 });
