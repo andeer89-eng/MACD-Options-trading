@@ -446,6 +446,22 @@ describe('Alpaca Paper Trading Enforcement & Proxy Routes', () => {
           events: (optionLifecycleEvents.get(ownerId) || []).slice(0, options.limit || 100),
           nextPageToken: null,
         }),
+        listAllOptionLifecycleActivities: async (ownerId: string) => ({
+          events: optionLifecycleEvents.get(ownerId) || [],
+          complete: true,
+          nextPageToken: null,
+        }),
+        listOptionLifecycleSyncRuns: async (ownerId: string) => ({
+          syncRuns: [{
+            syncId: 'test-option-lifecycle-sync',
+            ownerId,
+            mode: 'PAPER',
+            fetchedAt: '2026-11-22T00:00:00.000Z',
+            historyComplete: true,
+            historyError: null,
+          }],
+          nextPageToken: null,
+        }),
         setTradingControl: async (ownerId: string, update: any) => {
           if (ownerId !== TEST_FIREBASE_UID) throw new Error('Unexpected test owner.');
           if (update.expectedVersion !== tradingControl.version) throw new Error('Trading control version conflict.');
@@ -744,6 +760,17 @@ describe('Alpaca Paper Trading Enforcement & Proxy Routes', () => {
                 description: 'Option Exercise',
                 symbol: 'AAPL261121C00200000',
                 qty: '-1',
+                status: 'executed',
+              },
+              {
+                id: 'activity-exercise-1',
+                activity_type: 'OPTRD',
+                date: '2026-11-21',
+                net_amount: '-20000',
+                description: 'Underlying shares purchased on exercise',
+                symbol: 'AAPL',
+                qty: '100',
+                price: '200',
                 status: 'executed',
               },
               {
@@ -1174,7 +1201,7 @@ describe('Alpaca Paper Trading Enforcement & Proxy Routes', () => {
       assert.equal(data.account.account_blocked, false);
       assert.equal(data.fillHistoryComplete, true);
       assert.equal(data.optionLifecycleHistoryComplete, true);
-      assert.deepEqual(data.optionLifecycleActivities.map((activity: any) => activity.activity_type), ['OPASN', 'OPTRD', 'OPEXP', 'OPEXC', 'OPCA', 'OPCA', 'OPCSH']);
+      assert.deepEqual(data.optionLifecycleActivities.map((activity: any) => activity.activity_type), ['OPASN', 'OPTRD', 'OPEXP', 'OPEXC', 'OPTRD', 'OPCA', 'OPCA', 'OPCSH']);
       assert.equal(data.optionLifecycleActivities[0].symbol, 'SPY261120P00560000');
       assert.equal(data.optionLifecycleActivities[1].qty, 100);
       assert.equal(data.optionLifecycleActivities.find((activity: any) => activity.activity_type === 'OPCA').activity_sub_type, 'SPLIT.FSPLIT');
@@ -1189,16 +1216,32 @@ describe('Alpaca Paper Trading Enforcement & Proxy Routes', () => {
       assert.equal(syncResponse.status, 200);
       const syncBody = await syncResponse.json() as any;
       assert.equal(syncBody.mode, 'PAPER');
-      assert.equal(syncBody.sync.insertedCount, 7);
+      assert.equal(syncBody.sync.insertedCount, 8);
       assert.equal(syncBody.sync.historyComplete, true);
       const lifecycleHistory = await fetch(`${baseUrl}/api/alpaca/option-lifecycle/events?limit=10`, {
         headers: firebaseAuthHeaders(),
       });
       assert.equal(lifecycleHistory.status, 200);
       const lifecycleBody = await lifecycleHistory.json() as any;
-      assert.equal(lifecycleBody.events.length, 7);
+      assert.equal(lifecycleBody.events.length, 8);
       assert.ok(lifecycleBody.events.some((event: any) => event.activityType === 'OPASN'));
       assert.ok(lifecycleBody.events.some((event: any) => event.activityType === 'OPTRD'));
+      const reconciliationResponse = await fetch(`${baseUrl}/api/alpaca/option-lifecycle/reconciliation`, {
+        headers: firebaseAuthHeaders(),
+      });
+      assert.equal(reconciliationResponse.status, 200);
+      const reconciliation = await reconciliationResponse.json() as any;
+      assert.equal(reconciliation.mode, 'PAPER');
+      assert.equal(reconciliation.sourceHistoryComplete, true);
+      assert.equal(reconciliation.ledgerHistoryComplete, true);
+      assert.equal(reconciliation.accountingApplied, false);
+      assert.equal(reconciliation.positionMutationPerformed, false);
+      assert.equal(reconciliation.summary.assignments, 1);
+      assert.equal(reconciliation.summary.exercises, 1);
+      assert.equal(reconciliation.summary.expirationsWithoutDelivery, 1);
+      assert.equal(reconciliation.summary.corporateActionReplacements, 1);
+      assert.equal(reconciliation.summary.cashSettlements, 1);
+      assert.equal(reconciliation.summary.requiresFollowUp, 0);
 
       const accountCall = calls.find((c) => c.url.startsWith('https://paper-api.alpaca.markets/v2/account'));
       assert.ok(accountCall);
