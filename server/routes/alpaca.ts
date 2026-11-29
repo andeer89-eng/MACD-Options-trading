@@ -15,6 +15,7 @@ import { buildOptionLifecycleAudit } from '../services/optionLifecycleAudit.ts';
 import { replayOptionShadowRunV2 } from '../services/optionBotShadowReplayV2.ts';
 import { replayStockShadowRun } from '../services/stockBotShadowReplay.ts';
 import { buildBotDecisionCaptureInputs } from '../services/botDecisionCapture.ts';
+import { buildOperationalIncidentSummary } from '../services/operationalIncidentSummary.ts';
 import type { createFirestorePredictionJournal } from '../services/predictionJournalFirestore.ts';
 type ExecutionLedger = ReturnType<typeof createExecutionLedger>;
 type BotDecisionJournal = Pick<ReturnType<typeof createFirestorePredictionJournal>, 'recordBotDecision'>;
@@ -1243,11 +1244,72 @@ export function createAlpacaRouter(
     }
   });
 
+  router.get('/api/alpaca/reconciliation/incidents', async (req: Request, res: Response) => {
+    if (!executionLedger) {
+      res.status(503).json({ error: 'Persistent execution ledger is not configured.', mode: 'PAPER' });
+      return;
+    }
+    const limit = req.query.limit === undefined ? 200 : Number(req.query.limit);
+    if (!Number.isSafeInteger(limit) || limit < 1 || limit > 200) {
+      res.status(400).json({ error: 'limit must be an integer from 1 to 200.', mode: 'PAPER' });
+      return;
+    }
+    try {
+      const [alerts, persistedRuns] = await Promise.all([
+        executionLedger.listOperationalAlerts({ limit }),
+        executionLedger.listReconciliationRuns({ limit: 1 }).catch(() => []),
+      ]);
+      const workerStatus = reconciliationWorker?.getStatus() || { running: false, unavailable: true };
+      const report = buildOperationalIncidentSummary({
+        alerts,
+        worker: workerStatus,
+        latestPersistedRun: persistedRuns[0] || null,
+      });
+      res.json({
+        ...report,
+        alertCount: alerts.length,
+        readOnly: true,
+      });
+    } catch (error) {
+      res.status(503).json({
+        error: error instanceof Error ? error.message : 'Operational incident summary is unavailable.',
+        mode: 'PAPER',
+        readOnly: true,
+      });
+    }
+  });
+
   router.get('/api/alpaca/reconciliation/worker-status', async (_req: Request, res: Response) => {
+    const processStatus: Record<string, any> = reconciliationWorker?.getStatus() || { running: false, unavailable: true };
+    let persistedRun: Record<string, any> | null = null;
+    let historyAvailable = Boolean(executionLedger);
+    let historyError: string | null = null;
+    if (executionLedger) {
+      try {
+        const runs = await executionLedger.listReconciliationRuns({ limit: 1 });
+        persistedRun = runs[0] || null;
+      } catch (error) {
+        historyAvailable = false;
+        historyError = error instanceof Error ? error.message.slice(0, 240) : 'PERSISTED_WORKER_HISTORY_UNAVAILABLE';
+      }
+    }
+    const processLastRun = processStatus.lastRun || null;
+    const processRunAt = Date.parse(String(processLastRun?.completedAt || processLastRun?.startedAt || ''));
+    const persistedRunAt = Date.parse(String(persistedRun?.completedAt || persistedRun?.startedAt || ''));
+    const useProcessRun = Boolean(processLastRun) &&
+      (!persistedRun || !Number.isFinite(persistedRunAt) ||
+        (Number.isFinite(processRunAt) && processRunAt >= persistedRunAt));
     res.json({
       mode: 'PAPER',
       ledgerConfigured: Boolean(executionLedger),
-      worker: reconciliationWorker?.getStatus() || { running: false, unavailable: true },
+      historyAvailable,
+      historyError,
+      worker: {
+        ...processStatus,
+        lastRun: useProcessRun ? processLastRun : persistedRun,
+        lastPersistedRun: persistedRun,
+        lastRunSource: useProcessRun ? 'PROCESS_MEMORY' : persistedRun ? 'PERSISTED_LEDGER' : 'NONE',
+      },
       readOnly: true,
     });
   });

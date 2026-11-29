@@ -504,6 +504,35 @@ describe('Alpaca Paper Trading Enforcement & Proxy Routes', () => {
           };
           return { ...tradingControl };
         },
+        listOperationalAlerts: async (options: any = {}) => {
+          const alerts = [
+            {
+              alertId: 'test-ledger-chain-critical', type: 'LEDGER_CHAIN_INVALID',
+              severity: 'CRITICAL', status: 'ACTIVE', title: 'Ledger chain invalid',
+              message: 'Hash-chain verification stopped position reconciliation.',
+              source: 'POSITION_RECONCILIATION', occurrenceCount: 1,
+              firstSeenAt: '2026-11-29T10:00:00.000Z', lastSeenAt: '2026-11-29T10:00:00.000Z',
+              evidence: { clientOrderId: 'client-order-1', brokenAtSequence: 2 },
+            },
+            {
+              alertId: 'test-option-lifecycle-follow-up', type: 'OPTION_LIFECYCLE_ACCOUNTING_FOLLOW_UP',
+              severity: 'WARNING', status: 'ACTIVE', title: 'Option lifecycle follow-up',
+              message: 'Option lifecycle evidence requires review.',
+              source: 'POSITION_RECONCILIATION', occurrenceCount: 2,
+            },
+          ];
+          return alerts.filter(alert => !options.status || alert.status === options.status)
+            .slice(0, options.limit || 200);
+        },
+        listReconciliationRuns: async ({ limit = 50 }: any = {}) => [{
+          runId: 'persisted-incident-worker-run',
+          startedAt: '2026-11-29T10:00:00.000Z',
+          completedAt: '2026-11-29T10:01:00.000Z',
+          status: 'completed',
+          scanned: 4, reconciled: 4, skippedTerminal: 0, failed: 0, errorCount: 0,
+        }].slice(0, limit),
+        listIntegrityAudits: async () => [],
+        listCoverageAudits: async () => [],
       } as any;
       const predictionJournalOverride = {
         recordBotDecision: async (ownerId: string, input: any) => {
@@ -1290,6 +1319,34 @@ describe('Alpaca Paper Trading Enforcement & Proxy Routes', () => {
         body: JSON.stringify({ startedAt, snapshot: nonMonotonicSnapshot }),
       });
       assert.equal(nonMonotonic.status, 400);
+    });
+
+    it('returns authenticated read-only incident guidance and persisted worker status', async () => {
+      const anonymous = await fetch(`${baseUrl}/api/alpaca/reconciliation/incidents`);
+      assert.equal(anonymous.status, 401);
+
+      const headers = firebaseAuthHeaders();
+      const incidentsResponse = await fetch(`${baseUrl}/api/alpaca/reconciliation/incidents?limit=20`, { headers });
+      assert.equal(incidentsResponse.status, 200);
+      const report = await incidentsResponse.json() as any;
+      assert.equal(report.mode, 'PAPER');
+      assert.equal(report.healthStatus, 'CRITICAL');
+      assert.equal(report.summary.activeCount, 2);
+      assert.equal(report.summary.criticalCount, 1);
+      assert.equal(report.autoRemediation, false);
+      assert.equal(report.brokerSideEffects, false);
+      assert.equal(report.incidents[0].alertId, 'test-ledger-chain-critical');
+      assert.equal(report.incidents[0].mode, 'STOP_AND_ESCALATE');
+      assert.equal(report.incidents[0].recoveryEndpoint, null);
+      assert.equal(report.incidents[1].recoveryEndpoint, '/api/alpaca/option-lifecycle/reconciliation');
+
+      const workerResponse = await fetch(`${baseUrl}/api/alpaca/reconciliation/worker-status`, { headers });
+      assert.equal(workerResponse.status, 200);
+      const worker = await workerResponse.json() as any;
+      assert.equal(worker.readOnly, true);
+      assert.equal(worker.worker.lastRun.runId, 'persisted-incident-worker-run');
+      assert.equal(worker.worker.lastRunSource, 'PERSISTED_LEDGER');
+      assert.equal(worker.historyAvailable, true);
     });
 
     it('persists explicit owner arming and makes the owner kill switch override both bots', async () => {

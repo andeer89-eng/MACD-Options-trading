@@ -14,6 +14,7 @@ type AlertRow = {
 type DashboardState = {
   overview?: any;
   alerts: AlertRow[];
+  incidents?: any;
   worker?: any;
   reconciliation?: any;
   loadedAt?: string;
@@ -62,10 +63,11 @@ export const ExecutionOperationsDashboard: React.FC = () => {
   const load = useCallback(async (quiet = false) => {
     if (quiet) setRefreshing(true); else setLoading(true);
     try {
-      const [overview, alerts, worker, runHistory, integrityHistory, coverageHistory] = await Promise.all([
+      const [overview, alerts, worker, incidents, runHistory, integrityHistory, coverageHistory] = await Promise.all([
         api('/api/alpaca/overview'),
         api('/api/alpaca/reconciliation/alerts?limit=200'),
         api('/api/alpaca/reconciliation/worker-status'),
+        api('/api/alpaca/reconciliation/incidents?limit=200'),
         api('/api/alpaca/reconciliation/runs?limit=50'),
         api('/api/alpaca/reconciliation/integrity-audits?limit=20'),
         api('/api/alpaca/reconciliation/coverage-audits?limit=20'),
@@ -75,6 +77,7 @@ export const ExecutionOperationsDashboard: React.FC = () => {
         overview,
         alerts: Array.isArray(alerts.alerts) ? alerts.alerts : [],
         worker,
+        incidents,
         runs: Array.isArray(runHistory.runs) ? runHistory.runs : [],
         integrityAudits: Array.isArray(integrityHistory.audits) ? integrityHistory.audits : [],
         coverageAudits: Array.isArray(coverageHistory.audits) ? coverageHistory.audits : [],
@@ -90,6 +93,13 @@ export const ExecutionOperationsDashboard: React.FC = () => {
   }, [api]);
 
   useEffect(() => { void load(); }, [load]);
+
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === 'visible') void load(true);
+    }, 30_000);
+    return () => window.clearInterval(timer);
+  }, [load]);
 
   const runPositionReconciliation = async () => {
     setReconciling(true);
@@ -223,6 +233,55 @@ export const ExecutionOperationsDashboard: React.FC = () => {
             <div className="mt-3 text-2xl font-bold tabular-nums text-white">{item.value}</div>
           </div>;
         })}
+      </section>
+
+      <section className="rounded-xl border border-zinc-800 bg-zinc-900 p-4 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 className="font-semibold text-white">Incident overview & recovery guidance</h2>
+            <p className="mt-1 text-xs text-zinc-500">Correlated from the persistent execution-alert journal. Guidance is advisory; no automatic recovery is executed.</p>
+          </div>
+          <div className="flex items-center gap-2">
+            <span className={data.incidents?.healthStatus === 'CRITICAL'
+              ? 'rounded-md border border-rose-500/40 px-2 py-1 text-[10px] font-bold text-rose-300'
+              : data.incidents?.healthStatus === 'DEGRADED'
+                ? 'rounded-md border border-amber-500/40 px-2 py-1 text-[10px] font-bold text-amber-300'
+                : 'rounded-md border border-emerald-500/40 px-2 py-1 text-[10px] font-bold text-emerald-300'}>
+              {data.incidents?.healthStatus || 'UNKNOWN'}
+            </span>
+            <span className="text-[10px] text-zinc-500">{data.incidents?.summary?.activeCount ?? '—'} active</span>
+          </div>
+        </div>
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
+          <div className="rounded-lg bg-zinc-950/70 p-3"><div className="text-zinc-500">Critical</div><div className="mt-1 text-xl font-bold text-rose-300">{data.incidents?.summary?.criticalCount ?? 0}</div></div>
+          <div className="rounded-lg bg-zinc-950/70 p-3"><div className="text-zinc-500">Warnings</div><div className="mt-1 text-xl font-bold text-amber-300">{data.incidents?.summary?.warningCount ?? 0}</div></div>
+          <div className="rounded-lg bg-zinc-950/70 p-3"><div className="text-zinc-500">Informational</div><div className="mt-1 text-xl font-bold text-zinc-200">{data.incidents?.summary?.infoCount ?? 0}</div></div>
+          <div className="rounded-lg bg-zinc-950/70 p-3"><div className="text-zinc-500">Resolved</div><div className="mt-1 text-xl font-bold text-zinc-200">{data.incidents?.summary?.resolvedCount ?? 0}</div></div>
+        </div>
+        <div className="space-y-2">
+          {(data.incidents?.incidents || []).filter((incident: any) => incident.status === 'ACTIVE').slice(0, 20).map((incident: any) => (
+            <article key={incident.incidentId} className="rounded-lg border border-zinc-800 bg-zinc-950/70 p-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="font-medium text-sm text-zinc-100">{incident.title}</div>
+                <div className="flex gap-1.5">
+                  <span className={`rounded-md border px-2 py-0.5 text-[10px] font-bold ${severityClass(incident.severity)}`}>{incident.severity}</span>
+                  <span className="rounded-md border border-zinc-700 px-2 py-0.5 text-[10px] text-zinc-400">{incident.category}</span>
+                </div>
+              </div>
+              <p className="mt-1.5 text-xs text-zinc-400">{incident.message}</p>
+              <div className="mt-2 rounded-md border border-zinc-800 bg-zinc-900/70 p-2">
+                <div className="text-[10px] font-bold uppercase tracking-wide text-emerald-300">Next safe step · {incident.mode}</div>
+                <p className="mt-1 text-xs text-zinc-300">{incident.nextStep}</p>
+                {incident.recoveryEndpoint && <div className="mt-1 break-all font-mono text-[10px] text-zinc-500">{incident.recoveryEndpoint}</div>}
+              </div>
+              <div className="mt-2 flex flex-wrap gap-x-4 text-[10px] text-zinc-500">
+                <span>{incident.type}</span><span>Seen {incident.occurrenceCount || 1}×</span><span>Last: {fmtDate(incident.lastSeenAt || undefined)}</span>
+              </div>
+            </article>
+          ))}
+          {(data.incidents?.summary?.activeCount ?? 0) === 0 && <p className="rounded-lg border border-dashed border-zinc-800 py-5 text-center text-xs text-zinc-500">No active operational incidents.</p>}
+        </div>
+        <p className="text-[10px] text-zinc-600">Incident snapshot: {fmtDate(data.incidents?.generatedAt)} · Automatic remediation: disabled · Broker side effects: none.</p>
       </section>
 
       <section className="grid grid-cols-1 lg:grid-cols-3 gap-4">
@@ -393,7 +452,7 @@ export const ExecutionOperationsDashboard: React.FC = () => {
         <p className="text-[10px] text-zinc-600">Run history is bounded to the latest 50 records. CSV exports the currently inspected order's events; JSON exports the visible run history and inspected ledger. No broker mutations are available here.</p>
       </section>
 
-      <p className="text-[10px] text-zinc-600 flex items-center gap-2"><Wifi className="w-3 h-3" /> Dashboard refresh is manual; it does not poll Alpaca continuously or initiate trading activity.</p>
+      <p className="text-[10px] text-zinc-600 flex items-center gap-2"><Wifi className="w-3 h-3" /> Incident, account and reconciliation visibility refreshes every 30 seconds while this page is visible. All recovery actions remain explicit and read-only; no trading cycle is started.</p>
     </div>
   );
 };
