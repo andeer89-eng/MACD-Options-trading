@@ -473,7 +473,6 @@ export const OptionsAutomatedPortfolioManager: React.FC<OptionsAutomatedPortfoli
 
         const snapshotRes = await fetchAlpacaOptionSnapshots(tradable.slice(0, 100).map((c) => c.symbol), 'opra');
         if (!snapshotRes.ok) {
-          parityScanErrors.push({ underlying: cand.symbol, error: snapshotRes.error || 'OPTIONS_DATA_ERROR' });
           actionsLog.push(`Skipped ${cand.symbol}: OPRA option quotes unavailable — ${snapshotRes.error || 'feed error'}`);
           continue;
         }
