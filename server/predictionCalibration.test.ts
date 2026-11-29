@@ -451,3 +451,93 @@ describe('authenticated prediction calibration read API', () => {
   });
 
 });
+
+describe('authenticated bot decision journal read API', () => {
+  it('returns owner-scoped read-only decisions with independent STOCK and OPTION filters', async () => {
+    const calls: Array<{ ownerId: string; options: unknown }> = [];
+    const decisions = [{ decisionId: 'decision-1', botId: 'STOCK_BOT', assetClass: 'STOCK', symbol: 'AAPL' }];
+    const router = createPredictionCalibrationRouter({
+      projectId: 'test-project',
+      verifyToken: async token => { assert.equal(token, 'valid-token'); return { uid: 'journal_owner_1' }; },
+      journal: {
+        getBotDecisions: async (ownerId: string, options: unknown) => {
+          calls.push({ ownerId, options });
+          return {
+            integrity: { valid: true, headMatches: true, length: 1, headHash: 'a'.repeat(64) },
+            assetClass: 'STOCK', botId: 'STOCK_BOT', total: 1, limit: 10, offset: 0,
+            hasMore: false, decisions,
+          };
+        },
+      } as any,
+    });
+    await withRoute(router, async baseUrl => {
+      const response = await fetch(
+        `${baseUrl}/api/research/bot-decisions?assetClass=STOCK&botId=STOCK_BOT&limit=10&ownerId=attacker`,
+        { headers: { Authorization: 'Bearer valid-token' } },
+      );
+      assert.equal(response.status, 200);
+      const body = await response.json() as any;
+      assert.equal(body.readOnly, true);
+      assert.equal(body.calibrationIncluded, false);
+      assert.equal(body.decisions[0].assetClass, 'STOCK');
+      assert.deepEqual(calls, [{
+        ownerId: 'journal_owner_1',
+        options: { assetClass: 'STOCK', botId: 'STOCK_BOT', limit: 10, offset: 0 },
+      }]);
+      assert.equal(response.headers.get('cache-control'), 'no-store');
+      assert.equal(response.headers.get('vary'), 'Authorization');
+    });
+  });
+
+  it('rejects unauthenticated, invalid and cross-asset filters before journal access', async () => {
+    let calls = 0;
+    const router = createPredictionCalibrationRouter({
+      projectId: 'test-project',
+      verifyToken: async () => ({ uid: 'journal_owner_2' }),
+      journal: { getBotDecisions: async () => { calls++; return {}; } } as any,
+    });
+    await withRoute(router, async baseUrl => {
+      const missing = await fetch(`${baseUrl}/api/research/bot-decisions`);
+      assert.equal(missing.status, 401);
+      for (const query of [
+        '?assetClass=STOCK&botId=OPTION_BOT',
+        '?assetClass=OTHER',
+        '?botId=OTHER',
+        '?limit=0',
+        '?offset=-1',
+      ]) {
+        const response = await fetch(`${baseUrl}/api/research/bot-decisions${query}`, {
+          headers: { Authorization: 'Bearer valid-token' },
+        });
+        assert.equal(response.status, 400);
+      }
+      assert.equal(calls, 0);
+    });
+  });
+
+  it('fails closed when decision history is unavailable or journal integrity cannot be verified', async () => {
+    const unavailable = createPredictionCalibrationRouter({
+      projectId: 'test-project', verifyToken: async () => ({ uid: 'journal_owner_3' }),
+      journal: {} as any,
+    });
+    await withRoute(unavailable, async baseUrl => {
+      const response = await fetch(`${baseUrl}/api/research/bot-decisions`, {
+        headers: { Authorization: 'Bearer valid-token' },
+      });
+      assert.equal(response.status, 503);
+    });
+
+    const integrityFailure = createPredictionCalibrationRouter({
+      projectId: 'test-project', verifyToken: async () => ({ uid: 'journal_owner_4' }),
+      journal: {
+        getBotDecisions: async () => { throw new FirestorePredictionJournalError('Prediction journal integrity verification failed.', 409); },
+      } as any,
+    });
+    await withRoute(integrityFailure, async baseUrl => {
+      const response = await fetch(`${baseUrl}/api/research/bot-decisions`, {
+        headers: { Authorization: 'Bearer valid-token' },
+      });
+      assert.equal(response.status, 409);
+    });
+  });
+});
