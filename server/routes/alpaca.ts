@@ -10,6 +10,7 @@ import { ExecutionLedgerConflictError, ExecutionLedgerUnavailableError } from '.
 import { createOrderIntent, OrderIntentValidationError, type OrderIntentSource } from '../services/orderIntent.ts';
 import { replayOptionShadowRun } from '../services/optionBotShadowReplay.ts';
 import { classifyOptionLifecycleActivities } from '../services/optionLifecycleReconciliation.ts';
+import { buildOptionLifecycleAudit } from '../services/optionLifecycleAudit.ts';
 import { replayOptionShadowRunV2 } from '../services/optionBotShadowReplayV2.ts';
 import { replayStockShadowRun } from '../services/stockBotShadowReplay.ts';
 type ExecutionLedger = ReturnType<typeof createExecutionLedger>;
@@ -133,10 +134,36 @@ export function createAlpacaRouter(
       return;
     }
     try {
-      const [ledgerHistory, syncHistory] = await Promise.all([
+      const [ledgerHistory, syncHistory, overview] = await Promise.all([
         executionLedger.listAllOptionLifecycleActivities(ownerId, { maxPages: 100, maxRecords: 50_000 }),
         executionLedger.listOptionLifecycleSyncRuns(ownerId, { limit: 1 }),
+        alpaca.getOverview(),
       ]);
+      if (!overview.configured || overview.mode !== 'PAPER' || overview.paperViolation || !overview.account) {
+        res.status(503).json({
+          error: 'A verified Alpaca Paper account snapshot is required for lifecycle reconciliation.',
+          mode: 'PAPER',
+        });
+        return;
+      }
+
+      const latestSync = syncHistory.syncRuns[0] || null;
+      const audit = buildOptionLifecycleAudit({
+        ownerId,
+        events: ledgerHistory.events as any[],
+        syncManifest: latestSync as any,
+        brokerPositions: (overview.positions || []).map((position: any) => ({
+          symbol: position.symbol,
+          qty: position.qty,
+          side: position.side,
+          asset_class: position.asset_class,
+        })),
+        asOf: new Date(overview.fetchedAt),
+        historyTruncated: !ledgerHistory.complete,
+        currentBrokerHistoryComplete: overview.optionLifecycleHistoryComplete === true,
+        currentBrokerHistoryError: overview.optionLifecycleHistoryError,
+      });
+
       const groups = classifyOptionLifecycleActivities(ledgerHistory.events as any[]);
       const count = (classification: string) => groups.filter(group => group.classification === classification).length;
       const summary = {
@@ -154,9 +181,10 @@ export function createAlpacaRouter(
         cashDelta: groups.reduce((sum, group) => sum + group.cashDelta, 0),
         requiresFollowUp: groups.filter(group => group.requiresFollowUp).length,
       };
-      const latestSync = syncHistory.syncRuns[0] || null;
+
       res.json({
         mode: 'PAPER',
+        audit,
         sourceHistoryComplete: latestSync?.historyComplete ?? null,
         sourceHistoryFetchedAt: latestSync?.fetchedAt ?? null,
         sourceHistoryError: latestSync?.historyError ?? null,
