@@ -301,6 +301,7 @@ describe('Alpaca Paper Trading Enforcement & Proxy Routes', () => {
       const botPortfolios = new Map<string, any>();
       const cycleLeases = new Map<string, any>();
       const shadowRuns = new Map<string, any[]>();
+      const optionLifecycleEvents = new Map<string, any[]>();
       const cycleLeaseTokens = new Map<string, number>();
       let tradingControl = {
         ownerId: TEST_FIREBASE_UID,
@@ -401,6 +402,47 @@ describe('Alpaca Paper Trading Enforcement & Proxy Routes', () => {
           botPortfolios.set(key, next);
           return next;
         },
+        recordOptionLifecycleActivities: async (input: any) => {
+          const rows = optionLifecycleEvents.get(input.ownerId) || [];
+          let insertedCount = 0;
+          let duplicateCount = 0;
+          for (const activity of input.activities || []) {
+            const existing = rows.find((row: any) => row.activityId === activity.id);
+            if (existing) {
+              duplicateCount++;
+              continue;
+            }
+            rows.push({
+              activityId: activity.id,
+              activityType: activity.activity_type,
+              date: activity.date,
+              symbol: activity.symbol,
+              qty: activity.qty,
+              netAmount: activity.net_amount,
+              price: activity.price,
+              status: activity.status,
+              description: activity.description,
+              ownerId: input.ownerId,
+              source: 'ALPACA_PAPER_ACCOUNT_ACTIVITY',
+            });
+            insertedCount++;
+          }
+          optionLifecycleEvents.set(input.ownerId, rows);
+          return {
+            syncId: 'test-option-lifecycle-sync',
+            fetchedAt: input.fetchedAt,
+            receivedCount: (input.activities || []).length,
+            uniqueEventCount: rows.length,
+            insertedCount,
+            duplicateCount,
+            historyComplete: input.historyComplete,
+            historyError: input.historyError || null,
+          };
+        },
+        listOptionLifecycleActivities: async (ownerId: string, options: any = {}) => ({
+          events: (optionLifecycleEvents.get(ownerId) || []).slice(0, options.limit || 100),
+          nextPageToken: null,
+        }),
         setTradingControl: async (ownerId: string, update: any) => {
           if (ownerId !== TEST_FIREBASE_UID) throw new Error('Unexpected test owner.');
           if (update.expectedVersion !== tradingControl.version) throw new Error('Trading control version conflict.');
@@ -1101,6 +1143,24 @@ describe('Alpaca Paper Trading Enforcement & Proxy Routes', () => {
       assert.ok(calls.some((call) => call.url.includes('activity_types=OPASN%2COPEXC%2COPEXP%2COPTRD') || call.url.includes('activity_types=OPASN,OPEXC,OPEXP,OPTRD')));
       assert.ok(calls.some((call) => call.url.includes('before_order_id=ord-eq-open-1')));
       assert.ok(calls.some((call) => call.url.includes('page_token=fill-page-099')));
+
+      const syncResponse = await fetch(`${baseUrl}/api/alpaca/option-lifecycle/sync`, {
+        method: 'POST',
+        headers: firebaseAuthHeaders(),
+      });
+      assert.equal(syncResponse.status, 200);
+      const syncBody = await syncResponse.json() as any;
+      assert.equal(syncBody.mode, 'PAPER');
+      assert.equal(syncBody.sync.insertedCount, 4);
+      assert.equal(syncBody.sync.historyComplete, true);
+      const lifecycleHistory = await fetch(`${baseUrl}/api/alpaca/option-lifecycle/events?limit=10`, {
+        headers: firebaseAuthHeaders(),
+      });
+      assert.equal(lifecycleHistory.status, 200);
+      const lifecycleBody = await lifecycleHistory.json() as any;
+      assert.equal(lifecycleBody.events.length, 4);
+      assert.ok(lifecycleBody.events.some((event: any) => event.activityType === 'OPASN'));
+      assert.ok(lifecycleBody.events.some((event: any) => event.activityType === 'OPTRD'));
 
       const accountCall = calls.find((c) => c.url.startsWith('https://paper-api.alpaca.markets/v2/account'));
       assert.ok(accountCall);

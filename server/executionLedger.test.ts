@@ -58,7 +58,9 @@ function createFirestoreMock() {
       const prefix = 'https://firestore.googleapis.com/v1/projects/test-project' + marker + collectionPath + '/';
       const found = [...documents.values()]
         .filter(doc => doc.name.startsWith(prefix))
-        .sort((a, b) => Number((a.fields.sequence as any)?.integerValue || 0) - Number((b.fields.sequence as any)?.integerValue || 0));
+        .sort((a, b) => collectionPath.includes('alpacaOptionLifecycleEvents_')
+          ? String((b.fields.date as any)?.stringValue || '').localeCompare(String((a.fields.date as any)?.stringValue || ''))
+          : Number((a.fields.sequence as any)?.integerValue || 0) - Number((b.fields.sequence as any)?.integerValue || 0));
       const parsedUrl = new URL(url);
       const pageSize = Number(parsedUrl.searchParams.get('pageSize') || 1000);
       const offset = Number(parsedUrl.searchParams.get('pageToken') || 0);
@@ -520,6 +522,76 @@ describe('Persistent Firestore execution ledger', () => {
     await assert.rejects(
       () => ledger.getBotShadowReplayInputs('owner-a', 'STOCK', 'stock-replay-001'),
       /integrity verification failed/,
+    );
+  });
+
+  it('persists owner-scoped option lifecycle events immutably and idempotently', async () => {
+    const keys = generateKeyPairSync('rsa', { modulusLength: 2048 });
+    const privateKey = keys.privateKey.export({ type: 'pkcs8', format: 'pem' }).toString();
+    const mock = createFirestoreMock();
+    const clock = Date.UTC(2026, 10, 29, 8, 0, 0);
+    const ledger = createExecutionLedger({
+      projectId: 'test-project',
+      serviceAccountJson: JSON.stringify({ client_email: 'ledger@test-project.iam.gserviceaccount.com', private_key: privateKey }),
+      fetchImpl: mock.fetchImpl,
+      now: () => clock,
+    });
+    const activities = [
+      {
+        id: 'activity-assignment-1', activity_type: 'OPASN', date: '2026-11-20',
+        symbol: 'SPY261120P00560000', qty: 1, net_amount: 0, price: null,
+        status: 'executed', description: 'Option Assignment',
+      },
+      {
+        id: 'activity-underlying-trade-1', activity_type: 'OPTRD', date: '2026-11-20',
+        symbol: 'SPY', qty: 100, net_amount: -56_000, price: 560,
+        status: 'executed', description: 'Underlying shares delivered after assignment',
+      },
+    ];
+    const input = {
+      ownerId: 'owner-a',
+      activities,
+      fetchedAt: '2026-11-21T00:00:00.000Z',
+      historyComplete: false,
+      historyError: 'Paper lifecycle activity history may be delayed or capped.',
+    };
+    const first = await ledger.recordOptionLifecycleActivities(input);
+    assert.equal(first.insertedCount, 2);
+    assert.equal(first.duplicateCount, 0);
+    assert.equal(first.historyComplete, false);
+    assert.equal(first.historyError, input.historyError);
+
+    const retry = await ledger.recordOptionLifecycleActivities(input);
+    assert.equal(retry.insertedCount, 0);
+    assert.equal(retry.duplicateCount, 2);
+    assert.equal(retry.syncId, first.syncId);
+
+    const listed = await ledger.listOptionLifecycleActivities('owner-a', { limit: 10 });
+    assert.equal(listed.events.length, 2);
+    assert.equal(listed.nextPageToken, null);
+    assert.deepEqual(listed.events.map(event => event.activityType), ['OPASN', 'OPTRD']);
+    assert.equal(listed.events[0].ownerId, 'owner-a');
+    assert.equal(listed.events[0].source, 'ALPACA_PAPER_ACCOUNT_ACTIVITY');
+    assert.equal((await ledger.listOptionLifecycleActivities('owner-b')).events.length, 0);
+
+    await assert.rejects(() => ledger.recordOptionLifecycleActivities({
+      ...input,
+      fetchedAt: '2026-11-22T00:00:00.000Z',
+      activities: [{ ...activities[0], qty: 2 }],
+    }), /immutable Alpaca option lifecycle activity changed/);
+
+    const ownerKey = createHash('sha256').update('owner-a').digest('hex');
+    const root = 'https://firestore.googleapis.com/v1/projects/test-project/databases/(default)/documents';
+    const eventId = createHash('sha256').update('activity-assignment-1').digest('hex');
+    const eventPath = root + '/alpacaOptionLifecycleEvents_' + ownerKey + '/' + eventId;
+    const eventDoc = mock.documents.get(eventPath)!;
+    mock.documents.set(eventPath, {
+      ...eventDoc,
+      fields: { ...eventDoc.fields, qty: { integerValue: '9' } },
+    });
+    await assert.rejects(
+      () => ledger.listOptionLifecycleActivities('owner-a'),
+      /immutable integrity verification/,
     );
   });
 
