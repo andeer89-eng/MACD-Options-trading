@@ -148,6 +148,8 @@ export function createAlpacaRouter(
           lifecycleHistoryComplete: settlementHistoryVerified,
           orderHistoryComplete: overview.orderHistoryComplete === true,
           fillHistoryComplete: overview.fillHistoryComplete === true,
+          brokerPositions: overview.positions || [],
+          asOf: overview.fetchedAt,
         });
         res.json({
           ...overview,

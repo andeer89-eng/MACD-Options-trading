@@ -31,7 +31,14 @@ export type OptionSettlementPreviewStatus =
   | 'OPTION_LOT_NOT_FOUND'
   | 'OPTION_LOT_QUANTITY_MISMATCH'
   | 'OPTION_LOT_PRICE_UNAVAILABLE'
-  | 'CONTRACT_HISTORY_AMBIGUOUS';
+  | 'CONTRACT_HISTORY_AMBIGUOUS'
+  | 'OPTION_POSITION_STILL_OPEN'
+  | 'EXPIRATION_NOT_CONFIRMED_BY_NEXT_DAY'
+  | 'CASH_SETTLEMENT_LEG_MISSING_OR_AMBIGUOUS'
+  | 'CASH_SETTLEMENT_AMOUNT_INVALID'
+  | 'CASH_SETTLEMENT_SIGN_MISMATCH'
+  | 'CASH_SETTLEMENT_CONTRACT_UNSUPPORTED'
+  | 'OPTION_LOT_SIDE_AMBIGUOUS';
 
 export interface OptionSettlementLotAllocation {
   openingOrderId: string;
@@ -45,8 +52,9 @@ export interface OptionLifecycleSettlementPreviewItem {
   activityId: string;
   date: string;
   optionSymbol: string;
-  activityType: 'OPASN' | 'OPEXC';
-  optionPositionSide: 'LONG' | 'SHORT';
+  activityType: 'OPASN' | 'OPEXC' | 'OPEXP';
+  settlementKind: 'UNDERLYING_DELIVERY' | 'CASH_SETTLEMENT' | 'WORTHLESS_EXPIRY';
+  optionPositionSide: 'LONG' | 'SHORT' | null;
   contracts: number;
   underlyingSymbol: string;
   underlyingShareDelta: number;
@@ -57,6 +65,9 @@ export interface OptionLifecycleSettlementPreviewItem {
   premiumCashDelta: number | null;
   effectiveUnderlyingPrice: number | null;
   combinedCashDeltaPreview: number | null;
+  optionExitPrice: number | null;
+  optionRealizedPnlPreview: number | null;
+  settlementCashDelta: number | null;
   allocations: OptionSettlementLotAllocation[];
   pricingSources: Array<'FILL_ACTIVITIES' | 'ORDER_FILLED_AVG_PRICE'>;
   status: OptionSettlementPreviewStatus;
@@ -85,6 +96,12 @@ interface OpenOptionLot {
   pricingSource: OptionSettlementLotAllocation['pricingSource'];
 }
 
+export interface OptionSettlementPreviewPosition {
+  symbol: string;
+  qty: number;
+  asset_class?: string;
+}
+
 interface PreviewGroupEvent {
   at: number;
   group: OptionLifecycleReconciliationGroup;
@@ -92,9 +109,13 @@ interface PreviewGroupEvent {
   optionSymbol: string;
   date: string;
   contracts: number;
+  settlementKind: 'UNDERLYING_DELIVERY' | 'CASH_SETTLEMENT' | 'WORTHLESS_EXPIRY';
+  cashSettlement: OptionLifecycleReconciliationGroup['cashSettlements'][number] | null;
 }
 
 const OPTION_SYMBOL = /^[A-Z]{1,6}\d{6}[CP]\d{8}$/;
+const INDEX_OPTION_ROOTS = new Set(['SPX', 'SPXW', 'SPXO', 'XSP', 'VIX', 'VIXW', 'DJX', 'DJXW']);
+const STANDARD_OPTION_MULTIPLIER = 100;
 const QTY_TOLERANCE = 0.00001;
 
 function dateKey(value: string): string {
@@ -281,11 +302,35 @@ function allocateFifoLots(
   return { allocations, missingContracts: Math.max(0, remaining) };
 }
 
+export interface OptionSettlementPreviewPosition {
+  symbol: string;
+  qty: number;
+  asset_class?: string;
+}
+
+function parseOptionRoot(symbol: string): string | null {
+  const match = symbol.trim().toUpperCase().match(/^([A-Z]{1,6})\d{6}[CP]\d{8}$/);
+  return match?.[1] || null;
+}
+
+function calculateOptionRealizedPnl(
+  allocations: OptionSettlementLotAllocation[],
+  side: 'LONG' | 'SHORT',
+  exitPrice: number,
+): number {
+  return allocations.reduce((sum, allocation) => {
+    const perSharePnl = side === 'LONG'
+      ? exitPrice - allocation.openingPremiumPerShare
+      : allocation.openingPremiumPerShare - exitPrice;
+    return sum + perSharePnl * allocation.contracts * STANDARD_OPTION_MULTIPLIER;
+  }, 0);
+}
+
 /**
- * Builds a read-only FIFO premium-transfer preview for assignment/exercise.
- * All source histories must be complete, the broker's OPTRD leg must validate,
- * and same-day order/lifecycle ordering must be unambiguous. No journal lots,
- * positions, cash, or realized P&L are mutated.
+ * Builds read-only previews for standard equity-option delivery, index-option
+ * cash settlement and worthless expiry. All source histories must be complete.
+ * OPEXP is not posted locally until Paper has published the NTA on a later day
+ * and the broker snapshot confirms that the option position is gone.
  */
 export function buildOptionLifecycleSettlementPreview(input: {
   groups: OptionLifecycleReconciliationGroup[];
@@ -294,26 +339,47 @@ export function buildOptionLifecycleSettlementPreview(input: {
   lifecycleHistoryComplete: boolean;
   orderHistoryComplete: boolean;
   fillHistoryComplete: boolean;
+  brokerPositions?: OptionSettlementPreviewPosition[];
+  asOf?: string;
 }): OptionLifecycleSettlementPreviewItem[] {
   const { executions, invalidPriceSymbols } = buildOptionExecutions(input.orders || [], input.fills || []);
-  const deliveryEvents: PreviewGroupEvent[] = [];
+  const asOfDate = input.asOf ? utcDate(input.asOf) : null;
+  const lifecycleEvents: PreviewGroupEvent[] = [];
+
   for (const group of input.groups || []) {
-    const rows = group.optionEvents.filter(event =>
-      event.activityType === 'OPASN' || event.activityType === 'OPEXC');
-    for (const optionEvent of rows) {
+    const optionRows = group.optionEvents.filter(event =>
+      event.activityType === 'OPASN' ||
+      event.activityType === 'OPEXC' ||
+      event.activityType === 'OPEXP'
+    );
+    for (const optionEvent of optionRows) {
       const date = dateKey(optionEvent.date);
       const at = utcDayStart(date);
-      deliveryEvents.push({
+      const cashSettlement = group.cashSettlements.length === 1
+        ? group.cashSettlements[0]
+        : null;
+
+      let settlementKind: PreviewGroupEvent['settlementKind'] = 'UNDERLYING_DELIVERY';
+      if (optionEvent.activityType === 'OPEXP') {
+        settlementKind = 'WORTHLESS_EXPIRY';
+      } else if (group.cashSettlements.length > 0 && group.underlyingTrades.length === 0) {
+        settlementKind = 'CASH_SETTLEMENT';
+      }
+
+      lifecycleEvents.push({
         at: at ?? Number.NaN,
         group,
         optionEvent,
         optionSymbol: optionEvent.symbol.toUpperCase(),
         date,
         contracts: Math.abs(optionEvent.qty),
+        settlementKind,
+        cashSettlement,
       });
     }
   }
-  deliveryEvents.sort((a, b) => a.at - b.at ||
+
+  lifecycleEvents.sort((a, b) => a.at - b.at ||
     a.optionSymbol.localeCompare(b.optionSymbol) ||
     a.group.activityId.localeCompare(b.group.activityId));
 
@@ -323,15 +389,15 @@ export function buildOptionLifecycleSettlementPreview(input: {
     sameDayOrderCount.set(key, (sameDayOrderCount.get(key) || 0) + 1);
   }
   const sameDayLifecycleCount = new Map<string, number>();
-  for (const item of deliveryEvents) {
+  for (const item of lifecycleEvents) {
     const key = item.optionSymbol + '|' + item.date;
     sameDayLifecycleCount.set(key, (sameDayLifecycleCount.get(key) || 0) + 1);
   }
 
   const sameDayUnderlyingLifecycleCount = new Map<string, number>();
-  for (const item of deliveryEvents) {
+  for (const item of lifecycleEvents.filter(row => row.settlementKind === 'UNDERLYING_DELIVERY')) {
     const underlying = item.group.settlementEvidence.optionType
-      ? item.optionSymbol.match(/^([A-Z]{1,6})/)?.[1] || ''
+      ? parseOptionRoot(item.optionSymbol) || ''
       : '';
     const key = underlying + '|' + item.date;
     sameDayUnderlyingLifecycleCount.set(key, (sameDayUnderlyingLifecycleCount.get(key) || 0) + 1);
@@ -339,19 +405,18 @@ export function buildOptionLifecycleSettlementPreview(input: {
 
   const timeline = [
     ...executions.map(execution => ({ type: 'EXECUTION' as const, at: execution.at, execution })),
-    ...deliveryEvents.map(delivery => ({ type: 'DELIVERY' as const, at: delivery.at, delivery })),
+    ...lifecycleEvents.map(lifecycle => ({ type: 'LIFECYCLE' as const, at: lifecycle.at, lifecycle })),
   ].sort((a, b) => {
     const byTime = a.at - b.at;
     if (byTime !== 0) return byTime;
-    // A fill at midnight or earlier must be applied before a date-only lifecycle event.
     if (a.type !== b.type) return a.type === 'EXECUTION' ? -1 : 1;
     if (a.type === 'EXECUTION' && b.type === 'EXECUTION') {
       return a.execution.orderId.localeCompare(b.execution.orderId) ||
         a.execution.fillId.localeCompare(b.execution.fillId);
     }
-    if (a.type === 'DELIVERY' && b.type === 'DELIVERY') {
-      return a.delivery.optionSymbol.localeCompare(b.delivery.optionSymbol) ||
-        a.delivery.group.activityId.localeCompare(b.delivery.group.activityId);
+    if (a.type === 'LIFECYCLE' && b.type === 'LIFECYCLE') {
+      return a.lifecycle.optionSymbol.localeCompare(b.lifecycle.optionSymbol) ||
+        a.lifecycle.group.activityId.localeCompare(b.lifecycle.group.activityId);
     }
     return 0;
   });
@@ -366,121 +431,223 @@ export function buildOptionLifecycleSettlementPreview(input: {
       continue;
     }
 
-    const delivery = item.delivery;
-    const event = delivery.optionEvent;
-    const requiredSide = event.activityType === 'OPASN' ? 'SHORT' : 'LONG';
-    const shares = delivery.group.underlyingTrades.length === 1
-      ? delivery.group.underlyingTrades[0].qty
-      : 0;
-    const trade = delivery.group.underlyingTrades.length === 1
-      ? delivery.group.underlyingTrades[0]
-      : null;
-    const evidence = delivery.group.settlementEvidence;
+    const lifecycle = item.lifecycle;
+    const event = lifecycle.optionEvent;
+    const group = lifecycle.group;
+    const parsedRoot = parseOptionRoot(lifecycle.optionSymbol);
+    const queue = inventory.get(lifecycle.optionSymbol) || [];
+    const liveOptionPositions = (input.brokerPositions || []).filter(position =>
+      String(position.symbol || '').trim().toUpperCase() === lifecycle.optionSymbol &&
+      Math.abs(Number(position.qty)) > QTY_TOLERANCE
+    );
+    const sameDayOrderAmbiguous =
+      (sameDayOrderCount.get(lifecycle.optionSymbol + '|' + lifecycle.date) || 0) > 0;
+    const sameDayLifecycleAmbiguous =
+      (sameDayLifecycleCount.get(lifecycle.optionSymbol + '|' + lifecycle.date) || 0) > 1;
+    const earlierLifecycleBlocked = blockedContracts.has(lifecycle.optionSymbol);
+
+    let optionPositionSide: 'LONG' | 'SHORT' | null = null;
+    if (event.activityType === 'OPASN') optionPositionSide = 'SHORT';
+    if (event.activityType === 'OPEXC') optionPositionSide = 'LONG';
+    if (event.activityType === 'OPEXP') {
+      const openSides = [...new Set(queue.filter(lot => lot.qty > QTY_TOLERANCE).map(lot => lot.side))];
+      if (openSides.length === 1) optionPositionSide = openSides[0];
+    }
+
     const reasons: string[] = [];
     let status: OptionSettlementPreviewStatus = 'PREVIEW_READY';
     let allocations: OptionSettlementLotAllocation[] = [];
+    let cashSettlement: OptionLifecycleReconciliationGroup['cashSettlements'][number] | null = null;
 
-    if (!Number.isFinite(delivery.at)) {
+    if (!Number.isFinite(lifecycle.at) || !parsedRoot || !OPTION_SYMBOL.test(lifecycle.optionSymbol) ||
+        !Number.isFinite(lifecycle.contracts) || lifecycle.contracts <= QTY_TOLERANCE) {
       status = 'CONTRACT_HISTORY_AMBIGUOUS';
-      reasons.push('LIFECYCLE_EVENT_DATE_INVALID');
+      reasons.push('LIFECYCLE_EVENT_DATE_SYMBOL_OR_QUANTITY_INVALID');
     } else if (!input.lifecycleHistoryComplete || !input.orderHistoryComplete || !input.fillHistoryComplete) {
       status = 'HISTORY_INCOMPLETE';
       if (!input.lifecycleHistoryComplete) reasons.push('LIFECYCLE_HISTORY_INCOMPLETE');
       if (!input.orderHistoryComplete) reasons.push('ORDER_HISTORY_INCOMPLETE');
       if (!input.fillHistoryComplete) reasons.push('FILL_HISTORY_INCOMPLETE');
-    } else if (evidence.status !== 'BROKER_LEGS_MATCHED' || !trade ||
-        !Number.isFinite(trade.price ?? NaN) || !shares) {
-      status = 'BROKER_SETTLEMENT_LEGS_NOT_VERIFIED';
-      reasons.push('BROKER_SETTLEMENT_LEGS_NOT_VERIFIED');
-    } else if ((sameDayOrderCount.get(delivery.optionSymbol + '|' + delivery.date) || 0) > 0) {
+    } else if (sameDayOrderAmbiguous) {
       status = 'SAME_DAY_ORDER_TIME_AMBIGUOUS';
       reasons.push('OPTION_ORDER_AND_LIFECYCLE_EVENT_SHARE_DATE_WITHOUT_EXECUTION_ORDER');
-    } else if ((sameDayLifecycleCount.get(delivery.optionSymbol + '|' + delivery.date) || 0) > 1) {
+    } else if (sameDayLifecycleAmbiguous) {
       status = 'SAME_DAY_LIFECYCLE_TIME_AMBIGUOUS';
-      reasons.push('MULTIPLE_DELIVERY_EVENTS_FOR_CONTRACT_ON_SAME_DATE');
-    } else if ((sameDayUnderlyingLifecycleCount.get(
-      (delivery.optionSymbol.match(/^([A-Z]{1,6})/)?.[1] || '') + '|' + delivery.date
-    ) || 0) > 1) {
-      status = 'SAME_DAY_UNDERLYING_LIFECYCLE_AMBIGUOUS';
-      reasons.push('MULTIPLE_DELIVERIES_FOR_UNDERLYING_ON_SAME_DATE');
-    } else if (hasSameDayUnderlyingExecution(
-      delivery.optionSymbol.match(/^([A-Z]{1,6})/)?.[1] || '',
-      delivery.date,
-      input.orders || [],
-      input.fills || [],
-    )) {
-      status = 'SAME_DAY_UNDERLYING_ORDER_AMBIGUOUS';
-      reasons.push('UNDERLYING_ORDER_AND_LIFECYCLE_EVENT_SHARE_DATE_WITHOUT_EXECUTION_ORDER');
-    } else if (blockedContracts.has(delivery.optionSymbol)) {
+      reasons.push('MULTIPLE_LIFECYCLE_EVENTS_FOR_CONTRACT_ON_SAME_DATE');
+    } else if (earlierLifecycleBlocked) {
       status = 'CONTRACT_HISTORY_AMBIGUOUS';
       reasons.push('EARLIER_LIFECYCLE_EVENT_FOR_CONTRACT_COULD_NOT_BE_ALLOCATED');
-    } else if (invalidPriceSymbols.has(delivery.optionSymbol)) {
+    } else if (liveOptionPositions.length > 0) {
+      status = 'OPTION_POSITION_STILL_OPEN';
+      reasons.push('BROKER_STILL_REPORTS_OPEN_OPTION_POSITION');
+    } else if (blockedContracts.has(lifecycle.optionSymbol)) {
+      status = 'CONTRACT_HISTORY_AMBIGUOUS';
+      reasons.push('EARLIER_LIFECYCLE_EVENT_FOR_CONTRACT_COULD_NOT_BE_ALLOCATED');
+    } else if (invalidPriceSymbols.has(lifecycle.optionSymbol)) {
       status = 'OPTION_LOT_PRICE_UNAVAILABLE';
       reasons.push('OPTION_ORDER_EXECUTION_PRICE_UNAVAILABLE');
-    } else if (!OPTION_SYMBOL.test(delivery.optionSymbol) ||
-        !Number.isFinite(delivery.contracts) || delivery.contracts <= QTY_TOLERANCE) {
-      status = 'CONTRACT_HISTORY_AMBIGUOUS';
-      reasons.push('OPTION_EVENT_CONTRACT_OR_SYMBOL_INVALID');
+    } else if (lifecycle.settlementKind === 'UNDERLYING_DELIVERY') {
+      const trade = group.underlyingTrades.length === 1 ? group.underlyingTrades[0] : null;
+      const evidence = group.settlementEvidence;
+      if (group.optionEvents.length !== 1 || group.cashSettlements.length > 0 ||
+          evidence.status !== 'BROKER_LEGS_MATCHED' || !trade ||
+          !Number.isFinite(trade.price ?? NaN) || !trade.qty) {
+        status = 'BROKER_SETTLEMENT_LEGS_NOT_VERIFIED';
+        reasons.push('BROKER_SETTLEMENT_LEGS_NOT_VERIFIED');
+      } else if (group.underlyingTrades.length === 1 && (sameDayUnderlyingLifecycleCount.get(
+        (parseOptionRoot(lifecycle.optionSymbol) || '') + '|' + lifecycle.date
+      ) || 0) > 1) {
+        status = 'SAME_DAY_UNDERLYING_LIFECYCLE_AMBIGUOUS';
+        reasons.push('MULTIPLE_DELIVERIES_FOR_UNDERLYING_ON_SAME_DATE');
+      } else if (hasSameDayUnderlyingExecution(
+        parsedRoot,
+        lifecycle.date,
+        input.orders || [],
+        input.fills || [],
+      )) {
+        status = 'SAME_DAY_UNDERLYING_ORDER_AMBIGUOUS';
+        reasons.push('UNDERLYING_ORDER_AND_LIFECYCLE_EVENT_SHARE_DATE_WITHOUT_EXECUTION_ORDER');
+      }
+    } else if (lifecycle.settlementKind === 'CASH_SETTLEMENT') {
+      const cashRows = group.cashSettlements;
+      if (event.activityType === 'OPEXP' || cashRows.length !== 1 ||
+          lifecycle.cashSettlement === null || group.optionEvents.length !== 1 ||
+          group.underlyingTrades.length !== 0) {
+        status = 'CASH_SETTLEMENT_LEG_MISSING_OR_AMBIGUOUS';
+        reasons.push('EXPECTED_ONE_OPTION_EVENT_AND_ONE_CASH_SETTLEMENT_WITHOUT_OPTRD');
+      } else if (!INDEX_OPTION_ROOTS.has(parsedRoot)) {
+        status = 'CASH_SETTLEMENT_CONTRACT_UNSUPPORTED';
+        reasons.push('CASH_SETTLEMENT_MULTIPLIER_NOT_VERIFIED_FOR_CONTRACT_ROOT');
+      } else if (event.status.toLowerCase() !== 'executed' ||
+          lifecycle.cashSettlement.status.toLowerCase() !== 'executed') {
+        status = 'CASH_SETTLEMENT_LEG_MISSING_OR_AMBIGUOUS';
+        reasons.push('CASH_SETTLEMENT_OR_OPTION_EVENT_NOT_EXECUTED');
+      } else if (dateKey(lifecycle.cashSettlement.date) <= lifecycle.date ||
+          !asOfDate || dateKey(lifecycle.cashSettlement.date) > asOfDate) {
+        status = 'CASH_SETTLEMENT_LEG_MISSING_OR_AMBIGUOUS';
+        reasons.push('CASH_SETTLEMENT_DATE_MUST_FOLLOW_EXPIRATION_AND_BE_PRESENT_IN_BROKER_SNAPSHOT');
+      } else if (!Number.isFinite(lifecycle.cashSettlement.netAmount) ||
+          Math.abs(lifecycle.cashSettlement.netAmount) <= 0.01) {
+        status = 'CASH_SETTLEMENT_AMOUNT_INVALID';
+        reasons.push('CASH_SETTLEMENT_AMOUNT_ZERO_OR_INVALID');
+      } else if ((optionPositionSide === 'LONG' && lifecycle.cashSettlement.netAmount <= 0) ||
+          (optionPositionSide === 'SHORT' && lifecycle.cashSettlement.netAmount >= 0)) {
+        status = 'CASH_SETTLEMENT_SIGN_MISMATCH';
+        reasons.push('CASH_SETTLEMENT_CASH_DIRECTION_DOES_NOT_MATCH_OPTION_SIDE');
+      } else {
+        cashSettlement = lifecycle.cashSettlement;
+      }
     } else {
-      const queue = inventory.get(delivery.optionSymbol) || [];
-      const available = queue.filter(lot => lot.side === requiredSide)
+      if (event.activityType !== 'OPEXP' || event.status.toLowerCase() !== 'executed' ||
+          group.optionEvents.length !== 1 || group.cashSettlements.length > 0 ||
+          group.underlyingTrades.length > 0 || group.corporateActions.length > 0 ||
+          !optionPositionSide) {
+        status = 'CONTRACT_HISTORY_AMBIGUOUS';
+        reasons.push('WORTHLESS_EXPIRY_EVENT_NOT_ISOLATED_EXECUTED_OR_OPTION_SIDE_UNKNOWN');
+      } else if (!asOfDate || lifecycle.date >= asOfDate) {
+        status = 'EXPIRATION_NOT_CONFIRMED_BY_NEXT_DAY';
+        reasons.push('PAPER_OPTION_EXPIRY_ACTIVITY_MUST_BE_OBSERVED_ON_A_LATER_DAY');
+      }
+    }
+
+    if (status === 'PREVIEW_READY' && !optionPositionSide) {
+      status = 'OPTION_LOT_SIDE_AMBIGUOUS';
+      reasons.push('OPEN_OPTION_FIFO_SIDE_CANNOT_BE_DETERMINED');
+    }
+
+    if (status === 'PREVIEW_READY' &&
+        (optionPositionSide === 'LONG' || optionPositionSide === 'SHORT')) {
+      const allocationSide: 'LONG' | 'SHORT' = optionPositionSide;
+      const available = queue.filter(lot => lot.side === allocationSide)
         .reduce((sum, lot) => sum + lot.qty, 0);
       if (available <= QTY_TOLERANCE) {
         status = 'OPTION_LOT_NOT_FOUND';
-        reasons.push('NO_OPEN_FIFO_OPTION_LOT_MATCHES_DELIVERY_SIDE');
-      } else if (available + QTY_TOLERANCE < delivery.contracts) {
+        reasons.push('NO_OPEN_FIFO_OPTION_LOT_MATCHES_LIFECYCLE_SIDE');
+      } else if (available + QTY_TOLERANCE < lifecycle.contracts) {
         status = 'OPTION_LOT_QUANTITY_MISMATCH';
-        reasons.push('OPEN_FIFO_OPTION_CONTRACTS_LESS_THAN_BROKER_DELIVERY');
-        blockedContracts.add(delivery.optionSymbol);
+        reasons.push('OPEN_FIFO_OPTION_CONTRACTS_LESS_THAN_LIFECYCLE_QUANTITY');
       } else {
-        const allocation = allocateFifoLots(inventory, delivery.optionSymbol, requiredSide, delivery.contracts);
+        const allocation = allocateFifoLots(
+          inventory,
+          lifecycle.optionSymbol,
+          allocationSide,
+          lifecycle.contracts,
+        );
         allocations = allocation.allocations;
         if (allocation.missingContracts > QTY_TOLERANCE) {
           status = 'OPTION_LOT_QUANTITY_MISMATCH';
-          reasons.push('FIFO_ALLOCATION_DID_NOT_COVER_FULL_DELIVERY');
-          blockedContracts.add(delivery.optionSymbol);
+          reasons.push('FIFO_ALLOCATION_DID_NOT_COVER_FULL_LIFECYCLE_QUANTITY');
         }
       }
     }
 
     if (status !== 'PREVIEW_READY') {
-      blockedContracts.add(delivery.optionSymbol);
+      blockedContracts.add(lifecycle.optionSymbol);
+      // Allocation is only performed after all checks pass; failed previews
+      // retain the full FIFO lot quantity for manual review.
+      allocations = [];
     }
 
+    const contracts = lifecycle.contracts;
     const premiumAmount = status === 'PREVIEW_READY'
       ? allocations.reduce((sum, allocation) => sum + allocation.premiumAmount, 0)
       : null;
-    const contracts = delivery.contracts;
-    const premiumCashDelta = premiumAmount === null
-      ? null
-      : requiredSide === 'SHORT' ? premiumAmount : -premiumAmount;
-    const underlyingPrice = trade?.price ?? null;
+    const openingPremiumPerShare = premiumAmount !== null && contracts > 0
+      ? premiumAmount / (contracts * STANDARD_OPTION_MULTIPLIER)
+      : null;
+    const premiumCashDelta = lifecycle.settlementKind === 'UNDERLYING_DELIVERY' && premiumAmount !== null
+      ? optionPositionSide === 'SHORT' ? premiumAmount : -premiumAmount
+      : null;
+    const trade = lifecycle.settlementKind === 'UNDERLYING_DELIVERY' && group.underlyingTrades.length === 1
+      ? group.underlyingTrades[0]
+      : null;
+    const underlyingExecutionPrice = trade?.price ?? null;
+    const underlyingShareDelta = trade?.qty ?? 0;
     const effectiveUnderlyingPrice = premiumCashDelta !== null &&
-        underlyingPrice !== null && Math.abs(shares) > QTY_TOLERANCE
-      ? underlyingPrice - Math.sign(shares) * premiumCashDelta / Math.abs(shares)
+        underlyingExecutionPrice !== null && Math.abs(underlyingShareDelta) > QTY_TOLERANCE
+      ? underlyingExecutionPrice - Math.sign(underlyingShareDelta) *
+          premiumCashDelta / Math.abs(underlyingShareDelta)
       : null;
-    const combinedCashDeltaPreview = premiumCashDelta !== null && trade
+    const settlementCashDelta = lifecycle.settlementKind === 'CASH_SETTLEMENT'
+      ? cashSettlement?.netAmount ?? null
+      : lifecycle.settlementKind === 'WORTHLESS_EXPIRY' ? 0 : null;
+    const optionExitPrice = status !== 'PREVIEW_READY'
+      ? null
+      : lifecycle.settlementKind === 'UNDERLYING_DELIVERY'
+        ? openingPremiumPerShare
+        : lifecycle.settlementKind === 'WORTHLESS_EXPIRY'
+          ? 0
+          : cashSettlement
+            ? Math.abs(cashSettlement.netAmount) / (contracts * STANDARD_OPTION_MULTIPLIER)
+            : null;
+    const optionRealizedPnlPreview = optionExitPrice !== null && optionPositionSide
+      ? calculateOptionRealizedPnl(allocations, optionPositionSide, optionExitPrice)
+      : null;
+    const combinedCashDeltaPreview = lifecycle.settlementKind === 'UNDERLYING_DELIVERY' &&
+        premiumCashDelta !== null && trade
       ? trade.netAmount + premiumCashDelta
-      : null;
+      : settlementCashDelta;
 
     results.push({
-      activityId: delivery.group.activityId,
-      date: delivery.date,
-      optionSymbol: delivery.optionSymbol,
-      activityType: event.activityType as 'OPASN' | 'OPEXC',
-      optionPositionSide: requiredSide,
+      activityId: group.activityId,
+      date: lifecycle.date,
+      optionSymbol: lifecycle.optionSymbol,
+      activityType: event.activityType as 'OPASN' | 'OPEXC' | 'OPEXP',
+      settlementKind: lifecycle.settlementKind,
+      optionPositionSide,
       contracts,
       underlyingSymbol: trade?.symbol || '',
-      underlyingShareDelta: shares,
-      strikePrice: evidence.strike ?? 0,
-      underlyingExecutionPrice: underlyingPrice ?? 0,
-      openingPremiumPerShare: premiumAmount === null || contracts <= 0
-        ? null
-        : premiumAmount / (contracts * 100),
+      underlyingShareDelta,
+      strikePrice: group.settlementEvidence.strike ?? 0,
+      underlyingExecutionPrice: underlyingExecutionPrice ?? 0,
+      openingPremiumPerShare,
       premiumAmount,
       premiumCashDelta,
       effectiveUnderlyingPrice,
       combinedCashDeltaPreview,
+      optionExitPrice,
+      optionRealizedPnlPreview,
+      settlementCashDelta,
       allocations,
       pricingSources: [...new Set(allocations.map(allocation => allocation.pricingSource))],
       status,

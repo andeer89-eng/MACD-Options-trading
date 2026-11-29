@@ -469,3 +469,265 @@ test('distinguishes no historical opening lot from an insufficient partial lot',
   });
   assert.equal(partialLot[0].status, 'OPTION_LOT_QUANTITY_MISMATCH');
 });
+
+
+function cashSettlementGroup(input: {
+  id: string;
+  type: 'OPASN' | 'OPEXC';
+  symbol: string;
+  optionQty: number;
+  optionDate?: string;
+  cashDate?: string;
+  cashDelta: number;
+}) {
+  return classifyOptionLifecycleActivities([
+    {
+      activityId: input.id,
+      activityType: input.type,
+      date: input.optionDate || '2026-11-20',
+      symbol: input.symbol,
+      qty: input.optionQty,
+      netAmount: 0,
+      price: null,
+      status: 'executed',
+      description: 'Index option exercise or assignment',
+    },
+    {
+      activityId: input.id,
+      activityType: 'OPCSH',
+      date: input.cashDate || '2026-11-21',
+      symbol: '',
+      qty: 0,
+      netAmount: input.cashDelta,
+      price: null,
+      status: 'executed',
+      description: 'Index option cash settlement',
+    },
+  ])[0];
+}
+
+function expiryGroup(input: {
+  id: string;
+  symbol: string;
+  qty: number;
+  date?: string;
+}) {
+  return classifyOptionLifecycleActivities([{
+    activityId: input.id,
+    activityType: 'OPEXP',
+    date: input.date || '2026-11-20',
+    symbol: input.symbol,
+    qty: input.qty,
+    netAmount: 0,
+    price: null,
+    status: 'executed',
+    description: 'Out-of-the-money option expired',
+  }])[0];
+}
+
+test('posts worthless short option expiry only after next-day activity and broker position removal', () => {
+  const symbol = 'AAPL261120P00150000';
+  const group = expiryGroup({ id: 'expiry-short-put', symbol, qty: 1 });
+  const result = buildOptionLifecycleSettlementPreview({
+    groups: [group],
+    orders: [optionOrder({
+      id: 'short-put-open',
+      symbol,
+      side: 'sell',
+      qty: 1,
+      price: 2,
+      at: '2026-11-18T15:00:00Z',
+    })],
+    fills: [],
+    brokerPositions: [],
+    asOf: '2026-11-21T12:00:00Z',
+    ...completeHistory,
+  });
+  assert.equal(result.length, 1);
+  assert.equal(result[0].status, 'PREVIEW_READY');
+  assert.equal(result[0].settlementKind, 'WORTHLESS_EXPIRY');
+  assert.equal(result[0].optionPositionSide, 'SHORT');
+  assert.equal(result[0].optionExitPrice, 0);
+  assert.equal(result[0].settlementCashDelta, 0);
+  assert.equal(result[0].optionRealizedPnlPreview, 200);
+  assert.equal(result[0].premiumAmount, 200);
+  assert.equal(result[0].accountingApplied, false);
+});
+
+test('posts worthless long option expiry as a premium loss after next-day confirmation', () => {
+  const symbol = 'AAPL261120C00150000';
+  const group = expiryGroup({ id: 'expiry-long-call', symbol, qty: -1 });
+  const result = buildOptionLifecycleSettlementPreview({
+    groups: [group],
+    orders: [optionOrder({
+      id: 'long-call-open',
+      symbol,
+      side: 'buy',
+      qty: 1,
+      price: 3.25,
+      at: '2026-11-18T15:00:00Z',
+    })],
+    fills: [],
+    brokerPositions: [],
+    asOf: '2026-11-21T12:00:00Z',
+    ...completeHistory,
+  });
+  assert.equal(result[0].status, 'PREVIEW_READY');
+  assert.equal(result[0].optionPositionSide, 'LONG');
+  assert.equal(result[0].optionExitPrice, 0);
+  assert.equal(result[0].optionRealizedPnlPreview, -325);
+});
+
+test('keeps OPEXP in review on expiry day or while broker still reports the option position', () => {
+  const symbol = 'AAPL261120P00150000';
+  const group = expiryGroup({ id: 'expiry-not-final', symbol, qty: 1 });
+  const order = optionOrder({
+    id: 'short-put-open',
+    symbol,
+    side: 'sell',
+    qty: 1,
+    price: 2,
+    at: '2026-11-18T15:00:00Z',
+  });
+  const sameDay = buildOptionLifecycleSettlementPreview({
+    groups: [group],
+    orders: [order],
+    fills: [],
+    brokerPositions: [],
+    asOf: '2026-11-20T23:59:00Z',
+    ...completeHistory,
+  });
+  assert.equal(sameDay[0].status, 'EXPIRATION_NOT_CONFIRMED_BY_NEXT_DAY');
+  const stillOpen = buildOptionLifecycleSettlementPreview({
+    groups: [group],
+    orders: [order],
+    fills: [],
+    brokerPositions: [{
+      symbol,
+      qty: -1,
+      asset_class: 'us_option',
+    }],
+    asOf: '2026-11-21T12:00:00Z',
+    ...completeHistory,
+  });
+  assert.equal(stillOpen[0].status, 'OPTION_POSITION_STILL_OPEN');
+  assert.equal(stillOpen[0].optionRealizedPnlPreview, null);
+});
+
+test('previews long SPXW cash settlement using OPCSH on a later broker activity date', () => {
+  const symbol = 'SPXW261120C06000000';
+  const group = cashSettlementGroup({
+    id: 'spx-long-call-cash',
+    type: 'OPEXC',
+    symbol,
+    optionQty: -1,
+    cashDelta: 5_000,
+  });
+  assert.equal(group.classification, 'CASH_SETTLEMENT');
+  const result = buildOptionLifecycleSettlementPreview({
+    groups: [group],
+    orders: [optionOrder({
+      id: 'spx-long-call-open',
+      symbol,
+      side: 'buy',
+      qty: 1,
+      price: 30,
+      at: '2026-11-18T15:00:00Z',
+    })],
+    fills: [],
+    brokerPositions: [],
+    asOf: '2026-11-22T12:00:00Z',
+    ...completeHistory,
+  });
+  assert.equal(result[0].status, 'PREVIEW_READY');
+  assert.equal(result[0].settlementKind, 'CASH_SETTLEMENT');
+  assert.equal(result[0].optionPositionSide, 'LONG');
+  assert.equal(result[0].optionExitPrice, 50);
+  assert.equal(result[0].settlementCashDelta, 5_000);
+  assert.equal(result[0].optionRealizedPnlPreview, 2_000);
+  assert.equal(result[0].underlyingSymbol, '');
+  assert.equal(result[0].underlyingShareDelta, 0);
+  assert.equal(result[0].premiumCashDelta, null);
+});
+
+test('previews short SPXW cash assignment with cash debit and premium gain', () => {
+  const symbol = 'SPXW261120P06000000';
+  const group = cashSettlementGroup({
+    id: 'spx-short-put-cash',
+    type: 'OPASN',
+    symbol,
+    optionQty: 1,
+    cashDelta: -5_000,
+  });
+  assert.equal(group.classification, 'CASH_SETTLEMENT');
+  const result = buildOptionLifecycleSettlementPreview({
+    groups: [group],
+    orders: [optionOrder({
+      id: 'spx-short-put-open',
+      symbol,
+      side: 'sell',
+      qty: 1,
+      price: 60,
+      at: '2026-11-18T15:00:00Z',
+    })],
+    fills: [],
+    brokerPositions: [],
+    asOf: '2026-11-22T12:00:00Z',
+    ...completeHistory,
+  });
+  assert.equal(result[0].status, 'PREVIEW_READY');
+  assert.equal(result[0].optionPositionSide, 'SHORT');
+  assert.equal(result[0].optionExitPrice, 50);
+  assert.equal(result[0].settlementCashDelta, -5_000);
+  assert.equal(result[0].optionRealizedPnlPreview, 1_000);
+});
+
+test('fails closed for cash settlement with the wrong cash direction or unsupported contract root', () => {
+  const longSymbol = 'SPXW261120C06000000';
+  const wrongSign = buildOptionLifecycleSettlementPreview({
+    groups: [cashSettlementGroup({
+      id: 'spx-long-call-wrong-sign',
+      type: 'OPEXC',
+      symbol: longSymbol,
+      optionQty: -1,
+      cashDelta: -5_000,
+    })],
+    orders: [optionOrder({
+      id: 'spx-long-call-open',
+      symbol: longSymbol,
+      side: 'buy',
+      qty: 1,
+      price: 30,
+      at: '2026-11-18T15:00:00Z',
+    })],
+    fills: [],
+    brokerPositions: [],
+    asOf: '2026-11-22T12:00:00Z',
+    ...completeHistory,
+  });
+  assert.equal(wrongSign[0].status, 'CASH_SETTLEMENT_SIGN_MISMATCH');
+
+  const unsupportedSymbol = 'AAPL261120C00150000';
+  const unsupported = buildOptionLifecycleSettlementPreview({
+    groups: [cashSettlementGroup({
+      id: 'unsupported-equity-cash',
+      type: 'OPEXC',
+      symbol: unsupportedSymbol,
+      optionQty: -1,
+      cashDelta: 5_000,
+    })],
+    orders: [optionOrder({
+      id: 'unsupported-call-open',
+      symbol: unsupportedSymbol,
+      side: 'buy',
+      qty: 1,
+      price: 30,
+      at: '2026-11-18T15:00:00Z',
+    })],
+    fills: [],
+    brokerPositions: [],
+    asOf: '2026-11-22T12:00:00Z',
+    ...completeHistory,
+  });
+  assert.equal(unsupported[0].status, 'CASH_SETTLEMENT_CONTRACT_UNSUPPORTED');
+});
