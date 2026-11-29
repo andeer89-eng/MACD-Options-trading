@@ -457,7 +457,7 @@ describe('Persistent Firestore execution ledger', () => {
     const inputSnapshot = {
       schemaVersion: 1,
       assetClass: 'STOCK',
-      strategyVersion: 'SERVER_STOCK_SHADOW_V1',
+      strategyVersion: 'SERVER_STOCK_SHADOW_V2',
       capturedAt: new Date(clock).toISOString(),
       config: { symbols: ['AAPL'] },
       brokerSnapshot: { account: { equity: 100_000 } },
@@ -466,7 +466,7 @@ describe('Persistent Firestore execution ledger', () => {
     };
     const inputManifest = createShadowInputManifest({
       assetClass: 'STOCK',
-      strategyVersion: 'SERVER_STOCK_SHADOW_V1',
+      strategyVersion: 'SERVER_STOCK_SHADOW_V2',
       capturedAt: inputSnapshot.capturedAt,
       config: inputSnapshot.config,
       brokerSnapshot: inputSnapshot.brokerSnapshot,
@@ -481,6 +481,7 @@ describe('Persistent Firestore execution ledger', () => {
       inputSnapshot,
     });
     assert.equal((record.replaySnapshot as any).chunkCount, 2);
+    assert.equal(record.source, 'SERVER_STOCK_SHADOW_V2');
     const replay = await ledger.getBotShadowReplayInputs('owner-a', 'STOCK', 'stock-replay-001');
     assert.ok(replay);
     assert.deepEqual(replay.inputSnapshot, inputSnapshot);
