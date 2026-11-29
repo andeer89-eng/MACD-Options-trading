@@ -1,5 +1,7 @@
 # OPTION lifecycle position reconciliation
 
+The immutable lifecycle activity ledger, sync manifest and event classifier are already integrated on `main` by PR #104. This increment adds position-provenance integration on top of that foundation.
+
 The Paper position reconciliation endpoint can use the immutable Alpaca option-lifecycle history as additional position provenance.
 
 ## What is included
