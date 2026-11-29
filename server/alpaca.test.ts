@@ -302,6 +302,7 @@ describe('Alpaca Paper Trading Enforcement & Proxy Routes', () => {
       const cycleLeases = new Map<string, any>();
       const shadowRuns = new Map<string, any[]>();
       const optionLifecycleEvents = new Map<string, any[]>();
+      const optionLifecycleSyncManifests = new Map<string, any>();
       const cycleLeaseTokens = new Map<string, number>();
       let tradingControl = {
         ownerId: TEST_FIREBASE_UID,
@@ -407,32 +408,56 @@ describe('Alpaca Paper Trading Enforcement & Proxy Routes', () => {
           let insertedCount = 0;
           let duplicateCount = 0;
           for (const activity of input.activities || []) {
-            const activityKey = [activity.id, activity.activity_type, activity.symbol].join('|');
+            const activityKey = [activity.id, activity.activity_type, String(activity.symbol || '').toUpperCase()].join('|');
             const existing = rows.find((row: any) => row.activityKey === activityKey);
             if (existing) {
               duplicateCount++;
               continue;
             }
-            rows.push({
-              activityId: activity.id,
+            const payload = {
+              schemaVersion: 2,
               activityKey,
-              activityType: activity.activity_type,
-              activitySubType: activity.activity_sub_type || '',
+              activityId: activity.id,
+              activityType: String(activity.activity_type || '').toUpperCase(),
+              activitySubType: String(activity.activity_sub_type || '').toUpperCase(),
               date: activity.date,
-              symbol: activity.symbol,
-              qty: activity.qty,
-              netAmount: activity.net_amount,
-              price: activity.price,
-              status: activity.status,
-              description: activity.description,
-              ownerId: input.ownerId,
+              symbol: String(activity.symbol || '').toUpperCase(),
+              qty: Number(activity.qty || 0),
+              netAmount: Number(activity.net_amount || 0),
+              price: activity.price === null || activity.price === undefined ? null : Number(activity.price),
+              status: String(activity.status || ''),
+              description: String(activity.description || '').slice(0, 500),
               source: 'ALPACA_PAPER_ACCOUNT_ACTIVITY',
+            };
+            rows.push({
+              ...payload,
+              ownerId: input.ownerId,
+              eventDigest: digestShadowInput(payload),
             });
             insertedCount++;
           }
           optionLifecycleEvents.set(input.ownerId, rows);
+          const syncId = 'test-option-lifecycle-sync';
+          const syncPayload = {
+            schemaVersion: 1,
+            syncId,
+            ownerId: input.ownerId,
+            source: 'ALPACA_PAPER_ACCOUNT_ACTIVITY',
+            mode: 'PAPER',
+            fetchedAt: input.fetchedAt,
+            historyComplete: input.historyComplete,
+            historyError: input.historyError || null,
+            receivedCount: (input.activities || []).length,
+            uniqueEventCount: rows.length,
+            eventDigest: digestShadowInput(rows.map((row: any) => row.eventDigest).sort()),
+          };
+          const syncManifest = {
+            ...syncPayload,
+            syncDigest: digestShadowInput(syncPayload),
+          };
+          optionLifecycleSyncManifests.set(input.ownerId, syncManifest);
           return {
-            syncId: 'test-option-lifecycle-sync',
+            syncId,
             fetchedAt: input.fetchedAt,
             receivedCount: (input.activities || []).length,
             uniqueEventCount: rows.length,
@@ -452,14 +477,9 @@ describe('Alpaca Paper Trading Enforcement & Proxy Routes', () => {
           nextPageToken: null,
         }),
         listOptionLifecycleSyncRuns: async (ownerId: string) => ({
-          syncRuns: [{
-            syncId: 'test-option-lifecycle-sync',
-            ownerId,
-            mode: 'PAPER',
-            fetchedAt: '2026-11-22T00:00:00.000Z',
-            historyComplete: true,
-            historyError: null,
-          }],
+          syncRuns: optionLifecycleSyncManifests.has(ownerId)
+            ? [optionLifecycleSyncManifests.get(ownerId)]
+            : [],
           nextPageToken: null,
         }),
         setTradingControl: async (ownerId: string, update: any) => {
@@ -1242,6 +1262,29 @@ describe('Alpaca Paper Trading Enforcement & Proxy Routes', () => {
       assert.equal(reconciliation.summary.corporateActionReplacements, 1);
       assert.equal(reconciliation.summary.cashSettlements, 1);
       assert.equal(reconciliation.summary.requiresFollowUp, 2);
+
+      const auditResponse = await fetch(`${baseUrl}/api/alpaca/option-lifecycle/audit`, {
+        headers: firebaseAuthHeaders(),
+      });
+      assert.equal(auditResponse.status, 200);
+      const auditBody = await auditResponse.json() as any;
+      assert.equal(auditBody.mode, 'PAPER');
+      assert.equal(auditBody.readOnly, true);
+      assert.equal(auditBody.accountingApplied, false);
+      assert.equal(auditBody.positionMutationPerformed, false);
+      assert.equal(auditBody.audit.coverage.syncManifestIntegrityVerified, true);
+      assert.equal(auditBody.audit.coverage.eventIntegrityVerified, true);
+      assert.equal(auditBody.audit.coverage.eventDigestMatchesSync, true);
+      assert.equal(auditBody.audit.coverage.eventCountMatchesSync, true);
+      assert.equal(auditBody.audit.coverage.integrityVerified, true);
+      assert.equal(auditBody.audit.coverage.reconciliationComplete, true);
+      assert.equal(auditBody.audit.summary.assignmentEvents, 1);
+      assert.equal(auditBody.audit.summary.optionTradeEvents, 3);
+      assert.equal(auditBody.audit.summary.corporateActionEvents, 2);
+      assert.equal(auditBody.audit.summary.cashSettlementEvents, 1);
+      const auditedAssignment = auditBody.audit.events.find((event: any) => event.activityType === 'OPASN');
+      assert.equal(auditedAssignment.occ.underlying, 'SPY');
+      assert.ok(auditedAssignment.relatedSameDayLifecycleEventIds.includes('activity-assignment-1|OPTRD|SPY'));
 
       const accountCall = calls.find((c) => c.url.startsWith('https://paper-api.alpaca.markets/v2/account'));
       assert.ok(accountCall);
