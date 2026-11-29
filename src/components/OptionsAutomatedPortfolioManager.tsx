@@ -82,6 +82,7 @@ import {
 import type { RegimePerformanceStat } from '../utils/activeLearningEngine';
 import { acquirePortfolioCycleLock, evaluatePortfolioRisk, evaluateShortPutOrderRisk } from '../utils/portfolioRiskEngine';
 import { resolveOptionsProfitTakePolicy, resolveOptionsTargetDeltaPolicy } from '../utils/optionsDeltaPolicy';
+import { compareOptionDecisionParity, createOptionDecisionInputDigest, type OptionDecisionParityReport } from '../utils/optionsDecisionParity';
 
 interface OptionsAutomatedPortfolioManagerProps {
   onSelectSymbolForChart: (sym: string) => void;
@@ -117,6 +118,8 @@ export const OptionsAutomatedPortfolioManager: React.FC<OptionsAutomatedPortfoli
   const [isServerShadowRunning, setIsServerShadowRunning] = useState(false);
   const [serverShadowResult, setServerShadowResult] = useState<any | null>(null);
   const [serverShadowError, setServerShadowError] = useState<string | null>(null);
+  const [browserParityRun, setBrowserParityRun] = useState<{ status: string; inputDigest?: string; candidates?: any[] } | null>(null);
+  const [optionParityReport, setOptionParityReport] = useState<OptionDecisionParityReport | null>(null);
 
   const isAlpacaConnected = Boolean(overview?.configured && overview?.account);
 
@@ -268,6 +271,8 @@ export const OptionsAutomatedPortfolioManager: React.FC<OptionsAutomatedPortfoli
     }
 
     const latestAccount = accountRef.current;
+    const parityOptionChains: Array<Record<string, any>> = [];
+    const parityCandidateEntries: Array<Record<string, any>> = [];
     const marketCandidates = await fetchLiveOptionsCandidates(signal);
     if (!isMountedRef.current || signal?.aborted || marketCandidates.length === 0) {
       if (!fromScheduler && isMountedRef.current) {
@@ -414,6 +419,19 @@ export const OptionsAutomatedPortfolioManager: React.FC<OptionsAutomatedPortfoli
           limit: 12,
         });
         if (!chainRes.ok || chainRes.contracts.length === 0) continue;
+        const parityChain: Record<string, any> = {
+          underlying: cand.symbol,
+          contracts: chainRes.contracts.map((contract) => ({
+            symbol: String(contract.symbol || ''),
+            underlying_symbol: String(contract.underlying_symbol || ''),
+            type: String(contract.type || ''),
+            expiration_date: String(contract.expiration_date || ''),
+            strike_price: Number(contract.strike_price),
+            tradable: Boolean(contract.tradable),
+          })),
+          snapshots: [],
+        };
+        parityOptionChains.push(parityChain);
 
         const tradable = chainRes.contracts
           .filter((c) => c.tradable && !pendingSymbols.has(c.symbol.toUpperCase()))
@@ -425,6 +443,19 @@ export const OptionsAutomatedPortfolioManager: React.FC<OptionsAutomatedPortfoli
           actionsLog.push(`Skipped ${cand.symbol}: OPRA option quotes unavailable — ${snapshotRes.error || 'feed error'}`);
           continue;
         }
+        parityChain.snapshots = snapshotRes.snapshots.map((snapshot) => ({
+          symbol: String(snapshot.symbol || ''),
+          isUsable: Boolean(snapshot.isUsable),
+          bidPrice: snapshot.bidPrice === null ? null : Number(snapshot.bidPrice),
+          askPrice: snapshot.askPrice === null ? null : Number(snapshot.askPrice),
+          spreadPercent: snapshot.spreadPercent === null ? null : Number(snapshot.spreadPercent),
+          delta: snapshot.delta === null ? null : Number(snapshot.delta),
+          bidSize: snapshot.bidSize === null ? null : Number(snapshot.bidSize),
+          askSize: snapshot.askSize === null ? null : Number(snapshot.askSize),
+          impliedVolatility: snapshot.impliedVolatility === null ? null : Number(snapshot.impliedVolatility),
+          quoteTimestamp: snapshot.quoteTimestamp || null,
+          quoteAgeMs: snapshot.quoteAgeMs === null ? null : Number(snapshot.quoteAgeMs),
+        }));
         const snapshotsBySymbol = new Map(snapshotRes.snapshots.map((snapshot) => [snapshot.symbol, snapshot]));
         const deltaPolicy = resolveOptionsTargetDeltaPolicy(
           latestAccount.targetDelta,
@@ -501,6 +532,12 @@ export const OptionsAutomatedPortfolioManager: React.FC<OptionsAutomatedPortfoli
           (o) => o.client_order_id === clientOrderId
         );
         if (hasDuplicateId) continue;
+        parityCandidateEntries.push({
+          underlying: cand.symbol,
+          symbol: chosen.symbol,
+          strike: Number(chosen.strike_price),
+          expiration: String(chosen.expiration_date),
+        });
 
         const orderRes = await submitOrder({
           symbol: chosen.symbol,
@@ -525,6 +562,81 @@ export const OptionsAutomatedPortfolioManager: React.FC<OptionsAutomatedPortfoli
           actionsLog.push(`Order rejected ${chosen.symbol}: ${orderRes.error}`);
         }
       }
+    }
+
+    const safeNumber = (value: unknown): number | null => {
+      if (value === null || value === undefined || value === '') return null;
+      const number = Number(value);
+      return Number.isFinite(number) ? number : null;
+    };
+    const browserDecisionInputs = {
+      config: {
+        targetDelta: safeNumber(latestAccount.targetDelta),
+        profitTakePercent: safeNumber(latestAccount.profitTakePercent),
+        minDte: safeNumber(latestAccount.minDte),
+        maxOpenPositions: safeNumber(latestAccount.maxOpenPositions),
+        tradingWarzStrictFilter: Boolean(latestAccount.tradingWarzStrictFilter),
+        activeMemory: {
+          calibratedMaxDelta: safeNumber(latestAccount.activeMemory?.calibratedMaxDelta),
+          calibratedProfitTakePct: safeNumber(latestAccount.activeMemory?.calibratedProfitTakePct),
+          learningIterations: safeNumber(latestAccount.activeMemory?.learningIterations),
+          lastUpdated: String(latestAccount.activeMemory?.lastUpdated || ''),
+        },
+        symbols: ['SPY', 'QQQ', 'IWM', 'AAPL', 'NVDA', 'MSFT'],
+      },
+      brokerSnapshot: {
+        fetchedAt: String(activeOverview.fetchedAt || ''),
+        account: {
+          equity: safeNumber(activeOverview.account.equity),
+          cash: safeNumber(activeOverview.account.cash),
+          options_buying_power: safeNumber(activeOverview.account.options_buying_power),
+          options_approved_level: safeNumber(activeOverview.account.options_approved_level),
+        },
+        equityPositions: (activeOverview.equityPositions || []).map((position: any) => ({
+          symbol: String(position.symbol || ''), qty: safeNumber(position.qty), side: String(position.side || ''),
+          asset_class: String(position.asset_class || ''), avg_entry_price: safeNumber(position.avg_entry_price),
+        })),
+        optionPositions: (activeOverview.optionPositions || []).map((position: any) => ({
+          symbol: String(position.symbol || ''), qty: safeNumber(position.qty), side: String(position.side || ''),
+          asset_class: String(position.asset_class || ''), avg_entry_price: safeNumber(position.avg_entry_price),
+        })),
+        orders: (activeOverview.orders || []).map((order: any) => ({
+          symbol: String(order.symbol || ''), side: String(order.side || ''), status: String(order.status || ''),
+          qty: safeNumber(order.qty), filled_qty: safeNumber(order.filled_qty),
+          client_order_id: String(order.client_order_id || ''),
+        })),
+        portfolioHistory: (activeOverview.portfolioHistory || []).map((point: any) => ({
+          timestamp: safeNumber(point.timestamp), equity: safeNumber(point.equity),
+        })),
+      },
+      marketData: {
+        underlyings: marketCandidates.map((candidate) => ({
+          symbol: candidate.symbol,
+          candles: candidate.fullCandles.map((bar) => ({
+            timestamp: safeNumber(bar.timestamp), dateStr: String(bar.dateStr || ''),
+            open: safeNumber(bar.open), high: safeNumber(bar.high), low: safeNumber(bar.low),
+            close: safeNumber(bar.close), volume: safeNumber(bar.volume),
+          })),
+        })),
+        optionChains: parityOptionChains,
+      },
+      marketHealth: activeHealth?.current ? {
+        score: safeNumber(activeHealth.current.score),
+        label: String(activeHealth.current.label || ''),
+        safetyStatus: String(activeHealth.current.safetyStatus || ''),
+        allowNewEntries: Boolean(activeHealth.current.allowNewEntries),
+        vix: safeNumber(activeHealth.current.vix),
+        netVolume1MBillions: safeNumber(activeHealth.current.netVolume1MBillions),
+      } : null,
+    };
+    try {
+      const inputDigest = await createOptionDecisionInputDigest({
+        source: 'BROWSER_OPTION_CYCLE_INPUTS_V1',
+        inputs: browserDecisionInputs,
+      });
+      setBrowserParityRun({ status: 'EVALUATED', inputDigest, candidates: parityCandidateEntries });
+    } catch {
+      setBrowserParityRun({ status: 'BLOCKED', candidates: undefined });
     }
 
     await refreshAlpaca();
@@ -718,6 +830,7 @@ export const OptionsAutomatedPortfolioManager: React.FC<OptionsAutomatedPortfoli
       return;
     }
     setIsCycleRunning(true);
+    setOptionParityReport(null);
     setCycleFeedbackMessage('Scanning Alpaca Paper OCC option contracts (SPY, QQQ, IWM, AAPL, NVDA, MSFT) & TradingWarz Golden Zones...');
 
     try {
@@ -783,6 +896,20 @@ export const OptionsAutomatedPortfolioManager: React.FC<OptionsAutomatedPortfoli
       if (!shadow.ok) throw new Error(shadow.error || 'OPTION server shadow evaluation failed.');
       const result = shadow.data?.cycle?.value?.result || null;
       setServerShadowResult(result);
+      const serverInputDigest = result?.inputManifest
+        ? await createOptionDecisionInputDigest({
+            source: 'SERVER_OPTION_SHADOW_MANIFEST_V1',
+            manifest: result.inputManifest,
+          })
+        : undefined;
+      setOptionParityReport(compareOptionDecisionParity(
+        browserParityRun || { status: 'NOT_RUN' },
+        {
+          status: result?.status,
+          inputDigest: serverInputDigest,
+          candidates: result?.decisions?.candidateEntries,
+        },
+      ));
       setCycleFeedbackMessage(
         result?.status === 'BLOCKED'
           ? `OPTION server shadow blocked: ${result.reason || 'safety gate'}.`
@@ -1109,6 +1236,19 @@ export const OptionsAutomatedPortfolioManager: React.FC<OptionsAutomatedPortfoli
               </div>
             )}
             <div className="text-[10px] text-zinc-400">Shadow proposals only. No orders, cancellations, or position changes were sent to Alpaca.</div>
+            {optionParityReport && (
+              <div data-testid="option-decision-parity-report" className="mt-2 rounded-lg border border-zinc-700 bg-zinc-900/70 p-2.5 space-y-1">
+                <div className="flex items-center justify-between gap-2 text-[11px] font-bold text-zinc-200">
+                  <span>Browser / Server Decision Parity</span>
+                  <span className={optionParityReport.status === 'MATCH' ? 'text-emerald-300' : optionParityReport.status === 'MISMATCH' ? 'text-rose-300' : 'text-amber-300'}>{optionParityReport.status}</span>
+                </div>
+                <div className="text-[10px] text-zinc-400">{optionParityReport.reason} · inputs equivalent: {optionParityReport.inputsEquivalent ? 'yes' : 'no'}</div>
+                <div className="text-[10px] text-zinc-500">Browser candidates: {optionParityReport.browserCandidateCount} · Server candidates: {optionParityReport.serverCandidateCount}</div>
+                {optionParityReport.status === 'INCOMPARABLE' && (
+                  <div className="text-[10px] text-amber-200/80">No parity claim is made: the browser cycle and server shadow currently capture independent decision snapshots. A MATCH requires the same complete snapshot digest on both evaluators.</div>
+                )}
+              </div>
+            )}
           </div>
         )}
 
