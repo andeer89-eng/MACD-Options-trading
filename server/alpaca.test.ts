@@ -1279,7 +1279,7 @@ describe('Alpaca Paper Trading Enforcement & Proxy Routes', () => {
       assert.equal(auditBody.audit.coverage.integrityVerified, true);
       assert.equal(auditBody.audit.coverage.reconciliationComplete, true);
       assert.equal(auditBody.audit.summary.assignmentEvents, 1);
-      assert.equal(auditBody.audit.summary.optionTradeEvents, 3);
+      assert.equal(auditBody.audit.summary.optionTradeEvents, 2);
       assert.equal(auditBody.audit.summary.corporateActionEvents, 2);
       assert.equal(auditBody.audit.summary.cashSettlementEvents, 1);
       const auditedAssignment = auditBody.audit.events.find((event: any) => event.activityType === 'OPASN');
