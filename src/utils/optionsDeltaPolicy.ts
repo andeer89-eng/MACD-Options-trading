@@ -32,3 +32,38 @@ export function resolveOptionsTargetDeltaPolicy(
     effectiveTargetDelta: Number(Math.min(configured, calibrated ?? configured).toFixed(4)),
   };
 }
+
+
+export interface OptionsProfitTakePolicy {
+  configuredProfitTakePercent: number;
+  calibratedProfitTakePct: number | null;
+  effectiveProfitTakePercent: number;
+}
+
+/**
+ * The learned profit target is an exit threshold ceiling: it can lock gains
+ * earlier than the manual setting, but never delay a risk-reducing exit.
+ */
+export function resolveOptionsProfitTakePolicy(
+  configuredProfitTakePercent: unknown,
+  calibratedProfitTakePct?: unknown,
+): OptionsProfitTakePolicy {
+  const configuredValue = Number(configuredProfitTakePercent);
+  const configured = Number.isFinite(configuredValue)
+    ? Math.max(10, Math.min(95, configuredValue))
+    : 75;
+
+  let calibrated: number | null = null;
+  if (calibratedProfitTakePct !== undefined && calibratedProfitTakePct !== null) {
+    const learnedValue = Number(calibratedProfitTakePct);
+    calibrated = Number.isFinite(learnedValue)
+      ? Math.max(10, Math.min(95, learnedValue))
+      : 10;
+  }
+
+  return {
+    configuredProfitTakePercent: Number(configured.toFixed(2)),
+    calibratedProfitTakePct: calibrated === null ? null : Number(calibrated.toFixed(2)),
+    effectiveProfitTakePercent: Number(Math.min(configured, calibrated ?? configured).toFixed(2)),
+  };
+}
