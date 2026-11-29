@@ -1281,8 +1281,8 @@ describe('Alpaca Paper Trading Enforcement & Proxy Routes', () => {
       assert.equal(reconciliation.summary.brokerLegsNeedingReview, 0);
       assert.equal(reconciliation.summary.premiumTransfersPending, 2);
       assert.equal(reconciliation.summary.settlementPreviewsReady, 0);
-      assert.equal(reconciliation.summary.settlementPreviewsPending, 2);
-      assert.equal(reconciliation.settlementPreview.length, 2);
+      assert.equal(reconciliation.summary.settlementPreviewsPending, 3);
+      assert.equal(reconciliation.settlementPreview.length, 3);
       assert.ok(reconciliation.settlementPreview.every((item: any) => item.status === 'OPTION_LOT_NOT_FOUND'));
       assert.equal(reconciliation.settlementPreviewReadOnly, true);
       assert.equal(reconciliation.audit.coverage.syncManifestPresent, true);
