@@ -1017,7 +1017,7 @@ export function createAlpacaRouter(
     });
   });
 
-  router.get('/api/alpaca/reconciliation/positions', async (_req: Request, res: Response) => {
+  router.get('/api/alpaca/reconciliation/positions', async (req: Request, res: Response) => {
     if (!executionLedger) {
       res.status(503).json({ error: 'Persistent execution ledger is not configured.', mode: 'PAPER' });
       return;
@@ -1055,6 +1055,25 @@ export function createAlpacaRouter(
           ledgerOrders.push(result);
         }
       }
+      let optionLifecycleEvidence: Parameters<typeof buildPositionReconciliation>[0]['optionLifecycle'];
+      const lifecycleOwnerId = (req as Request & { alpacaUid?: string }).alpacaUid || '';
+      if (lifecycleOwnerId &&
+          typeof executionLedger.listAllOptionLifecycleActivities === 'function' &&
+          typeof executionLedger.listOptionLifecycleSyncRuns === 'function') {
+        const [lifecycleHistory, syncHistory] = await Promise.all([
+          executionLedger.listAllOptionLifecycleActivities(lifecycleOwnerId, { maxPages: 100, maxRecords: 50_000 }),
+          executionLedger.listOptionLifecycleSyncRuns(lifecycleOwnerId, { limit: 1 }),
+        ]);
+        const latestSync = syncHistory.syncRuns[0] || null;
+        optionLifecycleEvidence = {
+          events: lifecycleHistory.events as any[],
+          sourceHistoryComplete: latestSync?.historyComplete === true,
+          ledgerHistoryComplete: lifecycleHistory.complete,
+          fetchedAt: latestSync?.fetchedAt ? String(latestSync.fetchedAt) : null,
+          asOf: String(snapshot.fetchedAt || ''),
+        };
+      }
+
       const reconciliation = buildPositionReconciliation({
         brokerPositions: snapshot.positions.map((position: any) => ({
           symbol: String(position?.symbol || ''),
@@ -1063,16 +1082,22 @@ export function createAlpacaRouter(
           asset_class: position?.asset_class,
         })),
         orders: ledgerOrders,
+        ...(optionLifecycleEvidence ? { optionLifecycle: optionLifecycleEvidence } : {}),
       });
       const completedAt = new Date().toISOString();
-      const nonMatched = reconciliation.summary.unattributedOrExternalActivity +
+      const positionNonMatched = reconciliation.summary.unattributedOrExternalActivity +
         reconciliation.summary.unexplainedVariance;
+      const nonMatched = positionNonMatched + (reconciliation.optionLifecycle.requiresFollowUp ? 1 : 0);
       const currentPositionAlertIds = new Set<string>();
       for (const row of reconciliation.rows) {
         const alertId = 'position-' + createHash('sha256').update(row.symbol).digest('hex').slice(0, 48);
         currentPositionAlertIds.add(alertId);
-        if (row.classification === 'LEDGER_NET_EQUALS_BROKER') {
-          await executionLedger.resolveOperationalAlert(alertId, 'Position quantity now matches the application-ledger net fills.');
+        if ([
+          'LEDGER_NET_EQUALS_BROKER',
+          'LIFECYCLE_NET_EQUALS_BROKER',
+          'LEDGER_AND_LIFECYCLE_NET_EQUALS_BROKER',
+        ].includes(row.classification)) {
+          await executionLedger.resolveOperationalAlert(alertId, 'Position quantity now matches verified application fills and/or option-lifecycle underlying-share activity.');
         } else {
           const unexplained = row.classification === 'UNEXPLAINED_VARIANCE';
           await executionLedger.upsertOperationalAlert({
@@ -1122,18 +1147,31 @@ export function createAlpacaRouter(
         skippedTerminal: 0,
         failed: nonMatched,
         errorCount: nonMatched,
-        errors: reconciliation.rows
-          .filter(row => row.classification !== 'LEDGER_NET_EQUALS_BROKER')
-          .slice(0, 100)
-          .map(row => ({ clientOrderId: row.symbol, error: row.classification })),
+        errors: [
+          ...reconciliation.rows
+            .filter(row => ![
+              'LEDGER_NET_EQUALS_BROKER',
+              'LIFECYCLE_NET_EQUALS_BROKER',
+              'LEDGER_AND_LIFECYCLE_NET_EQUALS_BROKER',
+            ].includes(row.classification))
+            .slice(0, 100)
+            .map(row => ({ clientOrderId: row.symbol, error: row.classification })),
+          ...(reconciliation.optionLifecycle.requiresFollowUp
+            ? [{ clientOrderId: '__option_lifecycle__', error: 'OPTION_LIFECYCLE_FOLLOW_UP_REQUIRED' }]
+            : []),
+        ],
         summary: reconciliation.summary,
         rows: reconciliation.rows.slice(0, 500).map(row => ({
           symbol: row.symbol,
           assetClass: row.assetClass,
           brokerQty: row.brokerQty,
           ledgerNetFillQty: row.ledgerNetFillQty,
+          lifecycleNetQty: row.lifecycleNetQty,
+          reconciledNetQty: row.reconciledNetQty,
           unexplainedQty: row.unexplainedQty,
           appFillCount: row.appFillCount,
+          lifecycleActivityCount: row.lifecycleActivityCount,
+          lifecycleCashDelta: row.lifecycleCashDelta,
           classification: row.classification,
         })),
       });
@@ -1143,6 +1181,7 @@ export function createAlpacaRouter(
         brokerPositionCount: snapshot.positions.length,
         ledgerOrderCount: ledgerOrders.length,
         reconciliation,
+        optionLifecycle: reconciliation.optionLifecycle,
         runId,
         readOnly: true,
       });
