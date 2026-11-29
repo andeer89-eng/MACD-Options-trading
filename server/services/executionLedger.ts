@@ -532,6 +532,15 @@ export function createExecutionLedger(options: ExecutionLedgerOptions) {
       snapshotChunkCount = Math.ceil(snapshotBytes.byteLength / SHADOW_REPLAY_CHUNK_BYTES);
     }
 
+    const manifest = result.inputManifest as Record<string, unknown> | undefined;
+    const supportedStrategyVersions = input.botId === 'STOCK'
+      ? ['SERVER_STOCK_SHADOW_V1', 'SERVER_STOCK_SHADOW_V2']
+      : ['SERVER_OPTION_SHADOW_V1'];
+    const strategyVersion = typeof manifest?.strategyVersion === 'string' &&
+      manifest.assetClass === input.botId &&
+      supportedStrategyVersions.includes(manifest.strategyVersion)
+        ? manifest.strategyVersion
+        : input.botId === 'STOCK' ? 'SERVER_STOCK_SHADOW_V1' : 'SERVER_OPTION_SHADOW_V1';
     const collection = botShadowRunsCollectionPath(input.ownerId, input.botId);
     const runId = input.runId;
     const replaySnapshot = snapshotBytes && snapshotDigest
@@ -657,6 +666,7 @@ export function createExecutionLedger(options: ExecutionLedgerOptions) {
     const manifest = record.result?.inputManifest as Record<string, unknown> | undefined;
     if (!manifest || inputSnapshot.schemaVersion !== 1 || inputSnapshot.assetClass !== botId ||
         !Number.isFinite(Date.parse(String(inputSnapshot.capturedAt || ''))) ||
+        record.source !== inputSnapshot.strategyVersion ||
         inputSnapshot.strategyVersion !== manifest.strategyVersion ||
         manifest.configDigest !== digestShadowInput(inputSnapshot.config) ||
         manifest.brokerSnapshotDigest !== digestShadowInput(inputSnapshot.brokerSnapshot) ||
