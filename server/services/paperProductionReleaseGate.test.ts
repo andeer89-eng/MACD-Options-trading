@@ -60,6 +60,13 @@ test('release assessment keeps fixture-backed and unverified live gates partial 
   assert.equal(report.autoRemediation, false);
 });
 
+test('release assessment blocks implicit default control state that has not been persisted', () => {
+  const input = completeInputs();
+  input.ownerControl!.version = 0;
+  const report = evaluatePaperProductionReleaseGate(input);
+  assert.equal(report.gates.find(gate => gate.id === 'SAFETY')?.status, 'BLOCKED');
+});
+
 test('release assessment fails safety when either bot is armed or execution master gate is enabled', () => {
   const armed = completeInputs();
   armed.deployment.botExecutionEnabled = true;
