@@ -31,7 +31,14 @@ export type OptionSettlementPreviewStatus =
   | 'OPTION_LOT_NOT_FOUND'
   | 'OPTION_LOT_QUANTITY_MISMATCH'
   | 'OPTION_LOT_PRICE_UNAVAILABLE'
-  | 'CONTRACT_HISTORY_AMBIGUOUS';
+  | 'CONTRACT_HISTORY_AMBIGUOUS'
+  | 'OPTION_POSITION_STILL_OPEN'
+  | 'EXPIRATION_NOT_CONFIRMED_BY_NEXT_DAY'
+  | 'CASH_SETTLEMENT_LEG_MISSING_OR_AMBIGUOUS'
+  | 'CASH_SETTLEMENT_AMOUNT_INVALID'
+  | 'CASH_SETTLEMENT_SIGN_MISMATCH'
+  | 'CASH_SETTLEMENT_CONTRACT_UNSUPPORTED'
+  | 'OPTION_LOT_SIDE_AMBIGUOUS';
 
 export interface OptionSettlementLotAllocation {
   openingOrderId: string;
@@ -45,7 +52,8 @@ export interface OptionLifecycleSettlementPreviewItem {
   activityId: string;
   date: string;
   optionSymbol: string;
-  activityType: 'OPASN' | 'OPEXC';
+  activityType: 'OPASN' | 'OPEXC' | 'OPEXP';
+  settlementKind: 'UNDERLYING_DELIVERY' | 'CASH_SETTLEMENT' | 'WORTHLESS_EXPIRY';
   optionPositionSide: 'LONG' | 'SHORT';
   contracts: number;
   underlyingSymbol: string;
@@ -57,6 +65,9 @@ export interface OptionLifecycleSettlementPreviewItem {
   premiumCashDelta: number | null;
   effectiveUnderlyingPrice: number | null;
   combinedCashDeltaPreview: number | null;
+  optionExitPrice: number | null;
+  optionRealizedPnlPreview: number | null;
+  settlementCashDelta: number | null;
   allocations: OptionSettlementLotAllocation[];
   pricingSources: Array<'FILL_ACTIVITIES' | 'ORDER_FILLED_AVG_PRICE'>;
   status: OptionSettlementPreviewStatus;
@@ -92,9 +103,13 @@ interface PreviewGroupEvent {
   optionSymbol: string;
   date: string;
   contracts: number;
+  settlementKind: 'UNDERLYING_DELIVERY' | 'CASH_SETTLEMENT' | 'WORTHLESS_EXPIRY';
+  cashSettlement: OptionLifecycleReconciliationGroup['cashSettlements'][number] | null;
 }
 
 const OPTION_SYMBOL = /^[A-Z]{1,6}\d{6}[CP]\d{8}$/;
+const INDEX_OPTION_ROOTS = new Set(['SPX', 'SPXW', 'SPXO', 'XSP', 'VIX', 'VIXW', 'DJX', 'DJXW']);
+const STANDARD_OPTION_MULTIPLIER = 100;
 const QTY_TOLERANCE = 0.00001;
 
 function dateKey(value: string): string {
