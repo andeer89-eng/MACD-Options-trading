@@ -5,6 +5,7 @@ import { generateKeyPairSync, sign as signJwt } from 'node:crypto';
 import { createApp } from '../server.ts';
 import { ExecutionLedgerConflictError } from './services/executionLedger.ts';
 import { digestShadowInput } from './services/shadowInputManifest.ts';
+import { createOptionDecisionInputDigest } from '../src/utils/optionsDecisionParity.ts';
 import { createStockBotShadowStrategy } from './services/stockBotShadowStrategy.ts';
 import type { Candle } from '../src/utils/trullasStrategy.ts';
 import { createAlpacaService, isValidAlpacaPaperUrl, resolveAlpacaConfig } from './services/alpaca.ts';
@@ -1212,6 +1213,8 @@ describe('Alpaca Paper Trading Enforcement & Proxy Routes', () => {
       assert.equal(body.readOnly, true);
       assert.equal(body.brokerSideEffects, false);
       assert.equal(body.inputDigest.length, 64);
+      assert.equal(body.inputDigest, digestShadowInput(snapshot));
+      assert.equal(await createOptionDecisionInputDigest(snapshot), body.inputDigest);
       assert.equal(body.result.status, 'EVALUATED');
       assert.equal(body.result.execution.ordersSubmitted, 0);
       assert.equal(body.result.execution.brokerSideEffects, false);
