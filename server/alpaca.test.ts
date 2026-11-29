@@ -1175,6 +1175,7 @@ describe('Alpaca Paper Trading Enforcement & Proxy Routes', () => {
       assert.deepEqual(data.optionLifecycleActivities.map((activity: any) => activity.activity_type), ['OPASN', 'OPTRD', 'OPEXP', 'OPEXC', 'OPCA', 'OPCA', 'OPCSH']);
       assert.equal(data.optionLifecycleActivities[0].symbol, 'SPY261120P00560000');
       assert.equal(data.optionLifecycleActivities[1].qty, 100);
+      assert.equal(data.optionLifecycleActivities.find((activity: any) => activity.activity_type === 'OPCA').activity_sub_type, 'SPLIT.FSPLIT');
       assert.ok(calls.some((call) => call.url.includes('activity_types=OPASN%2COPEXC%2COPEXP%2COPTRD') || call.url.includes('activity_types=OPASN,OPEXC,OPEXP,OPTRD')));
       assert.ok(calls.some((call) => call.url.includes('before_order_id=ord-eq-open-1')));
       assert.ok(calls.some((call) => call.url.includes('page_token=fill-page-099')));
