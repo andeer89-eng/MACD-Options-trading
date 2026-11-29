@@ -82,6 +82,7 @@ export interface OptionLifecycleAuditEvent {
   currentOptionPositionQty: number | null;
   currentUnderlyingPositionQty: number | null;
   relatedSameDayLifecycleEventIds: string[];
+  activityKey: string;
   notes: string[];
 }
 
@@ -342,7 +343,11 @@ export function buildOptionLifecycleAudit(input: {
     if (!underlying) continue;
     const key = row.event.date.slice(0, 10) + ':' + underlying;
     const list = sameDayGroups.get(key) || [];
-    list.push(row.event.activityId);
+    list.push([
+      row.event.activityId,
+      row.type,
+      String(row.symbol || ''),
+    ].join('|'));
     sameDayGroups.set(key, list);
   }
 
@@ -352,14 +357,16 @@ export function buildOptionLifecycleAudit(input: {
     const relatedUnderlying = row.occ?.underlying ||
       (row.type === 'OPTRD' ? String(row.symbol || '').toUpperCase() : '');
     const relatedKey = relatedUnderlying ? row.event.date.slice(0, 10) + ':' + relatedUnderlying : '';
+    const currentEventRef = [row.event.activityId, row.type, String(row.symbol || '')].join('|');
     const relatedIds = relatedKey && ['OPTRD', 'OPASN', 'OPEXC', 'OPEXP'].includes(row.type)
-      ? (sameDayGroups.get(relatedKey) || []).filter(id => id !== row.event.activityId)
+      ? (sameDayGroups.get(relatedKey) || []).filter(ref => ref !== currentEventRef)
       : [];
     if (row.occ && (row.type === 'OPASN' || row.type === 'OPEXC') && underlyingQty === null) {
       row.notes.push('No current underlying position exists; this does not prove a historical assignment/exercise mismatch because the shares may since have been closed.');
     }
     return {
       activityId: row.event.activityId,
+      activityKey: String(row.event.activityKey || [row.event.activityId, row.type, row.symbol || ''].join('|')),
       activityType: row.type,
       activitySubType: String(row.event.activitySubType || '').toUpperCase() || undefined,
       date: row.event.date,
