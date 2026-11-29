@@ -587,74 +587,101 @@ export const OptionsAutomatedPortfolioManager: React.FC<OptionsAutomatedPortfoli
       const number = Number(value);
       return Number.isFinite(number) ? number : null;
     };
-    const browserDecisionInputs = {
+    const pickFields = (source: any, fields: string[]) => Object.fromEntries(
+      fields.filter((field) => source?.[field] !== undefined).map((field) => [field, source[field]])
+    );
+    const accountFields = [
+      'equity', 'buying_power', 'cash', 'portfolio_value', 'daytrade_count',
+      'day_pnl', 'day_pnl_pct', 'options_buying_power', 'options_approved_level',
+      'pattern_day_trader', 'status', 'trading_blocked', 'account_blocked',
+      'trade_suspended_by_user', 'last_equity', 'currency',
+    ];
+    const positionFields = [
+      'asset_id', 'symbol', 'exchange', 'asset_class', 'avg_entry_price', 'qty',
+      'side', 'market_value', 'cost_basis', 'unrealized_pl', 'unrealized_plpc',
+      'current_price', 'lastday_price', 'change_today',
+    ];
+    const orderFields = [
+      'id', 'client_order_id', 'symbol', 'asset_class', 'qty', 'filled_qty',
+      'filled_avg_price', 'order_class', 'order_type', 'type', 'side',
+      'time_in_force', 'limit_price', 'stop_price', 'status', 'extended_hours',
+      'submitted_at', 'filled_at', 'expired_at', 'canceled_at', 'failed_at',
+      'updated_at', 'estimated_exposure_usd',
+    ];
+    const decisionNowMs = Date.now();
+    const capturedAt = new Date(Date.now()).toISOString();
+    const snapshotFallbackNowMs = parityContracts.length === 0 ? decisionNowMs : undefined;
+    const browserSnapshot = {
+      schemaVersion: 1,
+      assetClass: 'OPTION',
+      strategyVersion: 'SERVER_OPTION_SHADOW_V3',
+      capturedAt,
       config: {
+        underlyings: ['SPY', 'QQQ', 'IWM', 'AAPL', 'NVDA', 'MSFT'],
         targetDelta: safeNumber(latestAccount.targetDelta),
-        profitTakePercent: safeNumber(latestAccount.profitTakePercent),
+        activeMemory: latestAccount.activeMemory ? {
+          calibratedMaxDelta: safeNumber(latestAccount.activeMemory.calibratedMaxDelta),
+          calibratedProfitTakePct: safeNumber(latestAccount.activeMemory.calibratedProfitTakePct),
+          learningIterations: safeNumber(latestAccount.activeMemory.learningIterations) ?? 0,
+          lastUpdated: String(latestAccount.activeMemory.lastUpdated || ''),
+        } : null,
         minDte: safeNumber(latestAccount.minDte),
         maxOpenPositions: safeNumber(latestAccount.maxOpenPositions),
+        profitTakePercent: safeNumber(latestAccount.profitTakePercent),
         tradingWarzStrictFilter: Boolean(latestAccount.tradingWarzStrictFilter),
-        activeMemory: {
-          calibratedMaxDelta: safeNumber(latestAccount.activeMemory?.calibratedMaxDelta),
-          calibratedProfitTakePct: safeNumber(latestAccount.activeMemory?.calibratedProfitTakePct),
-          learningIterations: safeNumber(latestAccount.activeMemory?.learningIterations),
-          lastUpdated: String(latestAccount.activeMemory?.lastUpdated || ''),
-        },
-        symbols: ['SPY', 'QQQ', 'IWM', 'AAPL', 'NVDA', 'MSFT'],
       },
       brokerSnapshot: {
-        fetchedAt: String(activeOverview.fetchedAt || ''),
-        account: {
-          equity: safeNumber(activeOverview.account.equity),
-          cash: safeNumber(activeOverview.account.cash),
-          options_buying_power: safeNumber(activeOverview.account.options_buying_power),
-          options_approved_level: safeNumber(activeOverview.account.options_approved_level),
-        },
-        equityPositions: (activeOverview.equityPositions || []).map((position: any) => ({
-          symbol: String(position.symbol || ''), qty: safeNumber(position.qty), side: String(position.side || ''),
-          asset_class: String(position.asset_class || ''), avg_entry_price: safeNumber(position.avg_entry_price),
-        })),
-        optionPositions: (activeOverview.optionPositions || []).map((position: any) => ({
-          symbol: String(position.symbol || ''), qty: safeNumber(position.qty), side: String(position.side || ''),
-          asset_class: String(position.asset_class || ''), avg_entry_price: safeNumber(position.avg_entry_price),
-        })),
-        orders: (activeOverview.orders || []).map((order: any) => ({
-          symbol: String(order.symbol || ''), side: String(order.side || ''), status: String(order.status || ''),
-          qty: safeNumber(order.qty), filled_qty: safeNumber(order.filled_qty),
-          client_order_id: String(order.client_order_id || ''),
-        })),
+        configured: Boolean(activeOverview.configured),
+        fetchedAt: activeOverview.fetchedAt || null,
+        account: pickFields(activeOverview.account, accountFields),
+        equityPositions: (activeOverview.equityPositions || []).map((position: any) => pickFields(position, positionFields)),
+        positions: (activeOverview.positions || []).map((position: any) => pickFields(position, positionFields)),
+        orders: (activeOverview.orders || []).map((order: any) => pickFields(order, orderFields)),
         portfolioHistory: (activeOverview.portfolioHistory || []).map((point: any) => ({
-          timestamp: safeNumber(point.timestamp), equity: safeNumber(point.equity),
+          ...(point?.timestamp !== undefined ? { timestamp: point.timestamp } : {}),
+          ...(point?.equity !== undefined ? { equity: point.equity } : {}),
         })),
+        orderHistoryComplete: activeOverview.orderHistoryComplete === true,
+        portfolioHistoryComplete: activeOverview.portfolioHistoryComplete === true,
+        optionPositions: (activeOverview.optionPositions || []).map((position: any) => pickFields(position, positionFields)),
+        fillHistoryComplete: activeOverview.fillHistoryComplete === true,
       },
       marketData: {
-        underlyings: marketCandidates.map((candidate) => ({
-          symbol: candidate.symbol,
-          candles: candidate.fullCandles.map((bar) => ({
-            timestamp: safeNumber(bar.timestamp), dateStr: String(bar.dateStr || ''),
-            open: safeNumber(bar.open), high: safeNumber(bar.high), low: safeNumber(bar.low),
-            close: safeNumber(bar.close), volume: safeNumber(bar.volume),
-          })),
-        })),
-        optionChains: parityOptionChains,
+        provider: 'ALPACA_OPTIONS',
+        underlyingProvider: 'YAHOO_FINANCE',
+        underlyingInputs: parityUnderlyingInputs,
+        underlyingErrors: marketCapture.underlyingErrors,
+        feed: 'opra',
+        fetchedAt: paritySnapshotsFetchedAt || capturedAt,
+        contracts: parityContracts,
+        snapshots: paritySnapshots,
+        errors: parityScanErrors.sort((a, b) => a.underlying.localeCompare(b.underlying)),
+        evaluationTimes: {
+          underlyingFetchedAtMs,
+          riskNowMs,
+          contractEvaluationNowMs,
+          ...(snapshotFallbackNowMs !== undefined ? { snapshotFallbackNowMs } : {}),
+          decisionNowMs,
+        },
       },
-      marketHealth: activeHealth?.current ? {
-        score: safeNumber(activeHealth.current.score),
-        label: String(activeHealth.current.label || ''),
-        safetyStatus: String(activeHealth.current.safetyStatus || ''),
-        allowNewEntries: Boolean(activeHealth.current.allowNewEntries),
-        vix: safeNumber(activeHealth.current.vix),
-        netVolume1MBillions: safeNumber(activeHealth.current.netVolume1MBillions),
-      } : null,
+      marketHealth: activeHealth || null,
     };
     try {
-      const inputDigest = await createOptionDecisionInputDigest({
-        source: 'BROWSER_OPTION_CYCLE_INPUTS_V1',
-        inputs: browserDecisionInputs,
+      // JSON round-trip removes undefined values and guarantees the exact payload
+      // fingerprinted in the browser is the payload sent to the server.
+      const immutableSnapshot = JSON.parse(JSON.stringify(browserSnapshot));
+      const inputDigest = await createOptionDecisionInputDigest(immutableSnapshot);
+      const browserRun = { status: 'EVALUATED', inputDigest, candidates: parityCandidateEntries };
+      setBrowserParityRun(browserRun);
+      setBrowserParitySnapshot({
+        startedAt: new Date(browserCycleStartedAtMs).toISOString(),
+        snapshot: immutableSnapshot,
+        run: browserRun,
       });
-      setBrowserParityRun({ status: 'EVALUATED', inputDigest, candidates: parityCandidateEntries });
     } catch {
-      setBrowserParityRun({ status: 'BLOCKED', candidates: undefined });
+      const blockedRun = { status: 'BLOCKED', candidates: undefined };
+      setBrowserParityRun(blockedRun);
+      setBrowserParitySnapshot(null);
     }
 
     await refreshAlpaca();
