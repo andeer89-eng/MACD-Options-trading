@@ -64,6 +64,57 @@ function makeSettlementPreview(input: {
   };
 }
 
+function makeNonDeliverySettlementPreview(input: {
+  activityId: string;
+  optionSymbol: string;
+  activityType: 'OPEXC' | 'OPASN' | 'OPEXP';
+  settlementKind: 'CASH_SETTLEMENT' | 'WORTHLESS_EXPIRY';
+  optionPositionSide: 'LONG' | 'SHORT';
+  contracts: number;
+  openingPremiumPerShare: number;
+  optionExitPrice: number;
+  settlementCashDelta: number;
+}): AlpacaOptionSettlementPreviewDTO {
+  const premiumAmount = input.contracts * input.openingPremiumPerShare * 100;
+  const perSharePnl = input.optionPositionSide === 'LONG'
+    ? input.optionExitPrice - input.openingPremiumPerShare
+    : input.openingPremiumPerShare - input.optionExitPrice;
+  const optionRealizedPnlPreview = perSharePnl * input.contracts * 100;
+  return {
+    activityId: input.activityId,
+    date: '2026-11-21',
+    optionSymbol: input.optionSymbol,
+    activityType: input.activityType,
+    settlementKind: input.settlementKind,
+    optionPositionSide: input.optionPositionSide,
+    contracts: input.contracts,
+    underlyingSymbol: '',
+    underlyingShareDelta: 0,
+    strikePrice: 0,
+    underlyingExecutionPrice: 0,
+    openingPremiumPerShare: input.openingPremiumPerShare,
+    premiumAmount,
+    premiumCashDelta: null,
+    effectiveUnderlyingPrice: null,
+    combinedCashDeltaPreview: input.settlementCashDelta,
+    optionExitPrice: input.optionExitPrice,
+    optionRealizedPnlPreview,
+    settlementCashDelta: input.settlementCashDelta,
+    allocations: [{
+      openingOrderId: 'option-open-order',
+      contracts: input.contracts,
+      openingPremiumPerShare: input.openingPremiumPerShare,
+      premiumAmount,
+      pricingSource: 'ORDER_FILLED_AVG_PRICE',
+    }],
+    pricingSources: ['ORDER_FILLED_AVG_PRICE'],
+    status: 'PREVIEW_READY',
+    reasons: [],
+    feesIncluded: false,
+    accountingApplied: false,
+  };
+}
+
 describe('alpacaJournalSync pure logic & FIFO journal ledger mapping', () => {
   it('uses an injected as-of time for deterministic option position expiry and entry-date projections', () => {
     const position = {
@@ -1413,6 +1464,103 @@ describe('alpacaJournalSync pure logic & FIFO journal ledger mapping', () => {
     assert.ok(optionEntry.tags.includes('OPTION_LIFECYCLE_ACCOUNTING_PENDING'));
     assert.equal(result.entries.some(entry => entry.symbol === 'AAPL'), false);
     assert.equal(result.optionLifecycleSettlementAppliedCount, 0);
+  });
+
+  it('closes worthless short OPTION expiry at zero and realizes the opening premium once', () => {
+    const symbol = 'AAPL261120P00150000';
+    const orders = [{
+      id: 'short-expiry-open',
+      symbol,
+      asset_class: 'us_option',
+      side: 'sell' as const,
+      qty: 1,
+      filled_qty: 1,
+      filled_avg_price: 2,
+      type: 'limit',
+      time_in_force: 'day',
+      limit_price: 2,
+      stop_price: null,
+      status: 'filled',
+      submitted_at: '2026-11-18T14:00:00Z',
+      filled_at: '2026-11-18T14:00:05Z',
+    }];
+    const preview = makeNonDeliverySettlementPreview({
+      activityId: 'expiry-short-put',
+      optionSymbol: symbol,
+      activityType: 'OPEXP',
+      settlementKind: 'WORTHLESS_EXPIRY',
+      optionPositionSide: 'SHORT',
+      contracts: 1,
+      openingPremiumPerShare: 2,
+      optionExitPrice: 0,
+      settlementCashDelta: 0,
+    });
+    const result = mapAlpacaOrdersToJournalEntries(
+      orders, [], [], null, [], true,
+      [{ id: 'expiry-short-put', activity_type: 'OPEXP', date: '2026-11-20', symbol, qty: 1,
+        net_amount: 0, price: null, status: 'executed', description: 'OTM expiry' }],
+      true, [preview], true,
+    );
+    const entry = result.entries.find(row => row.symbol === symbol);
+    assert.ok(entry);
+    assert.equal(entry.status, 'CLOSED_WIN');
+    assert.equal(entry.entryPrice, 2);
+    assert.equal(entry.exitPrice, 0);
+    assert.equal(entry.realizedPnL, 200);
+    assert.ok(entry.tags.includes('OPTION_LIFECYCLE_EXPIRED_WORTHLESS'));
+    assert.ok(entry.tags.includes('option-lifecycle-expiry:expiry-short-put'));
+    assert.equal(entry.tags.includes('OPTION_LIFECYCLE_ACCOUNTING_PENDING'), false);
+    assert.equal(result.optionLifecycleSettlementAppliedCount, 1);
+  });
+
+  it('closes long index OPTION cash settlement at OPCSH value and realizes net premium P&L', () => {
+    const symbol = 'SPXW261120C06000000';
+    const orders = [{
+      id: 'spx-cash-long-open',
+      symbol,
+      asset_class: 'us_option',
+      side: 'buy' as const,
+      qty: 1,
+      filled_qty: 1,
+      filled_avg_price: 30,
+      type: 'limit',
+      time_in_force: 'day',
+      limit_price: 30,
+      stop_price: null,
+      status: 'filled',
+      submitted_at: '2026-11-18T14:00:00Z',
+      filled_at: '2026-11-18T14:00:05Z',
+    }];
+    const preview = makeNonDeliverySettlementPreview({
+      activityId: 'spx-cash-long',
+      optionSymbol: symbol,
+      activityType: 'OPEXC',
+      settlementKind: 'CASH_SETTLEMENT',
+      optionPositionSide: 'LONG',
+      contracts: 1,
+      openingPremiumPerShare: 30,
+      optionExitPrice: 50,
+      settlementCashDelta: 5_000,
+    });
+    const result = mapAlpacaOrdersToJournalEntries(
+      orders, [], [], null, [], true,
+      [
+        { id: 'spx-cash-long', activity_type: 'OPEXC', date: '2026-11-20', symbol, qty: -1,
+          net_amount: 0, price: null, status: 'executed', description: 'Index option exercise' },
+        { id: 'spx-cash-long', activity_type: 'OPCSH', date: '2026-11-21', symbol: '', qty: 0,
+          net_amount: 5_000, price: null, status: 'executed', description: 'Index cash settlement' },
+      ],
+      true, [preview], true,
+    );
+    const entry = result.entries.find(row => row.symbol === symbol);
+    assert.ok(entry);
+    assert.equal(entry.status, 'CLOSED_WIN');
+    assert.equal(entry.entryPrice, 30);
+    assert.equal(entry.exitPrice, 50);
+    assert.equal(entry.realizedPnL, 2_000);
+    assert.ok(entry.tags.includes('OPTION_LIFECYCLE_CASH_SETTLED'));
+    assert.ok(entry.tags.includes('option-lifecycle-cash-settlement:spx-cash-long'));
+    assert.equal(result.optionLifecycleSettlementAppliedCount, 1);
   });
 
 });
