@@ -570,7 +570,7 @@ test('rejects impossible calendar dates in the broker as-of timestamp', () => {
     })],
     fills: [],
     brokerPositions: [],
-    asOf: '2026-11-30T12:00:00Z',
+    asOf: '2026-11-31T12:00:00Z',
     ...completeHistory,
   });
   assert.equal(result[0].status, 'EXPIRATION_NOT_CONFIRMED_BY_NEXT_DAY');
