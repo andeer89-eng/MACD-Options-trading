@@ -477,9 +477,7 @@ export const OptionsAutomatedPortfolioManager: React.FC<OptionsAutomatedPortfoli
           continue;
         }
         paritySnapshots.push(...snapshotRes.snapshots);
-        if (snapshotRes.fetchedAt && snapshotRes.fetchedAt > paritySnapshotsFetchedAt) {
-          paritySnapshotsFetchedAt = snapshotRes.fetchedAt;
-        }
+        paritySnapshotsFetchedAt = new Date().toISOString();
         const snapshotsBySymbol = new Map(snapshotRes.snapshots.map((snapshot) => [snapshot.symbol, snapshot]));
         const deltaPolicy = resolveOptionsTargetDeltaPolicy(
           latestAccount.targetDelta,
