@@ -407,7 +407,7 @@ describe('Alpaca Paper Trading Enforcement & Proxy Routes', () => {
           let insertedCount = 0;
           let duplicateCount = 0;
           for (const activity of input.activities || []) {
-            const activityKey = [activity.id, activity.activity_type, activity.date, activity.symbol].join('|');
+            const activityKey = [activity.id, activity.activity_type].join('|');
             const existing = rows.find((row: any) => row.activityKey === activityKey);
             if (existing) {
               duplicateCount++;
