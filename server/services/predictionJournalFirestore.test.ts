@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { generateKeyPairSync } from 'node:crypto';
 import { createFirestorePredictionJournal, FirestorePredictionJournalError } from './predictionJournalFirestore.ts';
-import type { PredictionSnapshot, PredictionSnapshotInput } from './predictionJournal.ts';
+import type { PredictionSnapshot, PredictionSnapshotInput, BotDecisionSnapshotInput } from './predictionJournal.ts';
 
 const { privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048,
   privateKeyEncoding: { type: 'pkcs8', format: 'pem' }, publicKeyEncoding: { type: 'spki', format: 'pem' } });
@@ -415,3 +415,97 @@ test('trusted bot capture rejects cross-asset, forged and incomplete provenance 
   assert.equal(requests, 0);
 });
 
+function stockBotDecision(id = 'bot-stock-decision-1'): BotDecisionSnapshotInput {
+  return {
+    decisionId: id, botId: 'STOCK_BOT', assetClass: 'STOCK', runId: 'stock-run-1',
+    candidateId: 'stock-candidate-1', strategyId: 'SERVER_STOCK_SHADOW_V3',
+    symbol: 'AAPL', createdAt: 9_500, decisionType: 'ENTRY_PROPOSAL',
+    disposition: 'APPROVE', action: 'BUY', quantity: 2,
+    candidateSha256: 'a'.repeat(64), reasonCodes: ['STOCK_ENTRY_RULES_SATISFIED'],
+    sourceRefs: ['shadow-manifest:' + 'b'.repeat(64)],
+    risk: { status: 'OK', allowNewEntries: true, equity: 100_000, reasons: [] },
+    evidence: {
+      strategyVersion: 'SERVER_STOCK_SHADOW_V3', capturedAt: new Date(9_000).toISOString(),
+      inputDigest: 'b'.repeat(64), configDigest: 'c'.repeat(64),
+      brokerSnapshotDigest: 'd'.repeat(64), marketDataDigest: 'e'.repeat(64),
+      marketHealthDigest: 'f'.repeat(64),
+    },
+  };
+}
+function optionBotDecision(id = 'bot-option-decision-1'): BotDecisionSnapshotInput {
+  return {
+    decisionId: id, botId: 'OPTION_BOT', assetClass: 'OPTION', runId: 'option-run-1',
+    candidateId: 'option-candidate-1', strategyId: 'SERVER_OPTION_SHADOW_V3',
+    symbol: 'AAPL', contractId: 'AAPL261218P00200000', createdAt: 9_500,
+    decisionType: 'ENTRY_PROPOSAL', disposition: 'APPROVE', action: 'SELL', quantity: 1,
+    candidateSha256: '1'.repeat(64), reasonCodes: ['OPTION_SHORT_PUT_ENTRY_CANDIDATE'],
+    sourceRefs: ['shadow-manifest:' + '2'.repeat(64)],
+    risk: { status: 'CAUTION', allowNewEntries: true, equity: 100_000, reasons: ['NEAR_LIMIT'] },
+    evidence: {
+      strategyVersion: 'SERVER_OPTION_SHADOW_V3', capturedAt: new Date(9_000).toISOString(),
+      inputDigest: '2'.repeat(64), configDigest: '3'.repeat(64),
+      brokerSnapshotDigest: '4'.repeat(64), marketDataDigest: '5'.repeat(64),
+      marketHealthDigest: '6'.repeat(64),
+    },
+  };
+}
+
+test('persists STOCK and OPTION bot decisions in the owner-scoped append-only prediction chain', async () => {
+  const fake = fakeFirestore();
+  const journal = createFirestorePredictionJournal({
+    projectId: 'demo-project', serviceAccountJson, fetchImpl: fake.fetchImpl, now: () => 10_000,
+  });
+  const stock = await journal.recordBotDecision('owner_1', stockBotDecision());
+  assert.equal(stock.event.eventType, 'BOT_DECISION_RECORDED');
+  const option = await journal.recordBotDecision('owner_1', optionBotDecision());
+  assert.equal(option.event.eventType, 'BOT_DECISION_RECORDED');
+  const replay = await journal.recordBotDecision('owner_1', stockBotDecision());
+  assert.equal(replay.replayed, true);
+  assert.equal(fake.counts().commitCalls, 2);
+  const events = await journal.readEvents('owner_1');
+  assert.deepEqual(events.map(event => event.eventType), ['BOT_DECISION_RECORDED', 'BOT_DECISION_RECORDED']);
+  assert.deepEqual(await journal.verify('owner_1').then(value => ({ valid: value.valid, headMatches: value.headMatches })), {
+    valid: true, headMatches: true,
+  });
+  const decisions = await journal.getBotDecisions('owner_1', { limit: 10 });
+  assert.equal(decisions.total, 2);
+  assert.equal(decisions.decisions.filter(item => item.assetClass === 'STOCK').length, 1);
+  assert.equal(decisions.decisions.filter(item => item.assetClass === 'OPTION' && item.contractId).length, 1);
+  const optionOnly = await journal.getBotDecisions('owner_1', { assetClass: 'OPTION', botId: 'OPTION_BOT' });
+  assert.equal(optionOnly.total, 1);
+  const calibration = await journal.getCalibrationSnapshot('owner_1');
+  assert.equal(calibration.stock.overall.sampleSize, 0);
+  assert.equal(calibration.option.overall.sampleSize, 0);
+});
+
+test('rejects forged, cross-asset and malformed bot decisions before Firestore access', async () => {
+  let requests = 0;
+  const journal = createFirestorePredictionJournal({
+    projectId: 'demo-project', serviceAccountJson,
+    fetchImpl: async () => { requests++; return new Response('{}', { status: 500 }); },
+  });
+  const invalid: BotDecisionSnapshotInput[] = [
+    { ...stockBotDecision('cross-asset'), botId: 'OPTION_BOT' },
+    { ...optionBotDecision('bad-occ'), contractId: 'AAPL261218P0020000' },
+    { ...stockBotDecision('bad-digest'), candidateSha256: 'not-a-digest' },
+    { ...stockBotDecision('bad-identity'), runId: '../foreign-owner' },
+  ];
+  for (const input of invalid) {
+    await assert.rejects(
+      () => journal.recordBotDecision('owner_1', input),
+      (error: unknown) => error instanceof FirestorePredictionJournalError && error.status === 400,
+    );
+  }
+  assert.equal(requests, 0);
+});
+
+test('blocks bot decision capture when the shared prediction journal hash chain is tampered', async () => {
+  const fake = fakeFirestore();
+  const journal = createFirestorePredictionJournal({ projectId: 'demo-project', serviceAccountJson, fetchImpl: fake.fetchImpl });
+  await journal.recordPrediction('owner_1', asPredictionInput(prediction));
+  fake.tamperFirstEvent();
+  await assert.rejects(
+    () => journal.recordBotDecision('owner_1', stockBotDecision()),
+    (error: unknown) => error instanceof FirestorePredictionJournalError && error.status === 409,
+  );
+});
