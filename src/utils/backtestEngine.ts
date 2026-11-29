@@ -595,7 +595,10 @@ export function runBacktest(
 
           const riskDollars = (initialBalance * riskPerTradePct) / 100;
           let quantity = Math.floor(riskDollars / riskPerShare);
-          if (quantity < 1) quantity = 1;
+          if (quantity < 1) {
+            pendingSetups.splice(pIdx, 1);
+            continue;
+          }
 
           const maxSharesByCapital = Math.floor((initialBalance * 0.4) / entryPrice);
           if (maxSharesByCapital < 1) {
