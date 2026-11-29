@@ -258,6 +258,20 @@ describe('Alpaca Paper Trading Enforcement & Proxy Routes', () => {
       assert.equal(ovJson.account, null);
       assert.deepEqual(ovJson.equityPositions, []);
       assert.deepEqual(ovJson.optionPositions, []);
+
+      const releaseGateRes = await fetch(`${baseUrl}/api/alpaca/paper-release-gate`, {
+        headers: firebaseAuthHeaders(),
+      });
+      assert.equal(releaseGateRes.status, 200);
+      const releaseGate = await releaseGateRes.json() as any;
+      assert.equal(releaseGate.mode, 'PAPER');
+      assert.equal(releaseGate.releaseReady, false);
+      assert.equal(releaseGate.certificationStatus, 'NOT_CERTIFIED');
+      assert.equal(releaseGate.summary.total, 9);
+      assert.equal(releaseGate.gates.find((gate: any) => gate.id === 'SAFETY')?.status, 'BLOCKED');
+      assert.equal(releaseGate.gates.find((gate: any) => gate.id === 'PAPER_RELEASE')?.status, 'BLOCKED');
+      assert.equal(releaseGate.brokerSideEffects, false);
+      assert.equal(releaseGate.autoRemediation, false);
     });
 
     it('POST /api/alpaca/orders returns 503 when unconfigured (no fake fill)', async () => {

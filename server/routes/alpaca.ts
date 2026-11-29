@@ -16,6 +16,8 @@ import { replayOptionShadowRunV2 } from '../services/optionBotShadowReplayV2.ts'
 import { replayStockShadowRun } from '../services/stockBotShadowReplay.ts';
 import { buildBotDecisionCaptureInputs } from '../services/botDecisionCapture.ts';
 import { buildOperationalIncidentSummary } from '../services/operationalIncidentSummary.ts';
+import { evaluatePaperProductionReleaseGate } from '../services/paperProductionReleaseGate.ts';
+import { evaluatePortfolioRisk } from '../../src/utils/portfolioRiskEngine.ts';
 import type { createFirestorePredictionJournal } from '../services/predictionJournalFirestore.ts';
 type ExecutionLedger = ReturnType<typeof createExecutionLedger>;
 type BotDecisionJournal = Pick<ReturnType<typeof createFirestorePredictionJournal>, 'recordBotDecision'>;
@@ -1242,6 +1244,119 @@ export function createAlpacaRouter(
         mode: 'PAPER',
       });
     }
+  });
+
+  router.get('/api/alpaca/paper-release-gate', async (req: Request, res: Response) => {
+    const ownerId = (req as Request & { alpacaUid?: string }).alpacaUid || '';
+    if (!ownerId) {
+      res.status(401).json({ error: 'Verified Alpaca owner identity is missing.', mode: 'PAPER' });
+      return;
+    }
+    let overview: any = null;
+    let overviewError: string | null = null;
+    try {
+      overview = await alpaca.getOverview();
+    } catch (error) {
+      overviewError = error instanceof Error ? error.message.slice(0, 240) : 'PAPER_OVERVIEW_UNAVAILABLE';
+    }
+
+    let ownerControl: any = null;
+    let activeAlerts: Record<string, any>[] = [];
+    let latestIntegrityAudit: Record<string, any> | null = null;
+    let latestCoverageAudit: Record<string, any> | null = null;
+    let latestReconciliationRun: Record<string, any> | null = null;
+    let workerHistoryAvailable = false;
+    if (executionLedger) {
+      try {
+        const [control, alerts, integrity, coverage, runs] = await Promise.all([
+          executionLedger.getTradingControl(ownerId),
+          executionLedger.listOperationalAlerts({ status: 'ACTIVE', limit: 200 }),
+          executionLedger.listIntegrityAudits({ limit: 1 }),
+          executionLedger.listCoverageAudits({ limit: 1 }),
+          executionLedger.listReconciliationRuns({ limit: 1 }),
+        ]);
+        ownerControl = control;
+        activeAlerts = alerts;
+        latestIntegrityAudit = integrity[0] || null;
+        latestCoverageAudit = coverage[0] || null;
+        latestReconciliationRun = runs[0] || null;
+        workerHistoryAvailable = true;
+      } catch {
+        workerHistoryAvailable = false;
+      }
+    }
+
+    let risk: ReturnType<typeof evaluatePortfolioRisk> | null = null;
+    if (overview?.account && overview.fetchedAt) {
+      try {
+        risk = evaluatePortfolioRisk({
+          account: overview.account,
+          positions: [
+            ...(Array.isArray(overview.equityPositions) ? overview.equityPositions : []),
+            ...(Array.isArray(overview.optionPositions) ? overview.optionPositions : []),
+          ],
+          openOrders: Array.isArray(overview.orders) ? overview.orders : [],
+          equityHistory: Array.isArray(overview.portfolioHistory) ? overview.portfolioHistory : [],
+          fetchedAt: String(overview.fetchedAt),
+          now: new Date(),
+        });
+      } catch {
+        risk = null;
+      }
+    }
+
+    const workerStatus: Record<string, any> = reconciliationWorker?.getStatus() || {};
+    const latestProcessRun = workerStatus.lastRun || null;
+    const processRunAt = Date.parse(String(latestProcessRun?.completedAt || latestProcessRun?.startedAt || ''));
+    const persistedRunAt = Date.parse(String(latestReconciliationRun?.completedAt || latestReconciliationRun?.startedAt || ''));
+    const useProcessRun = Boolean(latestProcessRun) &&
+      (!latestReconciliationRun || !Number.isFinite(persistedRunAt) ||
+        (Number.isFinite(processRunAt) && processRunAt >= persistedRunAt));
+    const latestWorkerRun = useProcessRun ? latestProcessRun : latestReconciliationRun;
+
+    const report = evaluatePaperProductionReleaseGate({
+      broker: {
+        configured: overview?.configured === true,
+        mode: String(overview?.mode || 'UNKNOWN'),
+        paperViolation: overview?.paperViolation === true,
+        fetchedAt: typeof overview?.fetchedAt === 'string' ? overview.fetchedAt : undefined,
+        accountAvailable: Boolean(overview?.account),
+        orderHistoryComplete: overview?.orderHistoryComplete === true,
+        portfolioHistoryComplete: overview?.portfolioHistoryComplete === true,
+        fillHistoryComplete: overview?.fillHistoryComplete === true,
+        optionLifecycleHistoryComplete: overview?.optionLifecycleHistoryComplete === true,
+      },
+      deployment: { botExecutionEnabled, killSwitchEnabled: botKillSwitchEnabled },
+      ownerControl,
+      risk: risk ? {
+        allowNewEntries: risk.allowNewEntries,
+        status: risk.status,
+        reasons: risk.reasons,
+        evaluatedAt: risk.evaluatedAt,
+      } : null,
+      ledger: {
+        configured: Boolean(executionLedger),
+        latestIntegrityAudit,
+        latestCoverageAudit,
+        latestReconciliationRun,
+      },
+      operations: {
+        activeAlerts,
+        workerConfigured: Boolean(reconciliationWorker),
+        workerRunning: workerStatus.running === true,
+        workerHistoryAvailable,
+        latestWorkerRun,
+      },
+      paperSmokeTest: null,
+    });
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({
+      ...report,
+      mode: 'PAPER',
+      brokerOverviewAvailable: Boolean(overview),
+      brokerOverviewError: overviewError,
+      readOnly: true,
+    });
   });
 
   router.get('/api/alpaca/reconciliation/incidents', async (req: Request, res: Response) => {
