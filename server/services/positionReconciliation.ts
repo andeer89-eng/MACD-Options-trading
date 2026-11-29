@@ -298,9 +298,10 @@ export function buildPositionReconciliation(input: PositionReconciliationInput) 
   ].includes(row.classification));
   const summary = {
     symbols: rows.length,
-    ledgerNetEqualsBroker: matchedRows.length,
+    ledgerNetEqualsBroker: rows.filter(row => row.classification === 'LEDGER_NET_EQUALS_BROKER').length,
     lifecycleNetEqualsBroker: rows.filter(row => row.classification === 'LIFECYCLE_NET_EQUALS_BROKER').length,
     ledgerAndLifecycleNetEqualsBroker: rows.filter(row => row.classification === 'LEDGER_AND_LIFECYCLE_NET_EQUALS_BROKER').length,
+    matchedPositionProvenance: matchedRows.length,
     unattributedOrExternalActivity: rows.filter(row => row.classification === 'UNATTRIBUTED_OR_EXTERNAL_ACTIVITY').length,
     unexplainedVariance: rows.filter(row => row.classification === 'UNEXPLAINED_VARIANCE').length,
   };
