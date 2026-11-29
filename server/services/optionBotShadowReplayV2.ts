@@ -1,0 +1,109 @@
+import { createOptionBotShadowStrategy } from './optionBotShadowStrategyV2.ts';
+import { digestShadowInput } from './shadowInputManifest.ts';
+
+type ShadowRecord = {
+  startedAt: string;
+  resultDigest: string;
+  result: Record<string, unknown>;
+};
+
+type ReplaySnapshot = {
+  schemaVersion: 1;
+  assetClass: 'OPTION';
+  strategyVersion: 'SERVER_OPTION_SHADOW_V2';
+  capturedAt: string;
+  config: Record<string, any>;
+  brokerSnapshot: Record<string, any>;
+  marketData: Record<string, any>;
+  marketHealth: any;
+};
+
+export async function replayOptionShadowRunV2(
+  record: ShadowRecord,
+  snapshot: ReplaySnapshot,
+): Promise<{
+  matched: boolean;
+  expectedResultDigest: string;
+  replayResultDigest: string;
+  result: Record<string, unknown>;
+}> {
+  if (snapshot.schemaVersion !== 1 ||
+      snapshot.assetClass !== 'OPTION' ||
+      snapshot.strategyVersion !== 'SERVER_OPTION_SHADOW_V2' ||
+      !Number.isFinite(Date.parse(record.startedAt)) ||
+      !Number.isFinite(Date.parse(snapshot.capturedAt))) {
+    throw new Error('Unsupported or invalid OPTION shadow replay snapshot.');
+  }
+  const storedManifest = record.result?.inputManifest as Record<string, unknown> | undefined;
+  if (!storedManifest ||
+      record.result.source !== snapshot.strategyVersion ||
+      storedManifest.strategyVersion !== snapshot.strategyVersion ||
+      storedManifest.configDigest !== digestShadowInput(snapshot.config) ||
+      storedManifest.brokerSnapshotDigest !== digestShadowInput(snapshot.brokerSnapshot) ||
+      storedManifest.marketDataDigest !== digestShadowInput(snapshot.marketData) ||
+      storedManifest.marketHealthDigest !== digestShadowInput(snapshot.marketHealth) ||
+      digestShadowInput(record.result) !== record.resultDigest) {
+    throw new Error('OPTION replay snapshot or journal result failed integrity verification.');
+  }
+  const config = snapshot.config;
+  const marketData = snapshot.marketData;
+  const evaluationTimes = marketData.evaluationTimes || {};
+  const contracts = Array.isArray(marketData.contracts) ? marketData.contracts : [];
+  const snapshots = Array.isArray(marketData.snapshots) ? marketData.snapshots : [];
+  const scanErrors = Array.isArray(marketData.errors) ? marketData.errors : [];
+  const hasContracts = contracts.length > 0;
+  const clockValues = [
+    Date.parse(record.startedAt),
+    Number(evaluationTimes.riskNowMs),
+    Number(evaluationTimes.contractEvaluationNowMs),
+    ...(!hasContracts ? [Number(evaluationTimes.snapshotFallbackNowMs)] : []),
+    Number(evaluationTimes.decisionNowMs),
+    Date.parse(snapshot.capturedAt),
+  ];
+  if (!clockValues.every(Number.isFinite)) {
+    throw new Error('OPTION replay snapshot is missing deterministic evaluation timestamps.');
+  }
+  let clockIndex = 0;
+  const now = () => {
+    if (clockIndex >= clockValues.length) throw new Error('OPTION replay clock sequence was exhausted.');
+    return clockValues[clockIndex++];
+  };
+
+  const strategy = createOptionBotShadowStrategy({
+    getOverview: async () => snapshot.brokerSnapshot,
+    getMarketHealth: async () => snapshot.marketHealth,
+    getOptionContracts: async ({ underlying }) => {
+      const failed = scanErrors.find((item: any) => String(item.underlying).toUpperCase() === underlying.toUpperCase());
+      if (failed) throw new Error(String(failed.error || 'OPTIONS_DATA_ERROR'));
+      return contracts.filter((contract: any) =>
+        String(contract.underlying_symbol || '').toUpperCase() === underlying.toUpperCase());
+    },
+    getOptionSnapshots: async () => ({
+      feed: marketData.feed,
+      fetchedAt: marketData.fetchedAt,
+      snapshots,
+    }),
+    now,
+  });
+
+  const replay = await strategy.evaluate({
+    symbols: Array.isArray(config.underlyings) ? config.underlyings : [],
+    targetDelta: Number(config.targetDelta),
+    minDte: Number(config.minDte),
+    maxOpenPositions: Number(config.maxOpenPositions),
+    profitTakePercent: Number(config.profitTakePercent),
+    tradingWarzStrictFilter: Boolean(config.tradingWarzStrictFilter),
+  });
+  if (!replay || replay.status !== 'EVALUATED' || !replay.inputManifest) {
+    throw new Error('OPTION replay could not reproduce an evaluated shadow cycle.');
+  }
+  const { replayInputs: _replayInputs, ...replayResult } = replay as any;
+  const replayResultDigest = digestShadowInput(replayResult);
+  const expectedResultDigest = String(record.resultDigest || '');
+  return {
+    matched: /^[a-f0-9]{64}$/.test(expectedResultDigest) && replayResultDigest === expectedResultDigest,
+    expectedResultDigest,
+    replayResultDigest,
+    result: replayResult,
+  };
+}
