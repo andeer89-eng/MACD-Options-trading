@@ -166,7 +166,7 @@ test('option shadow requires fresh OPRA quotes and remains read-only', async () 
   assert.equal(result.configDigest!.length, 64);
   assert.equal(result.inputManifest!.schemaVersion, 1);
   assert.equal(result.inputManifest!.assetClass, 'OPTION');
-  assert.equal(result.inputManifest!.strategyVersion, 'SERVER_OPTION_SHADOW_V2');
+  assert.equal(result.inputManifest!.strategyVersion, 'SERVER_OPTION_SHADOW_V3');
   assert.equal(result.inputManifest!.configDigest, result.configDigest);
   assert.equal(result.inputManifest!.marketDataDigest.length, 64);
   assert.equal(result.inputManifest!.brokerSnapshotDigest.length, 64);
