@@ -1271,7 +1271,7 @@ export function createExecutionLedger(options: ExecutionLedgerOptions) {
     const ownerKey = createHash('sha256').update(ownerId).digest('hex');
     const eventCollection = `alpacaOptionLifecycleEvents_${ownerKey}`;
     const syncCollection = `alpacaOptionLifecycleSyncRuns_${ownerKey}`;
-    const allowedTypes = new Set(['OPASN', 'OPEXC', 'OPEXP', 'OPTRD']);
+    const allowedTypes = new Set(['OPASN', 'OPEXC', 'OPEXP', 'OPTRD', 'OPCA', 'OPCSH']);
     const normalized = new Map<string, Record<string, unknown>>();
 
     for (const raw of input.activities) {
@@ -1285,7 +1285,7 @@ export function createExecutionLedger(options: ExecutionLedgerOptions) {
       const status = String(raw?.status || '').trim();
       const description = String(raw?.description || '').slice(0, 500);
       if (!activityId || activityId.length > 256 || !allowedTypes.has(activityType) ||
-          !Number.isFinite(Date.parse(date)) || !symbol || symbol.length > 32 ||
+          !Number.isFinite(Date.parse(date)) || symbol.length > 32 ||
           !Number.isFinite(qty) || !Number.isFinite(netAmount) ||
           (price !== null && (!Number.isFinite(price) || price < 0)) ||
           !status || status.length > 64) {
