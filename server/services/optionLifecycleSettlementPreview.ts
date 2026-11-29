@@ -440,10 +440,11 @@ export function buildOptionLifecycleSettlementPreview(input: {
       String(position.symbol || '').trim().toUpperCase() === lifecycle.optionSymbol &&
       Math.abs(Number(position.qty)) > QTY_TOLERANCE
     );
-    const sameContractHistoryAmbiguous =
-      (sameDayOrderCount.get(lifecycle.optionSymbol + '|' + lifecycle.date) || 0) > 0 ||
-      (sameDayLifecycleCount.get(lifecycle.optionSymbol + '|' + lifecycle.date) || 0) > 1 ||
-      blockedContracts.has(lifecycle.optionSymbol);
+    const sameDayOrderAmbiguous =
+      (sameDayOrderCount.get(lifecycle.optionSymbol + '|' + lifecycle.date) || 0) > 0;
+    const sameDayLifecycleAmbiguous =
+      (sameDayLifecycleCount.get(lifecycle.optionSymbol + '|' + lifecycle.date) || 0) > 1;
+    const earlierLifecycleBlocked = blockedContracts.has(lifecycle.optionSymbol);
 
     let optionPositionSide: 'LONG' | 'SHORT' | null = null;
     if (event.activityType === 'OPASN') optionPositionSide = 'SHORT';
@@ -467,9 +468,15 @@ export function buildOptionLifecycleSettlementPreview(input: {
       if (!input.lifecycleHistoryComplete) reasons.push('LIFECYCLE_HISTORY_INCOMPLETE');
       if (!input.orderHistoryComplete) reasons.push('ORDER_HISTORY_INCOMPLETE');
       if (!input.fillHistoryComplete) reasons.push('FILL_HISTORY_INCOMPLETE');
-    } else if (sameContractHistoryAmbiguous) {
+    } else if (sameDayOrderAmbiguous) {
       status = 'SAME_DAY_ORDER_TIME_AMBIGUOUS';
-      reasons.push('OPTION_ORDER_OR_LIFECYCLE_EVENT_ORDER_CANNOT_BE_ESTABLISHED');
+      reasons.push('OPTION_ORDER_AND_LIFECYCLE_EVENT_SHARE_DATE_WITHOUT_EXECUTION_ORDER');
+    } else if (sameDayLifecycleAmbiguous) {
+      status = 'SAME_DAY_LIFECYCLE_TIME_AMBIGUOUS';
+      reasons.push('MULTIPLE_LIFECYCLE_EVENTS_FOR_CONTRACT_ON_SAME_DATE');
+    } else if (earlierLifecycleBlocked) {
+      status = 'CONTRACT_HISTORY_AMBIGUOUS';
+      reasons.push('EARLIER_LIFECYCLE_EVENT_FOR_CONTRACT_COULD_NOT_BE_ALLOCATED');
     } else if (liveOptionPositions.length > 0) {
       status = 'OPTION_POSITION_STILL_OPEN';
       reasons.push('BROKER_STILL_REPORTS_OPEN_OPTION_POSITION');
@@ -515,9 +522,10 @@ export function buildOptionLifecycleSettlementPreview(input: {
           lifecycle.cashSettlement.status.toLowerCase() !== 'executed') {
         status = 'CASH_SETTLEMENT_LEG_MISSING_OR_AMBIGUOUS';
         reasons.push('CASH_SETTLEMENT_OR_OPTION_EVENT_NOT_EXECUTED');
-      } else if (dateKey(lifecycle.cashSettlement.date) <= lifecycle.date) {
+      } else if (dateKey(lifecycle.cashSettlement.date) <= lifecycle.date ||
+          !asOfDate || dateKey(lifecycle.cashSettlement.date) > asOfDate) {
         status = 'CASH_SETTLEMENT_LEG_MISSING_OR_AMBIGUOUS';
-        reasons.push('CASH_SETTLEMENT_DATE_MUST_FOLLOW_EXPIRATION_DATE');
+        reasons.push('CASH_SETTLEMENT_DATE_MUST_FOLLOW_EXPIRATION_AND_BE_PRESENT_IN_BROKER_SNAPSHOT');
       } else if (!Number.isFinite(lifecycle.cashSettlement.netAmount) ||
           Math.abs(lifecycle.cashSettlement.netAmount) <= 0.01) {
         status = 'CASH_SETTLEMENT_AMOUNT_INVALID';
@@ -530,11 +538,12 @@ export function buildOptionLifecycleSettlementPreview(input: {
         cashSettlement = lifecycle.cashSettlement;
       }
     } else {
-      if (event.activityType !== 'OPEXP' || group.optionEvents.length !== 1 ||
-          group.cashSettlements.length > 0 || group.underlyingTrades.length > 0 ||
-          group.corporateActions.length > 0 || !optionPositionSide) {
+      if (event.activityType !== 'OPEXP' || event.status.toLowerCase() !== 'executed' ||
+          group.optionEvents.length !== 1 || group.cashSettlements.length > 0 ||
+          group.underlyingTrades.length > 0 || group.corporateActions.length > 0 ||
+          !optionPositionSide) {
         status = 'CONTRACT_HISTORY_AMBIGUOUS';
-        reasons.push('WORTHLESS_EXPIRY_EVENT_NOT_ISOLATED_OR_OPTION_SIDE_UNKNOWN');
+        reasons.push('WORTHLESS_EXPIRY_EVENT_NOT_ISOLATED_EXECUTED_OR_OPTION_SIDE_UNKNOWN');
       } else if (!asOfDate || lifecycle.date >= asOfDate) {
         status = 'EXPIRATION_NOT_CONFIRMED_BY_NEXT_DAY';
         reasons.push('PAPER_OPTION_EXPIRY_ACTIVITY_MUST_BE_OBSERVED_ON_A_LATER_DAY');
