@@ -6,7 +6,7 @@ import { analyzeTradingWarzSetup, type CandleOHLC } from '../../src/utils/tradin
 import { analyzeMarketStructuralContext } from '../../src/utils/marketStructuralContext.ts';
 import type { Candle } from '../../src/utils/trullasStrategy.ts';
 import { selectClosedValidDailyCandles } from './stockBotShadowStrategy.ts';
-import { resolveOptionsTargetDeltaPolicy } from '../../src/utils/optionsDeltaPolicy.ts';
+import { resolveOptionsProfitTakePolicy, resolveOptionsTargetDeltaPolicy } from '../../src/utils/optionsDeltaPolicy.ts';
 import {
   validateShortPutEntryQuote,
 } from './optionQuotePolicy.ts';
@@ -27,6 +27,7 @@ export interface OptionBotShadowPortfolio {
   tradingWarzStrictFilter?: boolean;
   activeMemory?: {
     calibratedMaxDelta?: number;
+    calibratedProfitTakePct?: number;
     learningIterations?: number;
     lastUpdated?: string;
   } | null;
@@ -205,9 +206,13 @@ export function createOptionBotShadowStrategy(deps: OptionBotShadowDependencies)
       portfolio.activeMemory?.calibratedMaxDelta,
     );
     const targetDelta = deltaPolicy.effectiveTargetDelta;
+    const profitTakePolicy = resolveOptionsProfitTakePolicy(
+      portfolio.profitTakePercent,
+      portfolio.activeMemory?.calibratedProfitTakePct,
+    );
+    const profitTakePercent = profitTakePolicy.effectiveProfitTakePercent;
     const minDte = Math.max(5, Math.min(60, Math.floor(Number(portfolio.minDte) || 5)));
     const maxOpenPositions = Math.max(1, Math.min(10, Math.floor(Number(portfolio.maxOpenPositions) || 2)));
-    const profitTakePercent = Math.max(10, Math.min(95, Number(portfolio.profitTakePercent) || 75));
     const positions = Array.isArray(overview.optionPositions) ? overview.optionPositions : [];
     const orders = Array.isArray(overview.orders) ? overview.orders : [];
     const riskNowMs = now();
@@ -487,25 +492,33 @@ export function createOptionBotShadowStrategy(deps: OptionBotShadowDependencies)
     }
     const completedAt = now();
     const capturedAt = new Date(completedAt).toISOString();
+    const activeMemoryPolicy = deltaPolicy.calibratedMaxDelta === null &&
+      profitTakePolicy.calibratedProfitTakePct === null
+      ? null
+      : {
+          ...(deltaPolicy.calibratedMaxDelta !== null
+            ? { calibratedMaxDelta: deltaPolicy.calibratedMaxDelta }
+            : {}),
+          ...(profitTakePolicy.calibratedProfitTakePct !== null
+            ? { calibratedProfitTakePct: profitTakePolicy.calibratedProfitTakePct }
+            : {}),
+          learningIterations: Number.isFinite(Number(portfolio.activeMemory?.learningIterations))
+            ? Math.max(0, Math.floor(Number(portfolio.activeMemory?.learningIterations)))
+            : 0,
+          lastUpdated: typeof portfolio.activeMemory?.lastUpdated === 'string'
+            ? portfolio.activeMemory.lastUpdated.slice(0, 40)
+            : null,
+        };
     const configInput = {
       underlyings,
       targetDelta: deltaPolicy.configuredTargetDelta,
       effectiveTargetDelta: deltaPolicy.effectiveTargetDelta,
-      activeMemory: deltaPolicy.calibratedMaxDelta === null
-        ? null
-        : {
-            calibratedMaxDelta: deltaPolicy.calibratedMaxDelta,
-            learningIterations: Number.isFinite(Number(portfolio.activeMemory?.learningIterations))
-              ? Math.max(0, Math.floor(Number(portfolio.activeMemory?.learningIterations)))
-              : 0,
-            lastUpdated: typeof portfolio.activeMemory?.lastUpdated === 'string'
-              ? portfolio.activeMemory.lastUpdated.slice(0, 40)
-              : null,
-          },
+      activeMemory: activeMemoryPolicy,
       minDte,
       maxDte: minDte + 14,
       maxOpenPositions,
-      profitTakePercent,
+      profitTakePercent: profitTakePolicy.configuredProfitTakePercent,
+      effectiveProfitTakePercent: profitTakePolicy.effectiveProfitTakePercent,
       tradingWarzStrictFilter: Boolean(portfolio.tradingWarzStrictFilter),
     };
     const brokerSnapshotInput = buildShadowBrokerSnapshot(overview, 'OPTION');
@@ -565,7 +578,9 @@ export function createOptionBotShadowStrategy(deps: OptionBotShadowDependencies)
         maxOpenPositions,
         openSlots,
         optionsApprovalLevel: optionsLevel,
-        profitTakePercent,
+        configuredProfitTakePercent: profitTakePolicy.configuredProfitTakePercent,
+        effectiveProfitTakePercent: profitTakePolicy.effectiveProfitTakePercent,
+        calibratedProfitTakePct: profitTakePolicy.calibratedProfitTakePct,
         configuredTargetDelta: deltaPolicy.configuredTargetDelta,
         effectiveTargetDelta: deltaPolicy.effectiveTargetDelta,
         calibratedMaxDelta: deltaPolicy.calibratedMaxDelta,
