@@ -60,6 +60,8 @@ const MAX_ITERATIONS = 20_000;
 const MAX_TRADE_COUNT = 10_000;
 const MAX_RESAMPLING_WORK = 20_000_000;
 
+import type { BacktestResult } from './backtestEngine.ts';
+
 function createSeededRandom(seed: number): () => number {
   let state = seed >>> 0;
   return () => {
@@ -305,4 +307,24 @@ export function runTradeSequenceRobustness(input: {
       'Option-specific tail risk, early exercise, assignment, settlement, Greeks and adjusted deliverables require a separate options research model.',
     ],
   };
+}
+
+
+/**
+ * Convenience adapter for the existing STOCK backtest result contract.
+ * Open end-of-window positions are deliberately excluded; only closed trades
+ * contribute observations to the resampling distribution.
+ */
+export function runBacktestTradeSequenceRobustness(input: {
+  backtestResult: Pick<BacktestResult, 'config' | 'trades'>;
+  options?: TradeSequenceRobustnessOptions;
+}): TradeSequenceRobustnessReport {
+  const closedTradeNetPnls = input.backtestResult.trades
+    .filter(trade => trade.status !== 'open')
+    .map(trade => trade.netPnl);
+  return runTradeSequenceRobustness({
+    closedTradeNetPnls,
+    initialBalance: input.backtestResult.config.initialBalance,
+    options: input.options,
+  });
 }
