@@ -573,6 +573,11 @@ describe('Persistent Firestore execution ledger', () => {
     assert.equal(listed.events[0].ownerId, 'owner-a');
     assert.equal(listed.events[0].source, 'ALPACA_PAPER_ACCOUNT_ACTIVITY');
     assert.equal((await ledger.listOptionLifecycleActivities('owner-b')).events.length, 0);
+    const latestSync = await ledger.getLatestOptionLifecycleSyncManifest('owner-a');
+    assert.ok(latestSync);
+    assert.equal(latestSync.syncId, first.syncId);
+    assert.equal(latestSync.historyComplete, false);
+    assert.equal(await ledger.getLatestOptionLifecycleSyncManifest('owner-b'), null);
 
     await assert.rejects(() => ledger.recordOptionLifecycleActivities({
       ...input,
