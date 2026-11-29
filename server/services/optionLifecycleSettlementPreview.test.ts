@@ -172,6 +172,7 @@ test('previews sale proceeds for short call assignment and long put exercise', (
   const longPut = lifecycleGroup({
     id: 'long-put-sale',
     type: 'OPEXC',
+    date: '2026-11-21',
     symbol: 'AAPL261218P00150000',
     qty: -1,
     underlyingQty: -100,
