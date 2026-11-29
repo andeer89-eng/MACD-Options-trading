@@ -180,6 +180,11 @@ export function createAlpacaRouter(
         underlyingShareDelta: groups.reduce((sum, group) => sum + group.underlyingShareDelta, 0),
         cashDelta: groups.reduce((sum, group) => sum + group.cashDelta, 0),
         requiresFollowUp: groups.filter(group => group.requiresFollowUp).length,
+        brokerLegsMatched: groups.filter(group => group.settlementEvidence.status === 'BROKER_LEGS_MATCHED').length,
+        brokerLegsNeedingReview: groups.filter(group => group.settlementEvidence.status === 'REVIEW_REQUIRED').length,
+        premiumTransfersPending: groups.filter(group =>
+          group.settlementEvidence.premiumTransferStatus === 'NOT_COMPUTED_FIFO_OPTION_LOT_REQUIRED'
+        ).length,
       };
 
       res.json({
