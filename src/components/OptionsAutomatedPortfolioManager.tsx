@@ -296,9 +296,16 @@ export const OptionsAutomatedPortfolioManager: React.FC<OptionsAutomatedPortfoli
     }
 
     const latestAccount = accountRef.current;
-    const parityOptionChains: Array<Record<string, any>> = [];
+    const browserCycleStartedAtMs = Date.now();
     const parityCandidateEntries: Array<Record<string, any>> = [];
-    const marketCandidates = await fetchLiveOptionsCandidates(signal);
+    const parityContracts: Array<Record<string, any>> = [];
+    const paritySnapshots: Array<Record<string, any>> = [];
+    const parityScanErrors: Array<{ underlying: string; error: string }> = [];
+    let paritySnapshotsFetchedAt = '';
+    const marketCapture = await fetchLiveOptionsCandidates(signal);
+    const marketCandidates = marketCapture.candidates;
+    const parityUnderlyingInputs = marketCapture.underlyingInputs;
+    const underlyingFetchedAtMs = Date.now();
     if (!isMountedRef.current || signal?.aborted || marketCandidates.length === 0) {
       if (!fromScheduler && isMountedRef.current) {
         setCycleFeedbackMessage('Cycle aborted: live SPY / QQQ / IWM / AAPL / NVDA / MSFT market feeds unavailable.');
@@ -320,6 +327,7 @@ export const OptionsAutomatedPortfolioManager: React.FC<OptionsAutomatedPortfoli
         `Active Memory capped profit-take threshold from ${profitTakePolicy.configuredProfitTakePercent.toFixed(1)}% to ${profitTakePolicy.effectiveProfitTakePercent.toFixed(1)}%.`
       );
     }
+    const riskNowMs = Date.now();
     const currentOpenPositions = alpacaPositionsToOptionsPositions(
       activeOverview.optionPositions || [],
       activeOverview.orders || [],
@@ -378,6 +386,7 @@ export const OptionsAutomatedPortfolioManager: React.FC<OptionsAutomatedPortfoli
       activeHealth !== null &&
       (activeHealth.current.safetyStatus === 'CRASH_DEFENSE' || !activeHealth.current.allowNewEntries);
 
+    const contractEvaluationNowMs = Date.now();
     if (openSlots > 0 && !portfolioRisk.allowNewEntries) {
       // The portfolio-wide gate is authoritative for both equity and options entries.
     } else if (openSlots > 0 && optionsCrashHalted && activeHealth) {
