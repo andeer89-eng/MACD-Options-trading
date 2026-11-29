@@ -591,6 +591,7 @@ export interface JournalSyncResult {
   updatedCount: number;
   totalAlpacaEntries: number;
   optionLifecycleReview: OptionLifecycleJournalReview;
+  optionLifecycleSettlementAppliedCount: number;
 }
 
 export function mapAlpacaOrdersToJournalEntries(
@@ -601,9 +602,20 @@ export function mapAlpacaOrdersToJournalEntries(
   fills: AlpacaFillDTO[] = [],
   fillHistoryComplete = true,
   optionLifecycleActivities: AlpacaOptionLifecycleActivityDTO[] = [],
-  optionLifecycleHistoryComplete = false
+  optionLifecycleHistoryComplete = false,
+  settlementPreviews: AlpacaOptionSettlementPreviewDTO[] = [],
+  settlementPreviewVerified = false
 ): JournalSyncResult {
-  const lots = pairAlpacaOrdersFifo(orders, fills, fillHistoryComplete);
+  const appliedSettlementPreviews = settlementPreviewVerified
+    ? settlementPreviews.filter(isUsableLifecycleSettlementPreview)
+    : [];
+  const lots = pairAlpacaOrdersFifo(
+    orders,
+    fills,
+    fillHistoryComplete,
+    appliedSettlementPreviews,
+    settlementPreviewVerified
+  );
   const existingById = new Map<string, JournalEntry>();
   const existingByOpenOrderTag = new Map<string, JournalEntry>();
 
@@ -726,8 +738,20 @@ export function mapAlpacaOrdersToJournalEntries(
         ...retainedTags,
         'Alpaca Paper',
         lot.isOption ? 'Alpaca Options' : 'Alpaca Equity',
-        `alpaca-order:${lot.openOrderId}`,
-        ...(lot.closeOrderId ? [`alpaca-close:${lot.closeOrderId}`] : []),
+        ...(lot.openSource === 'LIFECYCLE'
+          ? [`alpaca-lifecycle:${lot.openLifecycleActivityId || lot.openOrderId.replace(/^lifecycle:/, '')}`]
+          : [`alpaca-order:${lot.openOrderId}`]),
+        ...(lot.closeOrderId
+          ? lot.closeSource === 'LIFECYCLE'
+            ? [`alpaca-lifecycle-close:${lot.closeLifecycleActivityId || lot.closeOrderId.replace(/^lifecycle:/, '')}`]
+            : [`alpaca-close:${lot.closeOrderId}`]
+          : []),
+        ...(lot.closeSource === 'LIFECYCLE' && lot.closeLifecycleActivityId
+          ? ['OPTION_LIFECYCLE_SETTLED', `option-lifecycle-settlement:${lot.closeLifecycleActivityId}`]
+          : []),
+        ...(lot.openSource === 'LIFECYCLE' && lot.openLifecycleActivityId
+          ? ['OPTION_LIFECYCLE_UNDERLYING_DELIVERY', `option-lifecycle-underlying:${lot.openLifecycleActivityId}`]
+          : []),
         ...(lifecyclePending && lifecyclePendingReason
           ? ['OPTION_LIFECYCLE_ACCOUNTING_PENDING', `option-lifecycle-review:${lifecyclePendingReason}`]
           : []),
@@ -769,14 +793,27 @@ export function mapAlpacaOrdersToJournalEntries(
       ? `[OPTION LIFECYCLE ACCOUNTING PENDING: ${lifecyclePendingReason}] Alpaca no longer reports this contract, but no fill-level close price and complete economic settlement have been established. The lot is retained without an estimated exit price or realized P&L.`
       : '';
     const resolvedPendingNote = !lifecyclePending && lot.closed &&
+      lot.closeSource !== 'LIFECYCLE' &&
       (matchedOpen?.tags || []).includes('OPTION_LIFECYCLE_ACCOUNTING_PENDING')
-      ? '[OPTION LIFECYCLE REVIEW RESOLVED] A fill-level closing execution is now present; realized P&L is calculated from broker fill prices.'
+      ? '[OPTION LIFECYCLE REVIEW RESOLVED] A broker closing fill is now present; realized P&L is calculated from broker fill prices.'
+      : '';
+    const lifecycleCloseNote = lot.closeSource === 'LIFECYCLE' && lot.closeLifecycleActivityId
+      ? lot.isOption
+        ? `[OPTION LIFECYCLE SETTLED: ${lot.closeLifecycleActivityId}] Assignment/exercise transferred this option lot's opening premium into ${lot.lifecycleUnderlyingSymbol || 'the underlying'} share basis/proceeds. The option lot is closed at its own opening premium with zero standalone P&L to prevent double-counting. Fees are excluded.`
+        : `[OPTION LIFECYCLE UNDERLYING SALE: ${lot.closeLifecycleActivityId}] Underlying shares were delivered at the premium-adjusted proceeds price of ${(lot.lifecycleEffectiveUnderlyingPrice ?? lot.exitPrice ?? 0).toFixed(4)} per share. Stock FIFO determines realized P&L.`
+      : '';
+    const lifecycleOpenNote = lot.openSource === 'LIFECYCLE' && lot.openLifecycleActivityId
+      ? `[OPTION LIFECYCLE UNDERLYING DELIVERY: ${lot.openLifecycleActivityId}] Underlying shares were acquired at the premium-adjusted basis of ${(lot.lifecycleEffectiveUnderlyingPrice ?? lot.entryPrice).toFixed(4)} per share. Fees are excluded.`
       : '';
     const notes = pendingNote
       ? (noteBase.includes(pendingNote) ? noteBase : `${noteBase} ${pendingNote}`)
-      : resolvedPendingNote && !noteBase.includes(resolvedPendingNote)
-        ? `${noteBase} ${resolvedPendingNote}`
-        : noteBase;
+      : lifecycleCloseNote && !noteBase.includes(lifecycleCloseNote)
+        ? `${noteBase} ${lifecycleCloseNote}`
+        : lifecycleOpenNote && !noteBase.includes(lifecycleOpenNote)
+          ? `${noteBase} ${lifecycleOpenNote}`
+          : resolvedPendingNote && !noteBase.includes(resolvedPendingNote)
+            ? `${noteBase} ${resolvedPendingNote}`
+            : noteBase;
 
     const nextEntry: JournalEntry = {
       id: targetId,
@@ -893,6 +930,7 @@ export function mapAlpacaOrdersToJournalEntries(
       pendingLotCount: uniquePendingReviews.length,
       pendingLots: uniquePendingReviews,
     },
+    optionLifecycleSettlementAppliedCount: appliedSettlementPreviews.length,
   };
 }
 
