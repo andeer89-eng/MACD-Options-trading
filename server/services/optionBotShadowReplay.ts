@@ -76,10 +76,8 @@ export async function replayOptionShadowRun(
     getUnderlyingCandles: async (symbol) => {
       const input = underlyingInputs.find((item: any) => String(item.symbol).toUpperCase() === symbol.toUpperCase());
       if (!input) throw new Error('UNDERLYING_REPLAY_INPUT_MISSING');
-      if (input.status === 'ERROR' && (!Array.isArray(input.candles) || input.candles.length === 0)) {
-        throw new Error(String(input.error || 'UNDERLYING_MARKET_DATA_ERROR'));
-      }
-      return Array.isArray(input.candles) ? input.candles : [];
+      if (input.providerError) throw new Error(String(input.error || 'UNDERLYING_MARKET_DATA_ERROR'));
+      return Array.isArray(input.rawCandles) ? input.rawCandles : [];
     },
     getOptionContracts: async ({ underlying }) => {
       const failed = scanErrors.find((item: any) => String(item.underlying).toUpperCase() === underlying.toUpperCase());
