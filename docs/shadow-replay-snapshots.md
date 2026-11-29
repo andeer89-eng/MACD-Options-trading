@@ -52,3 +52,8 @@ New STOCK runs use strategy version `SERVER_STOCK_SHADOW_V3` and store the raw Y
 
 The journal now binds the stored record source, result source, snapshot strategy version and input-manifest strategy version. Writes fail closed if those identities disagree; reads and replay verification repeat the check before evaluating inputs.
 
+
+
+## OPTION learned risk-policy snapshot
+
+New OPTION V3 snapshots include a bounded Active Memory policy summary containing `calibratedMaxDelta`, learning iteration count and update timestamp. The current browser execution path and server V3 shadow use the same pure delta-policy function. The learned cap is a ceiling over the configured short-put target and is never allowed to increase that target. V3 replay re-applies the same policy from the captured summary; V2 records continue to replay with their legacy V2 evaluator.
