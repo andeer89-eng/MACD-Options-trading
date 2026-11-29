@@ -117,6 +117,18 @@ function validateCandidates(candidates: WalkForwardCandidate[]): void {
     }
     ids.add(id);
     const parameters = candidate.parameters || {};
+    const allowedKeys = new Set(['strategyMode', 'targetMode', 'minQualityScore', 'rsiFilter']);
+    if (Object.keys(parameters as Record<string, unknown>).some(key => !allowedKeys.has(key))) {
+      throw new Error(`Walk-forward candidate ${id} attempts to override a non-optimizable backtest setting.`);
+    }
+    if (parameters.strategyMode !== undefined &&
+        !['trullas_divergence', 'ttm_squeeze_stack', 'stacked_ema_pullback'].includes(parameters.strategyMode)) {
+      throw new Error(`Walk-forward candidate ${id} has an unsupported strategyMode.`);
+    }
+    if (parameters.targetMode !== undefined &&
+        !['tranches', 'tp1', 'tp2'].includes(parameters.targetMode)) {
+      throw new Error(`Walk-forward candidate ${id} has an unsupported targetMode.`);
+    }
     if (parameters.minQualityScore !== undefined &&
         (!Number.isFinite(parameters.minQualityScore) ||
          parameters.minQualityScore < 0 || parameters.minQualityScore > 100)) {
@@ -202,9 +214,14 @@ function evaluateWindow(
 ): WalkForwardCandidateEvaluation {
   const historyStartIndex = window.startIndex - warmupBars;
   const evaluationCandles = candles.slice(historyStartIndex, window.endIndex + 1);
+  const parameters = candidate.parameters || {};
   const evaluationConfig: BacktestConfig = {
     ...baseConfig,
-    ...candidate.parameters,
+    ...(parameters.strategyMode !== undefined ? { strategyMode: parameters.strategyMode } : {}),
+    ...(parameters.targetMode !== undefined ? { targetMode: parameters.targetMode } : {}),
+    ...(parameters.minQualityScore !== undefined ? { minQualityScore: parameters.minQualityScore } : {}),
+    ...(parameters.rsiFilter !== undefined ? { rsiFilter: parameters.rsiFilter } : {}),
+    // Capital, risk and cost model deliberately remain fixed from baseConfig.
     evaluationStartIndex: warmupBars,
   };
   const result = runBacktest(evaluationCandles, evaluationConfig);
