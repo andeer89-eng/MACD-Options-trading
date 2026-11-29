@@ -1,6 +1,6 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { runBacktest, BacktestConfig } from './backtestEngine.ts';
+import { runBacktest, BacktestConfig, calculateBacktestCostBreakdown, resolveBacktestCostModel } from './backtestEngine.ts';
 import { Candle } from './trullasStrategy.ts';
 
 describe('Trullàs Backtest Engine & LuxAlgo Journal-Core Integration', () => {
@@ -75,6 +75,13 @@ describe('Trullàs Backtest Engine & LuxAlgo Journal-Core Integration', () => {
     assert.equal(result.candleCount, 10);
     assert.equal(result.trades.length, 0);
     assert.equal(result.metrics.totalTrades, 0);
+    assert.deepEqual(result.config.costModel, {
+      version: 1,
+      entryCostBps: 5,
+      exitCostBps: 5,
+      commissionPerShare: 0,
+      minimumCommissionPerOrder: 0,
+    });
   });
 
   it('should compute valid LuxAlgo metrics structure', () => {
@@ -142,10 +149,56 @@ describe('Trullàs Backtest Engine & LuxAlgo Journal-Core Integration', () => {
         'TTM/EMA signal must fill at the next candle open, not the signal candle close'
       );
     }
-    const closed = result.trades.filter((t) => t.status !== 'open');
-    for (const t of closed) {
-      assert.equal(Number((t.grossPnl - t.feeAndSlippageDollars).toFixed(2)), t.netPnl);
+    for (const trade of result.trades) {
+      assert.equal(
+        Number((trade.grossPnl - trade.feeAndSlippageDollars).toFixed(2)),
+        trade.netPnl,
+        'Closed trades and end-of-window open marks must both include the same cost-model accounting',
+      );
     }
+    assert.equal(result.config.costModel?.entryCostBps, 5);
+    assert.equal(result.config.costModel?.exitCostBps, 5);
+
+    const zeroCostResult = runBacktest(candles, {
+      symbol: 'QQQ',
+      timeframe: '1d',
+      range: '1y',
+      initialBalance: 10000,
+      riskPerTradePct: 1.5,
+      targetMode: 'tranches',
+      minQualityScore: 55,
+      strategyMode: 'ttm_squeeze_stack',
+      costModel: { entryCostBps: 0, exitCostBps: 0 },
+    });
+    assert.deepEqual(
+      result.trades.map(trade => trade.id),
+      zeroCostResult.trades.map(trade => trade.id),
+      'Execution costs must not alter deterministic signal and fill timing',
+    );
+    for (const trade of result.trades) {
+      const zeroCostTrade = zeroCostResult.trades.find(candidate => candidate.id === trade.id)!;
+      assert.equal(trade.grossPnl, zeroCostTrade.grossPnl);
+      assert.equal(
+        Number((zeroCostTrade.netPnl - trade.feeAndSlippageDollars).toFixed(2)),
+        trade.netPnl,
+      );
+    }
+
+    const unfundable = runBacktest(candles, {
+      symbol: 'QQQ',
+      timeframe: '1d',
+      range: '1y',
+      initialBalance: 100,
+      riskPerTradePct: 1.5,
+      targetMode: 'tranches',
+      minQualityScore: 55,
+      strategyMode: 'ttm_squeeze_stack',
+    });
+    assert.equal(
+      unfundable.trades.length,
+      0,
+      'The backtest must not force a one-share entry when the 40% capital cap cannot fund one share',
+    );
   });
 
   it('simulates TOS Stacked EMA (8/21/34/50) Pullback entries on dip-and-reclaim', () => {
@@ -266,5 +319,44 @@ describe('Trullàs Backtest Engine & LuxAlgo Journal-Core Integration', () => {
       partialThenBe.netPnl
     );
   });
+
+  it('calculates one-way friction and commission independently for entry, each partial exit and final exit', () => {
+    const breakdown = calculateBacktestCostBreakdown({
+      entryPrice: 100,
+      entryQuantity: 10,
+      partialExits: [{ price: 110, quantity: 4 }],
+      finalExitPrice: 105,
+      finalExitQuantity: 6,
+    }, {
+      entryCostBps: 10,
+      exitCostBps: 20,
+      commissionPerShare: 0.02,
+      minimumCommissionPerOrder: 0.5,
+    });
+
+    assert.equal(breakdown.entryCost, 1.5);
+    assert.deepEqual(breakdown.partialExitCosts, [1.38]);
+    assert.equal(breakdown.finalExitCost, 1.76);
+    assert.equal(breakdown.totalCost, 4.64);
+  });
+
+  it('uses versioned defaults and rejects invalid execution-cost assumptions', () => {
+    assert.deepEqual(resolveBacktestCostModel(), {
+      version: 1,
+      entryCostBps: 5,
+      exitCostBps: 5,
+      commissionPerShare: 0,
+      minimumCommissionPerOrder: 0,
+    });
+    assert.throws(
+      () => resolveBacktestCostModel({ entryCostBps: -1 }),
+      /finite, non-negative/,
+    );
+    assert.throws(
+      () => resolveBacktestCostModel({ exitCostBps: 1_001 }),
+      /finite, non-negative/,
+    );
+  });
+
 });
 
