@@ -1277,6 +1277,93 @@ describe('alpacaJournalSync pure logic & FIFO journal ledger mapping', () => {
     assert.equal(result.optionLifecycleSettlementAppliedCount, 1);
   });
 
+  it('transfers long CALL exercise premium into acquired equity basis without option double-counting', () => {
+    const optionSymbol = 'AAPL261218C00150000';
+    const orders = [{
+      id: 'long-call-open-order',
+      symbol: optionSymbol,
+      asset_class: 'us_option',
+      side: 'buy' as const,
+      qty: 1,
+      filled_qty: 1,
+      filled_avg_price: 5,
+      type: 'limit',
+      time_in_force: 'day',
+      limit_price: 5,
+      stop_price: null,
+      status: 'filled',
+      submitted_at: '2026-11-19T14:00:00Z',
+      filled_at: '2026-11-19T14:00:05Z',
+    }];
+    const positions = [{
+      asset_id: 'aapl-exercised',
+      symbol: 'AAPL',
+      asset_class: 'us_equity',
+      qty: 100,
+      side: 'long' as const,
+      avg_entry_price: 150,
+      current_price: 151,
+      market_value: 15100,
+      cost_basis: 15000,
+      unrealized_pl: 100,
+      unrealized_plpc: 0.67,
+      change_today: 0,
+    }];
+    const lifecycle = [
+      {
+        id: 'exercise-long-call',
+        activity_type: 'OPEXC',
+        date: '2026-11-20',
+        symbol: optionSymbol,
+        qty: -1,
+        net_amount: 0,
+        price: null,
+        status: 'executed',
+        description: 'Long call exercise',
+      },
+      {
+        id: 'exercise-long-call',
+        activity_type: 'OPTRD',
+        date: '2026-11-20',
+        symbol: 'AAPL',
+        qty: 100,
+        net_amount: -15000,
+        price: 150,
+        status: 'executed',
+        description: 'Underlying shares acquired',
+      },
+    ];
+    const preview = makeSettlementPreview({
+      activityId: 'exercise-long-call',
+      optionSymbol,
+      activityType: 'OPEXC',
+      optionPositionSide: 'LONG',
+      contracts: 1,
+      underlyingShareDelta: 100,
+      strikePrice: 150,
+      underlyingExecutionPrice: 150,
+      openingPremiumPerShare: 5,
+    });
+    const result = mapAlpacaOrdersToJournalEntries(
+      orders, positions, [], null, [], true, lifecycle, true, [preview], true,
+    );
+    const optionEntry = result.entries.find(entry => entry.symbol === optionSymbol);
+    const stockEntry = result.entries.find(entry => entry.symbol === 'AAPL');
+    assert.ok(optionEntry);
+    assert.ok(stockEntry);
+    assert.equal(optionEntry.status, 'BREAKEVEN');
+    assert.equal(optionEntry.entryPrice, 5);
+    assert.equal(optionEntry.exitPrice, 5);
+    assert.equal(optionEntry.realizedPnL, 0);
+    assert.ok(optionEntry.tags.includes('OPTION_LIFECYCLE_SETTLED'));
+    assert.equal(stockEntry.status, 'OPEN');
+    assert.equal(stockEntry.quantity, 100);
+    assert.equal(stockEntry.entryPrice, 155);
+    assert.ok(stockEntry.tags.includes('alpaca-lifecycle:exercise-long-call'));
+    assert.equal(result.optionLifecycleReview.pendingLotCount, 0);
+    assert.equal(result.optionLifecycleSettlementAppliedCount, 1);
+  });
+
   it('does not post a FIFO settlement preview when ledger integrity is unverified', () => {
     const optionSymbol = 'AAPL261218P00150000';
     const orders = [{
