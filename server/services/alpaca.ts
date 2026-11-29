@@ -83,7 +83,8 @@ export interface AlpacaFillActivity {
 
 export interface AlpacaOptionLifecycleActivity {
   id: string;
-  activity_type: 'OPASN' | 'OPEXC' | 'OPEXP' | 'OPTRD' | string;
+  activity_type: 'OPASN' | 'OPEXC' | 'OPEXP' | 'OPTRD' | 'OPCA' | 'OPCSH' | string;
+  activity_sub_type?: string;
   date: string;
   symbol: string;
   qty: number;
@@ -521,7 +522,7 @@ export function createAlpacaService(options: AlpacaServiceOptions = {}) {
         if (!id || !activityType || !date) continue;
         // Alpaca intentionally reuses an activity ID for paired OPASN/OPEXC + OPTRD rows.
         // Include type/date/symbol so sibling records are retained while page duplicates are removed.
-        const activityKey = [id, activityType].join('|');
+        const activityKey = [id, activityType, symbol].join('|');
         if (seenActivityKeys.has(activityKey)) continue;
         seenActivityKeys.add(activityKey);
         items.push(row);
@@ -758,6 +759,7 @@ export function createAlpacaService(options: AlpacaServiceOptions = {}) {
         .map((activity) => ({
           id: String(activity?.id || ''),
           activity_type: String(activity?.activity_type || ''),
+          activity_sub_type: String(activity?.activity_sub_type || activity?.activity_subtype || ''),
           date: String(activity?.date || ''),
           symbol: String(activity?.symbol || '').toUpperCase(),
           qty: toNum(activity?.qty),
