@@ -1269,6 +1269,19 @@ describe('Alpaca Paper Trading Enforcement & Proxy Routes', () => {
       assert.equal(reconciliation.summary.corporateActionReplacements, 1);
       assert.equal(reconciliation.summary.cashSettlements, 1);
       assert.equal(reconciliation.summary.requiresFollowUp, 2);
+      assert.equal(reconciliation.audit.coverage.syncManifestPresent, true);
+      assert.equal(reconciliation.audit.coverage.historyComplete, true);
+      assert.equal(reconciliation.audit.coverage.integrityVerified, true);
+      assert.equal(reconciliation.audit.coverage.eventIntegrityVerified, true);
+      assert.equal(reconciliation.audit.coverage.eventDigestMatchesSync, true);
+      assert.equal(reconciliation.audit.coverage.eventCountMatchesSync, true);
+      assert.equal(reconciliation.audit.coverage.reconciliationComplete, true);
+      assert.equal(reconciliation.audit.summary.assignmentEvents, 1);
+      assert.equal(reconciliation.audit.summary.exerciseEvents, 1);
+      assert.equal(reconciliation.audit.summary.expirationEvents, 1);
+      assert.equal(reconciliation.audit.summary.corporateActionEvents, 2);
+      assert.equal(reconciliation.audit.summary.cashSettlementEvents, 1);
+      assert.equal(reconciliation.audit.events.filter((event: any) => event.activityId === 'activity-assignment-1').length, 2);
 
       const accountCall = calls.find((c) => c.url.startsWith('https://paper-api.alpaca.markets/v2/account'));
       assert.ok(accountCall);
