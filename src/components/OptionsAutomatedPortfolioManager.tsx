@@ -942,20 +942,43 @@ export const OptionsAutomatedPortfolioManager: React.FC<OptionsAutomatedPortfoli
       if (!shadow.ok) throw new Error(shadow.error || 'OPTION server shadow evaluation failed.');
       const result = shadow.data?.cycle?.value?.result || null;
       setServerShadowResult(result);
-      const serverInputDigest = result?.inputManifest
-        ? await createOptionDecisionInputDigest({
-            source: 'SERVER_OPTION_SHADOW_MANIFEST_V1',
-            manifest: result.inputManifest,
-          })
-        : undefined;
-      setOptionParityReport(compareOptionDecisionParity(
-        browserParityRun || { status: 'NOT_RUN' },
-        {
-          status: result?.status,
-          inputDigest: serverInputDigest,
-          candidates: result?.decisions?.candidateEntries,
-        },
-      ));
+      if (!browserParitySnapshot) {
+        setOptionParityReport(compareOptionDecisionParity(
+          browserParityRun || { status: 'NOT_RUN' },
+          { status: 'BLOCKED' },
+        ));
+      } else {
+        const parity = await fetchJsonSafe<{
+          inputDigest?: string;
+          result?: { status?: string; decisions?: { candidateEntries?: any[] } };
+        }>(
+          '/api/alpaca/bot/cycles/OPTION/parity',
+          {
+            method: 'POST',
+            headers,
+            body: JSON.stringify({
+              startedAt: browserParitySnapshot.startedAt,
+              snapshot: browserParitySnapshot.snapshot,
+            }),
+            retryOnHtml: false,
+          }
+        );
+        if (!parity.ok || !parity.data?.result) {
+          setOptionParityReport(compareOptionDecisionParity(
+            browserParitySnapshot.run,
+            { status: 'BLOCKED' },
+          ));
+        } else {
+          setOptionParityReport(compareOptionDecisionParity(
+            browserParitySnapshot.run,
+            {
+              status: parity.data.result.status,
+              inputDigest: parity.data.inputDigest,
+              candidates: parity.data.result.decisions?.candidateEntries,
+            },
+          ));
+        }
+      }
       setCycleFeedbackMessage(
         result?.status === 'BLOCKED'
           ? `OPTION server shadow blocked: ${result.reason || 'safety gate'}.`
