@@ -1,8 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createStockBotShadowStrategy } from './stockBotShadowStrategy.ts';
+import { createStockBotShadowStrategy, selectClosedValidDailyCandles } from './stockBotShadowStrategy.ts';
 import { replayStockShadowRun } from './stockBotShadowReplay.ts';
-import { digestShadowInput } from './shadowInputManifest.ts';
+import { createShadowInputManifest, digestShadowInput } from './shadowInputManifest.ts';
 
 const candles = Array.from({ length: 80 }, (_, index) => ({
   timestamp: 1_700_000_000 + index * 86_400,
@@ -84,13 +84,15 @@ test('stock shadow strategy evaluates only normalized symbols and remains read-o
   assert.equal(result.configDigest.length, 64);
   assert.equal(result.inputManifest!.schemaVersion, 1);
   assert.equal(result.inputManifest!.assetClass, 'STOCK');
-  assert.equal(result.inputManifest!.strategyVersion, 'SERVER_STOCK_SHADOW_V2');
+  assert.equal(result.inputManifest!.strategyVersion, 'SERVER_STOCK_SHADOW_V3');
   assert.equal(result.inputManifest!.configDigest, result.configDigest);
   assert.equal(result.inputManifest!.marketDataDigest.length, 64);
   assert.equal(result.inputManifest!.brokerSnapshotDigest.length, 64);
   assert.equal(result.replayInputs!.schemaVersion, 1);
   assert.equal(result.replayInputs!.assetClass, 'STOCK');
+  assert.equal(result.replayInputs!.strategyVersion, 'SERVER_STOCK_SHADOW_V3');
   assert.equal((result.replayInputs!.marketData as any).symbols[0].symbol, 'AAPL');
+  assert.equal((result.replayInputs!.marketData as any).symbols[0].rawCandles.length, candles.length);
   assert.equal((result.replayInputs!.brokerSnapshot as any).account.account_number, undefined);
 });
 
@@ -142,6 +144,17 @@ test('stock shadow strategy rejects malformed OHLC and non-monotonic candle data
   const result = await strategy.evaluate({ symbols: ['AAPL'] });
   assert.equal(result.scan?.evaluatedSymbols, 0);
   assert.equal(result.scan?.errors[0].error, 'INSUFFICIENT_CANDLES');
+  const replayInputs = result.replayInputs!;
+  const { replayInputs: _replayInputs, ...journalResult } = result;
+  const record = {
+    startedAt: result.startedAt,
+    resultDigest: digestShadowInput(journalResult),
+    result: journalResult,
+  };
+  assert.equal((replayInputs.marketData as any).symbols[0].rawCandles.length, malformed.length);
+  const replay = await replayStockShadowRun(record, replayInputs as any);
+  assert.equal(replay.matched, true);
+  assert.deepEqual(replay.result, journalResult);
 });
 
 
@@ -194,6 +207,39 @@ test('STOCK shadow replay reproduces the exact journaled result from its immutab
   assert.equal(replay.matched, true);
   assert.equal(replay.replayResultDigest, record.resultDigest);
   assert.deepEqual(replay.result, journalResult);
+
+  const legacySnapshot = structuredClone(replayInputs) as any;
+  legacySnapshot.strategyVersion = 'SERVER_STOCK_SHADOW_V2';
+  legacySnapshot.marketData.symbols = legacySnapshot.marketData.symbols.map((item: any) => {
+    const { rawCandles, ...metadata } = item;
+    return {
+      ...metadata,
+      candles: selectClosedValidDailyCandles(rawCandles, item.candleAsOfMs),
+    };
+  });
+  const legacyManifest = createShadowInputManifest({
+    assetClass: 'STOCK',
+    strategyVersion: 'SERVER_STOCK_SHADOW_V2',
+    capturedAt: legacySnapshot.capturedAt,
+    config: legacySnapshot.config,
+    brokerSnapshot: legacySnapshot.brokerSnapshot,
+    marketData: legacySnapshot.marketData,
+    marketHealth: legacySnapshot.marketHealth,
+  });
+  const legacyResult = {
+    ...journalResult,
+    source: 'SERVER_STOCK_SHADOW_V2',
+    configDigest: legacyManifest.configDigest,
+    inputManifest: legacyManifest,
+  };
+  const legacyRecord = {
+    ...record,
+    result: legacyResult,
+    resultDigest: digestShadowInput(legacyResult),
+  };
+  const legacyReplay = await replayStockShadowRun(legacyRecord, legacySnapshot);
+  assert.equal(legacyReplay.matched, true);
+  assert.deepEqual(legacyReplay.result, legacyResult);
 
   const tamperedSnapshot = structuredClone(replayInputs) as any;
   tamperedSnapshot.marketData.evaluationTimes.candidateNowMs += 1;

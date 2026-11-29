@@ -521,6 +521,7 @@ export function createExecutionLedger(options: ExecutionLedgerOptions) {
           !manifest ||
           manifest.schemaVersion !== 1 ||
           manifest.assetClass !== input.botId ||
+          result.source !== input.inputSnapshot.strategyVersion ||
           manifest.strategyVersion !== input.inputSnapshot.strategyVersion ||
           manifest.configDigest !== digestShadowInput(input.inputSnapshot.config) ||
           manifest.brokerSnapshotDigest !== digestShadowInput(input.inputSnapshot.brokerSnapshot) ||
@@ -657,6 +658,8 @@ export function createExecutionLedger(options: ExecutionLedgerOptions) {
     const manifest = record.result?.inputManifest as Record<string, unknown> | undefined;
     if (!manifest || inputSnapshot.schemaVersion !== 1 || inputSnapshot.assetClass !== botId ||
         !Number.isFinite(Date.parse(String(inputSnapshot.capturedAt || ''))) ||
+        record.source !== inputSnapshot.strategyVersion ||
+        record.result?.source !== inputSnapshot.strategyVersion ||
         inputSnapshot.strategyVersion !== manifest.strategyVersion ||
         manifest.configDigest !== digestShadowInput(inputSnapshot.config) ||
         manifest.brokerSnapshotDigest !== digestShadowInput(inputSnapshot.brokerSnapshot) ||

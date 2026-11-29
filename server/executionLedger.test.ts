@@ -477,7 +477,7 @@ describe('Persistent Firestore execution ledger', () => {
       ownerId: 'owner-a', botId: 'STOCK', runId: 'stock-replay-001',
       startedAt: new Date(clock).toISOString(), completedAt: new Date(clock + 500).toISOString(),
       fencingToken: 2, portfolioVersion: 4,
-      result: { status: 'EVALUATED', configDigest: inputManifest.configDigest, inputManifest },
+      result: { status: 'EVALUATED', source: 'SERVER_STOCK_SHADOW_V1', configDigest: inputManifest.configDigest, inputManifest },
       inputSnapshot,
     });
     assert.equal((record.replaySnapshot as any).chunkCount, 2);
@@ -485,6 +485,7 @@ describe('Persistent Firestore execution ledger', () => {
     assert.ok(replay);
     assert.deepEqual(replay.inputSnapshot, inputSnapshot);
     assert.equal((replay.record.replaySnapshot as any).digest, (record.replaySnapshot as any).digest);
+    assert.equal(replay.record.source, 'SERVER_STOCK_SHADOW_V1');
     assert.equal(await ledger.getBotShadowReplayInputs('owner-b', 'STOCK', 'stock-replay-001'), null);
     assert.equal(await ledger.getBotShadowReplayInputs('owner-a', 'OPTION', 'stock-replay-001'), null);
 
@@ -499,6 +500,15 @@ describe('Persistent Firestore execution ledger', () => {
     await assert.rejects(
       () => ledger.getBotShadowReplayInputs('owner-a', 'STOCK', 'stock-replay-001'),
       /result integrity verification failed/,
+    );
+    mock.documents.set(runName, runDocument);
+    mock.documents.set(runName, {
+      ...runDocument,
+      fields: { ...runDocument.fields, source: { stringValue: 'SERVER_STOCK_SHADOW_V2' } },
+    });
+    await assert.rejects(
+      () => ledger.getBotShadowReplayInputs('owner-a', 'STOCK', 'stock-replay-001'),
+      /does not match its signed input manifest/,
     );
     mock.documents.set(runName, runDocument);
     const chunkName = root + '/alpacaExecutionShadowRuns_' + ownerKey + '_STOCK/stock-replay-001/inputSnapshots/0000';
