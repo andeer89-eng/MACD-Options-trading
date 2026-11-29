@@ -380,7 +380,7 @@ export interface RollingWalkForwardFoldResult {
 export interface RollingWalkForwardReport {
   schemaVersion: 1;
   method: 'ROLLING_MULTI_FOLD_FROZEN_OOS';
-  status: 'COMPLETE' | 'NO_ELIGIBLE_FOLDS';
+  status: 'COMPLETE' | 'PARTIAL' | 'NO_ELIGIBLE_FOLDS';
   foldCount: number;
   folds: RollingWalkForwardFoldResult[];
   controls: {
@@ -472,7 +472,9 @@ export function runRollingWalkForwardOptimization(input: {
   return {
     schemaVersion: 1,
     method: 'ROLLING_MULTI_FOLD_FROZEN_OOS',
-    status: evaluated.length > 0 ? 'COMPLETE' : 'NO_ELIGIBLE_FOLDS',
+    status: evaluated.length === folds.length
+      ? 'COMPLETE'
+      : evaluated.length > 0 ? 'PARTIAL' : 'NO_ELIGIBLE_FOLDS',
     foldCount: folds.length,
     folds,
     controls: {
