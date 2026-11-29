@@ -1431,6 +1431,48 @@ export function createExecutionLedger(options: ExecutionLedgerOptions) {
     };
   }
 
+  async function getLatestOptionLifecycleSyncManifest(ownerId: string): Promise<Record<string, unknown> | null> {
+    if (!ownerId || ownerId.length > 256) throw new Error('Invalid option lifecycle owner ID.');
+    const ownerKey = createHash('sha256').update(ownerId).digest('hex');
+    const collection = 'alpacaOptionLifecycleSyncRuns_' + ownerKey;
+    const query = new URLSearchParams({ pageSize: '1', orderBy: 'fetchedAt desc' });
+    const response = await request('/' + collection + '?' + query.toString());
+    if (response.status === 404) return null;
+    if (!response.ok) throw new ExecutionLedgerUnavailableError('Option lifecycle sync history could not be listed.');
+    const body = await response.json() as { documents?: any[] };
+    const document = (body.documents || [])[0];
+    if (!document) return null;
+    const record = fromDocument(document);
+    const payload = {
+      schemaVersion: record.schemaVersion,
+      syncId: record.syncId,
+      ownerId: record.ownerId,
+      source: record.source,
+      mode: record.mode,
+      fetchedAt: record.fetchedAt,
+      historyComplete: record.historyComplete,
+      historyError: record.historyError || null,
+      receivedCount: record.receivedCount,
+      uniqueEventCount: record.uniqueEventCount,
+      eventDigest: record.eventDigest,
+    };
+    const documentId = String(document.name || '').split('/').pop();
+    if (record.ownerId !== ownerId ||
+        documentId !== record.syncId ||
+        record.source !== 'ALPACA_PAPER_ACCOUNT_ACTIVITY' ||
+        record.mode !== 'PAPER' ||
+        record.schemaVersion !== 1 ||
+        !Number.isFinite(Date.parse(String(record.fetchedAt || ''))) ||
+        typeof record.historyComplete !== 'boolean' ||
+        !Number.isInteger(record.receivedCount) || Number(record.receivedCount) < 0 ||
+        !Number.isInteger(record.uniqueEventCount) || Number(record.uniqueEventCount) < 0 ||
+        !/^[a-f0-9]{64}$/.test(String(record.eventDigest || '')) ||
+        record.syncDigest !== digestShadowInput(payload)) {
+      throw new ExecutionLedgerUnavailableError('Latest option lifecycle sync manifest failed immutable integrity verification.');
+    }
+    return record;
+  }
+
   async function listOptionLifecycleActivities(
     ownerId: string,
     options: { limit?: number; pageToken?: string } = {},
@@ -1471,5 +1513,5 @@ export function createExecutionLedger(options: ExecutionLedgerOptions) {
     return { events, nextPageToken: body.nextPageToken || null };
   }
 
-  return { recordOptionLifecycleActivities, listOptionLifecycleActivities, append, readEvents, listTrackedOrders, listTrackedOrdersPage, recordIntegrityAudit, listIntegrityAudits, recordCoverageAudit, listCoverageAudits, backfillTrackedOrderIndex, getTradingControl, setTradingControl, getBotPortfolioState, setBotPortfolioState, recordBotShadowRun, listBotShadowRuns, getBotShadowReplayInputs, acquireTradingCycleLease, renewTradingCycleLease, isTradingCycleLeaseValid, releaseTradingCycleLease, acquireReconciliationLease, renewReconciliationLease, releaseReconciliationLease, recordReconciliationRun, listReconciliationRuns, upsertOperationalAlert, resolveOperationalAlert, listOperationalAlerts };
+  return { recordOptionLifecycleActivities, listOptionLifecycleActivities, getLatestOptionLifecycleSyncManifest, append, readEvents, listTrackedOrders, listTrackedOrdersPage, recordIntegrityAudit, listIntegrityAudits, recordCoverageAudit, listCoverageAudits, backfillTrackedOrderIndex, getTradingControl, setTradingControl, getBotPortfolioState, setBotPortfolioState, recordBotShadowRun, listBotShadowRuns, getBotShadowReplayInputs, acquireTradingCycleLease, renewTradingCycleLease, isTradingCycleLeaseValid, releaseTradingCycleLease, acquireReconciliationLease, renewReconciliationLease, releaseReconciliationLease, recordReconciliationRun, listReconciliationRuns, upsertOperationalAlert, resolveOperationalAlert, listOperationalAlerts };
 }
