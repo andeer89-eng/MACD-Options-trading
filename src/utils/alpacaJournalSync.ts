@@ -406,11 +406,34 @@ function pairAlpacaOrdersFifo(
   return [...completedByOrderPair.values(), ...openByOrder.values()];
 }
 
+export interface OptionLifecycleJournalReviewItem {
+  entryId: string;
+  symbol: string;
+  entryDate: string;
+  activityTypes: string[];
+  reason:
+    | 'SOURCE_HISTORY_INCOMPLETE'
+    | 'FILL_HISTORY_INCOMPLETE'
+    | 'ASSIGNMENT_NOT_ACCOUNTED'
+    | 'EXERCISE_NOT_ACCOUNTED'
+    | 'EXPIRATION_NOT_ACCOUNTED'
+    | 'CORPORATE_ACTION_NOT_ACCOUNTED'
+    | 'CASH_SETTLEMENT_NOT_ACCOUNTED'
+    | 'OPTION_POSITION_MISSING_WITHOUT_CLOSE_FILL';
+}
+
+export interface OptionLifecycleJournalReview {
+  historyComplete: boolean;
+  pendingLotCount: number;
+  pendingLots: OptionLifecycleJournalReviewItem[];
+}
+
 export interface JournalSyncResult {
   entries: JournalEntry[];
   addedCount: number;
   updatedCount: number;
   totalAlpacaEntries: number;
+  optionLifecycleReview: OptionLifecycleJournalReview;
 }
 
 export function mapAlpacaOrdersToJournalEntries(
@@ -419,7 +442,9 @@ export function mapAlpacaOrdersToJournalEntries(
   existingEntries: JournalEntry[],
   marketHealth?: MarketHealthReport | null,
   fills: AlpacaFillDTO[] = [],
-  fillHistoryComplete = true
+  fillHistoryComplete = true,
+  optionLifecycleActivities: AlpacaOptionLifecycleActivityDTO[] = [],
+  optionLifecycleHistoryComplete = false
 ): JournalSyncResult {
   const lots = pairAlpacaOrdersFifo(orders, fills, fillHistoryComplete);
   const existingById = new Map<string, JournalEntry>();
@@ -440,6 +465,7 @@ export function mapAlpacaOrdersToJournalEntries(
   const openLotIds = new Set(lots.filter((l) => !l.closed).map((l) => l.id));
   const assignedLotIds = new Set<string>();
   const openPositionSymbols = new Set(positions.map((p) => p.symbol.toUpperCase()));
+  const pendingLifecycleReviews: OptionLifecycleJournalReviewItem[] = [];
 
   for (const lot of lots) {
     const parsedOpt = parseOccOptionSymbol(lot.symbol);
@@ -459,8 +485,57 @@ export function mapAlpacaOrdersToJournalEntries(
       const costDenominator = Math.max(0.01, lot.entryPrice * lot.qty * multiplier);
       pnlPercent = Number(((rawPnl / costDenominator) * 100).toFixed(2));
       status = Math.abs(realizedPnL) < 0.5 ? 'BREAKEVEN' : realizedPnL > 0 ? 'CLOSED_WIN' : 'CLOSED_LOSS';
+    }
+
+    // An OPTION contract can disappear because of assignment, exercise, expiry,
+    // cash settlement, or a corporate action. A missing broker position is not
+    // proof of a zero-value close. Preserve the journal lot until a broker fill
+    // or a separately validated lifecycle accounting event supplies the economics.
+    const lifecycleRowsForLot = lot.isOption
+      ? optionLifecycleActivities.filter((activity) => {
+          const activitySymbol = String(activity.symbol || '').trim().toUpperCase();
+          const activityDate = Date.parse(String(activity.date || ''));
+          const entryTimestamp = Date.parse(lot.entryTs);
+          return activitySymbol === lot.symbol &&
+            Number.isFinite(activityDate) &&
+            (!Number.isFinite(entryTimestamp) || activityDate >= entryTimestamp - 86_400_000);
+        })
+      : [];
+    const lifecycleActivityTypes = [...new Set(
+      lifecycleRowsForLot
+        .map((activity) => String(activity.activity_type || '').trim().toUpperCase())
+        .filter((type) => ['OPASN', 'OPEXC', 'OPEXP', 'OPCA', 'OPCSH'].includes(type))
+    )].sort();
+    const lifecyclePending = Boolean(lot.isOption && !lot.closed && !posMatch);
+    let lifecyclePendingReason: OptionLifecycleJournalReviewItem['reason'] | null = null;
+    if (lifecyclePending) {
+      if (!optionLifecycleHistoryComplete) {
+        lifecyclePendingReason = 'SOURCE_HISTORY_INCOMPLETE';
+      } else if (!fillHistoryComplete) {
+        lifecyclePendingReason = 'FILL_HISTORY_INCOMPLETE';
+      } else if (lifecycleActivityTypes.includes('OPASN')) {
+        lifecyclePendingReason = 'ASSIGNMENT_NOT_ACCOUNTED';
+      } else if (lifecycleActivityTypes.includes('OPEXC')) {
+        lifecyclePendingReason = 'EXERCISE_NOT_ACCOUNTED';
+      } else if (lifecycleActivityTypes.includes('OPEXP')) {
+        lifecyclePendingReason = 'EXPIRATION_NOT_ACCOUNTED';
+      } else if (lifecycleActivityTypes.includes('OPCA')) {
+        lifecyclePendingReason = 'CORPORATE_ACTION_NOT_ACCOUNTED';
+      } else if (lifecycleActivityTypes.includes('OPCSH')) {
+        lifecyclePendingReason = 'CASH_SETTLEMENT_NOT_ACCOUNTED';
+      } else {
+        lifecyclePendingReason = 'OPTION_POSITION_MISSING_WITHOUT_CLOSE_FILL';
+      }
+      pendingLifecycleReviews.push({
+        entryId: `alpaca_lot_${sanitizeSyncId(lot.openOrderId)}`,
+        symbol: lot.symbol,
+        entryDate: lot.entryTs.slice(0, 10),
+        activityTypes: lifecycleActivityTypes,
+        reason: lifecyclePendingReason,
+      });
     } else if (!lot.closed && !posMatch) {
-      // Remove any leftover phantom OPEN lot if Alpaca no longer holds this symbol
+      // Preserve the existing equity cleanup behaviour. OPTION lots are handled
+      // separately above because contract removal is not itself an accounting event.
       const baseOpenId = `alpaca_lot_${sanitizeSyncId(lot.openOrderId)}`;
       if (nextById.has(baseOpenId) && nextById.get(baseOpenId)?.status === 'OPEN') {
         nextById.delete(baseOpenId);
@@ -485,13 +560,20 @@ export function mapAlpacaOrdersToJournalEntries(
     const targetId = canUpgradeBaseOpen ? baseOpenId : matchedOpen?.id || lot.id;
     assignedLotIds.add(targetId);
 
+    const retainedTags = (matchedOpen?.tags || []).filter((tag) =>
+      tag !== 'OPTION_LIFECYCLE_ACCOUNTING_PENDING' &&
+      !tag.startsWith('option-lifecycle-review:')
+    );
     const tags = Array.from(
       new Set([
-        ...(matchedOpen?.tags || []),
+        ...retainedTags,
         'Alpaca Paper',
         lot.isOption ? 'Alpaca Options' : 'Alpaca Equity',
         `alpaca-order:${lot.openOrderId}`,
         ...(lot.closeOrderId ? [`alpaca-close:${lot.closeOrderId}`] : []),
+        ...(lifecyclePending && lifecyclePendingReason
+          ? ['OPTION_LIFECYCLE_ACCOUNTING_PENDING', `option-lifecycle-review:${lifecyclePendingReason}`]
+          : []),
       ])
     );
 
@@ -525,6 +607,20 @@ export function mapAlpacaOrdersToJournalEntries(
           })
         : null);
 
+    const noteBase = matchedOpen?.notes || defaultNote;
+    const pendingNote = lifecyclePending && lifecyclePendingReason
+      ? `[OPTION LIFECYCLE ACCOUNTING PENDING: ${lifecyclePendingReason}] Alpaca no longer reports this contract, but no fill-level close price and complete economic settlement have been established. The lot is retained without an estimated exit price or realized P&L.`
+      : '';
+    const resolvedPendingNote = !lifecyclePending && lot.closed &&
+      (matchedOpen?.tags || []).includes('OPTION_LIFECYCLE_ACCOUNTING_PENDING')
+      ? '[OPTION LIFECYCLE REVIEW RESOLVED] A fill-level closing execution is now present; realized P&L is calculated from broker fill prices.'
+      : '';
+    const notes = pendingNote
+      ? (noteBase.includes(pendingNote) ? noteBase : `${noteBase} ${pendingNote}`)
+      : resolvedPendingNote && !noteBase.includes(resolvedPendingNote)
+        ? `${noteBase} ${resolvedPendingNote}`
+        : noteBase;
+
     const nextEntry: JournalEntry = {
       id: targetId,
       symbol: lot.symbol.slice(0, 20),
@@ -543,7 +639,7 @@ export function mapAlpacaOrdersToJournalEntries(
       pnlPercent,
       entryScreenshotUrl: matchedOpen?.entryScreenshotUrl,
       exitScreenshotUrl: matchedOpen?.exitScreenshotUrl,
-      notes: matchedOpen?.notes || defaultNote,
+      notes,
       tags,
       executionRating: matchedOpen?.executionRating ?? (status === 'CLOSED_WIN' ? 5 : 4),
       epochId: 'alpaca-paper',
@@ -563,6 +659,8 @@ export function mapAlpacaOrdersToJournalEntries(
       prev.exitPrice !== nextEntry.exitPrice ||
       prev.realizedPnL !== nextEntry.realizedPnL ||
       prev.tags.length !== nextEntry.tags.length ||
+      nextEntry.tags.some((tag) => !prev.tags.includes(tag)) ||
+      prev.notes !== nextEntry.notes ||
       (!prev.entryMarketContext && Boolean(nextEntry.entryMarketContext))
     ) {
       updatedCount++;
@@ -625,7 +723,20 @@ export function mapAlpacaOrdersToJournalEntries(
 
   const entries = Array.from(nextById.values()).sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
   const totalAlpacaEntries = entries.filter((e) => e.tags.includes('Alpaca Paper')).length;
-  return { entries, addedCount, updatedCount, totalAlpacaEntries };
+  const uniquePendingReviews = [...new Map(
+    pendingLifecycleReviews.map((review) => [review.entryId, review])
+  ).values()];
+  return {
+    entries,
+    addedCount,
+    updatedCount,
+    totalAlpacaEntries,
+    optionLifecycleReview: {
+      historyComplete: optionLifecycleHistoryComplete,
+      pendingLotCount: uniquePendingReviews.length,
+      pendingLots: uniquePendingReviews,
+    },
+  };
 }
 
 export function alpacaPositionsToAutomatedPositions(
