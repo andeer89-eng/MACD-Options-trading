@@ -237,6 +237,13 @@ interface LotState {
   entryTs: string;
   exitTs?: string;
   closed: boolean;
+  openSource?: 'ORDER' | 'LIFECYCLE';
+  closeSource?: 'ORDER' | 'LIFECYCLE';
+  openLifecycleActivityId?: string;
+  closeLifecycleActivityId?: string;
+  lifecycleUnderlyingSymbol?: string;
+  lifecyclePremiumAmount?: number;
+  lifecycleEffectiveUnderlyingPrice?: number;
 }
 
 interface AlpacaExecutionEvent {
@@ -248,12 +255,45 @@ interface AlpacaExecutionEvent {
   qty: number;
   price: number;
   timestamp: string;
+  source?: 'ORDER' | 'LIFECYCLE';
+  lifecycleActivityId?: string;
+  lifecycleUnderlyingSymbol?: string;
+  lifecyclePremiumAmount?: number;
+  lifecycleEffectiveUnderlyingPrice?: number;
+}
+
+function isUsableLifecycleSettlementPreview(
+  preview: AlpacaOptionSettlementPreviewDTO,
+): boolean {
+  const allocatedContracts = (preview.allocations || []).reduce(
+    (sum, allocation) => sum + Number(allocation.contracts || 0),
+    0,
+  );
+  return preview.status === 'PREVIEW_READY' &&
+    preview.accountingApplied === false &&
+    preview.feesIncluded === false &&
+    Boolean(preview.activityId && preview.optionSymbol && preview.underlyingSymbol) &&
+    Number.isFinite(preview.contracts) && preview.contracts > 0 &&
+    Math.abs(allocatedContracts - preview.contracts) <= 0.00001 &&
+    preview.allocations.length > 0 &&
+    preview.allocations.every(allocation =>
+      Boolean(allocation.openingOrderId) &&
+      Number.isFinite(allocation.contracts) && allocation.contracts > 0 &&
+      Number.isFinite(allocation.openingPremiumPerShare) && allocation.openingPremiumPerShare > 0
+    ) &&
+    Number.isFinite(preview.underlyingShareDelta) && Math.abs(preview.underlyingShareDelta) > 0 &&
+    Number.isFinite(preview.underlyingExecutionPrice) && preview.underlyingExecutionPrice > 0 &&
+    Number.isFinite(preview.premiumAmount) && Number(preview.premiumAmount) >= 0 &&
+    Number.isFinite(preview.premiumCashDelta) &&
+    Number.isFinite(preview.effectiveUnderlyingPrice) && Number(preview.effectiveUnderlyingPrice) > 0;
 }
 
 function buildAlpacaExecutionEvents(
   orders: AlpacaOrderDTO[],
   fills: AlpacaFillDTO[],
-  fillHistoryComplete: boolean
+  fillHistoryComplete: boolean,
+  settlementPreviews: AlpacaOptionSettlementPreviewDTO[] = [],
+  settlementPreviewVerified = false
 ): AlpacaExecutionEvent[] {
   const orderById = new Map(orders.map((order) => [order.id, order]));
   const fillsByOrderId = new Map<string, AlpacaFillDTO[]>();
@@ -351,6 +391,51 @@ function buildAlpacaExecutionEvents(
     }
   }
 
+  // Only an integrity-verified preview can create local journal executions.
+  // These are derived from immutable broker OPASN/OPEXC + OPTRD evidence, not
+  // new broker orders or fills. Premium is allocated into the underlying share
+  // price; the option lot is closed at its own opening premium to avoid double-counting.
+  if (settlementPreviewVerified) {
+    for (const preview of settlementPreviews || []) {
+      if (!isUsableLifecycleSettlementPreview(preview)) continue;
+      const timestamp = `${preview.date.slice(0, 10)}T23:59:59.999Z`;
+      const lifecycleOrderId = `lifecycle:${preview.activityId}`;
+      const common = {
+        source: 'LIFECYCLE' as const,
+        lifecycleActivityId: preview.activityId,
+        lifecycleUnderlyingSymbol: preview.underlyingSymbol,
+        lifecyclePremiumAmount: Number(preview.premiumAmount),
+        lifecycleEffectiveUnderlyingPrice: Number(preview.effectiveUnderlyingPrice),
+        timestamp,
+      };
+
+      for (let index = 0; index < preview.allocations.length; index++) {
+        const allocation = preview.allocations[index];
+        events.push({
+          ...common,
+          id: `lifecycle-option-close:${preview.activityId}:${index}`,
+          orderId: lifecycleOrderId,
+          symbol: preview.optionSymbol,
+          assetClass: 'us_option',
+          side: preview.optionPositionSide === 'SHORT' ? 'buy' : 'sell',
+          qty: allocation.contracts,
+          price: allocation.openingPremiumPerShare,
+        });
+      }
+
+      events.push({
+        ...common,
+        id: `lifecycle-underlying:${preview.activityId}`,
+        orderId: lifecycleOrderId,
+        symbol: preview.underlyingSymbol,
+        assetClass: 'us_equity',
+        side: preview.underlyingShareDelta > 0 ? 'buy' : 'sell',
+        qty: Math.abs(preview.underlyingShareDelta),
+        price: Number(preview.effectiveUnderlyingPrice),
+      });
+    }
+  }
+
   return events.sort((a, b) => {
     const timeDelta = new Date(a.timestamp).getTime() - new Date(b.timestamp).getTime();
     if (Number.isFinite(timeDelta) && timeDelta !== 0) return timeDelta;
@@ -362,9 +447,13 @@ function buildAlpacaExecutionEvents(
 function pairAlpacaOrdersFifo(
   orders: AlpacaOrderDTO[],
   fills: AlpacaFillDTO[] = [],
-  fillHistoryComplete = false
+  fillHistoryComplete = false,
+  settlementPreviews: AlpacaOptionSettlementPreviewDTO[] = [],
+  settlementPreviewVerified = false
 ): LotState[] {
-  const executions = buildAlpacaExecutionEvents(orders, fills, fillHistoryComplete);
+  const executions = buildAlpacaExecutionEvents(
+    orders, fills, fillHistoryComplete, settlementPreviews, settlementPreviewVerified
+  );
   const openQueues = new Map<string, LotState[]>();
   const completedByOrderPair = new Map<string, LotState>();
 
