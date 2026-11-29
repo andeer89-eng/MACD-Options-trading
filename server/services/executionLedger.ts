@@ -1246,6 +1246,7 @@ export function createExecutionLedger(options: ExecutionLedgerOptions) {
     activities: Array<{
       id: string;
       activity_type: string;
+      activity_sub_type?: string;
       date: string;
       symbol: string;
       qty: number;
