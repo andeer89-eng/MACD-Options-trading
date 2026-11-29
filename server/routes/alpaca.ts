@@ -1120,6 +1120,23 @@ export function createAlpacaRouter(
           });
         }
       }
+      const lifecycleAlertId = 'option-lifecycle-accounting-follow-up';
+      if (reconciliation.optionLifecycle.requiresFollowUp) {
+        await executionLedger.upsertOperationalAlert({
+          alertId: lifecycleAlertId,
+          type: 'OPTION_LIFECYCLE_ACCOUNTING_FOLLOW_UP',
+          severity: 'WARNING',
+          title: 'Option lifecycle accounting requires follow-up',
+          message: 'Underlying OPTRD share movements are included only when the lifecycle evidence is complete and fresh. Option contract closure, adjusted deliverables, cash settlement and realized P&L are not posted by this position reconciliation.',
+          source: 'POSITION_RECONCILIATION',
+          evidence: reconciliation.optionLifecycle as unknown as Record<string, unknown>,
+        });
+      } else {
+        await executionLedger.resolveOperationalAlert(
+          lifecycleAlertId,
+          'No unresolved or incomplete option lifecycle evidence remains in the current position snapshot.'
+        );
+      }
       const activeAlerts = await executionLedger.listOperationalAlerts({ status: 'ACTIVE', limit: 200 });
       for (const alert of activeAlerts) {
         if (alert.source === 'POSITION_RECONCILIATION' &&
