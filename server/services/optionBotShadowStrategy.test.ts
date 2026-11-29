@@ -142,8 +142,13 @@ test('option shadow fails closed when any broker history is incomplete', async (
 
 test('option shadow requires fresh OPRA quotes and remains read-only', async () => {
   const requested: string[] = [];
+  const requestedCandleSymbols: string[] = [];
   const strategy = createTestStrategy({
     getOverview: async () => overview(),
+    getUnderlyingCandles: async (symbol) => {
+      requestedCandleSymbols.push(symbol);
+      return underlyingCandles;
+    },
     getOptionContracts: async (params) => {
       requested.push(params.underlying);
       return [contract];
@@ -158,6 +163,7 @@ test('option shadow requires fresh OPRA quotes and remains read-only', async () 
   });
   const result = await strategy.evaluate({ symbols: ['aapl', 'AAPL', 'bad symbol'] });
   assert.deepEqual(requested, ['AAPL']);
+  assert.deepEqual(requestedCandleSymbols, ['AAPL']);
   assert.equal(result.mode, 'SHADOW');
   assert.equal(result.assetClass, 'OPTION');
   assert.equal(result.decisions!.strategy, 'CASH_SECURED_SHORT_PUT');
@@ -372,6 +378,27 @@ test('OPTION shadow applies single-trade risk before proposing a short-put entry
   assert.equal(result.execution.brokerSideEffects, false);
 });
 
+
+test('OPTION shadow rejects invalid timestamps and never fabricates candle dates', async () => {
+  const invalidCandles = underlyingCandles.map((bar) => ({ ...bar, timestamp: Number.NaN }));
+  let contractCalls = 0;
+  const strategy = createTestStrategy({
+    getOverview: async () => overview(),
+    getUnderlyingCandles: async () => invalidCandles as any,
+    getOptionContracts: async () => { contractCalls += 1; return [contract]; },
+    getOptionSnapshots: async () => ({ feed: 'opra', fetchedAt, snapshots: [quote] }),
+    getMarketHealth: async () => null,
+    now: () => nowMs,
+  });
+  const result = await strategy.evaluate({ symbols: ['AAPL'] });
+  assert.equal(result.status, 'EVALUATED');
+  assert.equal(contractCalls, 0);
+  assert.equal(result.scan.underlyingErrors[0].error, 'NO_VALID_CLOSED_UNDERLYING_CANDLES');
+  const saved = (result.replayInputs!.marketData as any).underlyingInputs[0];
+  assert.equal(saved.rawCandles.length, invalidCandles.length);
+  assert.equal(saved.candles.length, 0);
+  assert.ok(saved.rawCandles.every((bar: any) => !Number.isFinite(bar.timestamp)));
+});
 
 test('OPTION shadow enforces the TradingWarz strict filter before querying contracts', async () => {
   const weakCandles = underlyingCandles.map((bar) => ({ ...bar }));
