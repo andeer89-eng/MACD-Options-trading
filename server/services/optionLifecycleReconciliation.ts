@@ -184,6 +184,8 @@ export function buildOptionLifecycleAudit(input: {
   asOf?: Date;
   maxSyncAgeMs?: number;
   historyTruncated?: boolean;
+  currentBrokerHistoryComplete?: boolean;
+  currentBrokerHistoryError?: string;
 }): {
   schemaVersion: 1;
   mode: 'PAPER';
@@ -192,6 +194,8 @@ export function buildOptionLifecycleAudit(input: {
     syncManifestPresent: boolean;
     historyComplete: boolean;
     historyError: string | null;
+    currentBrokerHistoryComplete: boolean;
+    currentBrokerHistoryError: string | null;
     syncFetchedAt: string | null;
     syncAgeMs: number | null;
     syncStale: boolean;
@@ -371,8 +375,10 @@ export function buildOptionLifecycleAudit(input: {
     asOf: now.toISOString(),
     coverage: {
       syncManifestPresent: Boolean(manifest),
-      historyComplete: manifest?.historyComplete === true,
-      historyError: String(manifest?.historyError || '') || null,
+      historyComplete: manifest?.historyComplete === true && input.currentBrokerHistoryComplete !== false,
+      historyError: String(manifest?.historyError || input.currentBrokerHistoryError || '') || null,
+      currentBrokerHistoryComplete: input.currentBrokerHistoryComplete === true,
+      currentBrokerHistoryError: String(input.currentBrokerHistoryError || '') || null,
       syncFetchedAt: manifest?.fetchedAt || null,
       syncAgeMs,
       syncStale,
@@ -384,7 +390,7 @@ export function buildOptionLifecycleAudit(input: {
       eventDigestMatchesSync,
       eventCountMatchesSync,
       integrityVerified,
-      reconciliationComplete: integrityVerified && manifest?.historyComplete === true && !syncStale,
+      reconciliationComplete: integrityVerified && manifest?.historyComplete === true && input.currentBrokerHistoryComplete === true && !syncStale,
     },
     events,
     summary,
