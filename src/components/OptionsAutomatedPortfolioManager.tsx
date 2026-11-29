@@ -630,7 +630,10 @@ export const OptionsAutomatedPortfolioManager: React.FC<OptionsAutomatedPortfoli
       } : null,
     };
     try {
-      const inputDigest = await createOptionDecisionInputDigest(browserDecisionInputs);
+      const inputDigest = await createOptionDecisionInputDigest({
+        source: 'BROWSER_OPTION_CYCLE_INPUTS_V1',
+        inputs: browserDecisionInputs,
+      });
       setBrowserParityRun({ status: 'EVALUATED', inputDigest, candidates: parityCandidateEntries });
     } catch {
       setBrowserParityRun({ status: 'BLOCKED', candidates: undefined });
@@ -827,6 +830,7 @@ export const OptionsAutomatedPortfolioManager: React.FC<OptionsAutomatedPortfoli
       return;
     }
     setIsCycleRunning(true);
+    setOptionParityReport(null);
     setCycleFeedbackMessage('Scanning Alpaca Paper OCC option contracts (SPY, QQQ, IWM, AAPL, NVDA, MSFT) & TradingWarz Golden Zones...');
 
     try {
@@ -893,7 +897,10 @@ export const OptionsAutomatedPortfolioManager: React.FC<OptionsAutomatedPortfoli
       const result = shadow.data?.cycle?.value?.result || null;
       setServerShadowResult(result);
       const serverInputDigest = result?.inputManifest
-        ? await createOptionDecisionInputDigest(result.inputManifest)
+        ? await createOptionDecisionInputDigest({
+            source: 'SERVER_OPTION_SHADOW_MANIFEST_V1',
+            manifest: result.inputManifest,
+          })
         : undefined;
       setOptionParityReport(compareOptionDecisionParity(
         browserParityRun || { status: 'NOT_RUN' },
