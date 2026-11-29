@@ -5,6 +5,7 @@ import { alpacaPositionsToOptionsPositions } from '../../src/utils/alpacaJournal
 import { analyzeTradingWarzSetup, type CandleOHLC } from '../../src/utils/tradingWarzEngine.ts';
 import { analyzeMarketStructuralContext } from '../../src/utils/marketStructuralContext.ts';
 import type { Candle } from '../../src/utils/trullasStrategy.ts';
+import { selectClosedValidDailyCandles } from './stockBotShadowStrategy.ts';
 import {
   validateShortPutEntryQuote,
 } from './optionQuotePolicy.ts';
@@ -119,7 +120,8 @@ export function createOptionBotShadowStrategy(deps: OptionBotShadowDependencies)
       };
     }
 
-    const underlyingFetchResults = await Promise.all(DEFAULT_UNDERLYINGS.map(async (symbol) => {
+    const underlyings = normalizeUnderlyings(portfolio.symbols);
+    const underlyingFetchResults = await Promise.all(underlyings.map(async (symbol) => {
       try {
         const candles = await deps.getUnderlyingCandles(symbol);
         return { symbol, candles };
@@ -128,6 +130,7 @@ export function createOptionBotShadowStrategy(deps: OptionBotShadowDependencies)
       }
     }));
     const underlyingFetchedAtMs = now();
+    throwIfAborted();
     const underlyingInputs: Array<Record<string, unknown>> = [];
     const underlyingErrors: Array<{ symbol: string; error: string }> = [];
     const marketCandidates: Array<{
@@ -137,23 +140,23 @@ export function createOptionBotShadowStrategy(deps: OptionBotShadowDependencies)
       candles: CandleOHLC[];
     }> = [];
     for (const fetched of underlyingFetchResults) {
-      const normalizedCandles: Candle[] = fetched.candles.map((bar, index) => {
-        const fallbackTimestamp = underlyingFetchedAtMs - (fetched.candles.length - index) * 86_400_000;
-        const timestampValue = Number(bar.timestamp);
-        const timestamp = Number.isFinite(timestampValue) && timestampValue > 0 ? timestampValue : fallbackTimestamp;
-        return {
-          timestamp,
-          dateStr: String(bar.dateStr || new Date(timestamp).toISOString().slice(0, 10)),
-          open: Number(bar.open ?? bar.close),
-          high: Number(bar.high ?? bar.close),
-          low: Number(bar.low ?? bar.close),
-          close: Number(bar.close),
-          volume: Number(bar.volume ?? 0),
-        };
-      });
+      const rawCandles = Array.isArray(fetched.candles) ? fetched.candles : [];
+      const validClosedCandles = selectClosedValidDailyCandles(rawCandles, underlyingFetchedAtMs);
+      const normalizedCandles: Candle[] = validClosedCandles.map((bar) => ({
+        timestamp: Number(bar.timestamp),
+        dateStr: String(bar.dateStr || new Date(Number(bar.timestamp)).toISOString().slice(0, 10)),
+        open: Number(bar.open),
+        high: Number(bar.high),
+        low: Number(bar.low),
+        close: Number(bar.close),
+        volume: Number(bar.volume),
+      }));
       const latestClose = Number(normalizedCandles[normalizedCandles.length - 1]?.close);
       let error = 'error' in fetched ? fetched.error : undefined;
-      if (!error && normalizedCandles.length < 5) error = 'INSUFFICIENT_UNDERLYING_CANDLES';
+      if (!error && rawCandles.length > 0 && validClosedCandles.length === 0) {
+        error = 'NO_VALID_CLOSED_UNDERLYING_CANDLES';
+      }
+      if (!error && normalizedCandles.length < 15) error = 'INSUFFICIENT_CLOSED_UNDERLYING_CANDLES';
       if (!error && (!Number.isFinite(latestClose) || latestClose <= 0)) error = 'INVALID_UNDERLYING_PRICE';
       if (error) {
         underlyingErrors.push({ symbol: fetched.symbol, error });
@@ -161,6 +164,8 @@ export function createOptionBotShadowStrategy(deps: OptionBotShadowDependencies)
           symbol: fetched.symbol,
           status: 'ERROR',
           error,
+          providerError: Boolean('error' in fetched),
+          rawCandles,
           candles: normalizedCandles,
         });
         continue;
@@ -168,6 +173,8 @@ export function createOptionBotShadowStrategy(deps: OptionBotShadowDependencies)
       underlyingInputs.push({
         symbol: fetched.symbol,
         status: 'READY',
+        providerError: false,
+        rawCandles,
         candles: normalizedCandles,
       });
       marketCandidates.push({
@@ -187,7 +194,6 @@ export function createOptionBotShadowStrategy(deps: OptionBotShadowDependencies)
     const minDte = Math.max(5, Math.min(60, Math.floor(Number(portfolio.minDte) || 5)));
     const maxOpenPositions = Math.max(1, Math.min(10, Math.floor(Number(portfolio.maxOpenPositions) || 2)));
     const profitTakePercent = Math.max(10, Math.min(95, Number(portfolio.profitTakePercent) || 75));
-    const underlyings = normalizeUnderlyings(portfolio.symbols);
     const positions = Array.isArray(overview.optionPositions) ? overview.optionPositions : [];
     const orders = Array.isArray(overview.orders) ? overview.orders : [];
     const riskNowMs = now();
