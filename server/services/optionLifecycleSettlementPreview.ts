@@ -303,7 +303,21 @@ export function buildOptionLifecycleSettlementPreview(input: {
   const timeline = [
     ...executions.map(execution => ({ type: 'EXECUTION' as const, at: execution.at, execution })),
     ...deliveryEvents.map(delivery => ({ type: 'DELIVERY' as const, at: delivery.at, delivery })),
-  ].sort((a, b) => a.at - b.at || (a.type === 'DELIVERY' ? -1 : 1));
+  ].sort((a, b) => {
+    const byTime = a.at - b.at;
+    if (byTime !== 0) return byTime;
+    // A fill at midnight or earlier must be applied before a date-only lifecycle event.
+    if (a.type !== b.type) return a.type === 'EXECUTION' ? -1 : 1;
+    if (a.type === 'EXECUTION' && b.type === 'EXECUTION') {
+      return a.execution.orderId.localeCompare(b.execution.orderId) ||
+        a.execution.fillId.localeCompare(b.execution.fillId);
+    }
+    if (a.type === 'DELIVERY' && b.type === 'DELIVERY') {
+      return a.delivery.optionSymbol.localeCompare(b.delivery.optionSymbol) ||
+        a.delivery.group.activityId.localeCompare(b.delivery.group.activityId);
+    }
+    return 0;
+  });
 
   const inventory = new Map<string, OpenOptionLot[]>();
   const blockedContracts = new Set<string>();
