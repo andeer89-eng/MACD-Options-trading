@@ -322,7 +322,7 @@ export function buildPositionReconciliation(input: PositionReconciliationInput) 
       pendingAssignmentExerciseGroups: lifecyclePendingGroupCount,
       unpairedUnderlyingTradeGroups: lifecycleUnpairedTradeCount,
       duplicateFillActivitiesSkipped: lifecycleDuplicateFillCount,
-      nonStandardDeliverableGroups: lifecycleNonStandardDeliverableCount,
+      nonStandardDeliverableCount: lifecycleNonStandardDeliverableCount,
       underlyingShareDelta: Number(lifecycleUnderlyingShareDelta.toFixed(8)),
       underlyingTradeCashDelta: Number(lifecycleUnderlyingTradeCashDelta.toFixed(2)),
       cashSettlementDelta: Number(lifecycleCashSettlementDelta.toFixed(2)),
