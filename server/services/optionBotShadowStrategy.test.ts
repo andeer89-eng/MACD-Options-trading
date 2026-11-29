@@ -330,10 +330,15 @@ test('OPTION shadow proposes risk-reducing profit exits and working-order cancel
   });
   const result = await strategy.evaluate({
     symbols: ['AAPL'],
-    profitTakePercent: 75,
+    profitTakePercent: 90,
     maxOpenPositions: 2,
+    activeMemory: { calibratedProfitTakePct: 75 },
   });
   assert.equal(result.status, 'EVALUATED');
+  assert.equal((result as any).portfolio.configuredProfitTakePercent, 90);
+  assert.equal((result as any).portfolio.effectiveProfitTakePercent, 75);
+  assert.equal((result as any).portfolio.calibratedProfitTakePct, 75);
+  assert.equal((result.replayInputs!.config as any).activeMemory.calibratedProfitTakePct, 75);
   assert.equal(result.decisions!.positionsToClose.length, 1);
   assert.equal(result.decisions!.positionsToClose[0].symbol, position.symbol);
   assert.equal(result.decisions!.positionsToClose[0].closeSide, 'buy');
@@ -463,8 +468,10 @@ test('OPTION shadow applies the learned Active Memory delta ceiling and replays 
   const evaluated = await strategy.evaluate({
     symbols: ['AAPL'],
     targetDelta: 0.14,
+    profitTakePercent: 90,
     activeMemory: {
       calibratedMaxDelta: 0.10,
+      calibratedProfitTakePct: 75,
       learningIterations: 8,
       lastUpdated: '2026-11-28T11:00:00.000Z',
     },
@@ -475,10 +482,14 @@ test('OPTION shadow applies the learned Active Memory delta ceiling and replays 
   assert.equal((evaluated as any).portfolio.configuredTargetDelta, 0.14);
   assert.equal((evaluated as any).portfolio.effectiveTargetDelta, 0.10);
   assert.equal((evaluated as any).portfolio.calibratedMaxDelta, 0.10);
+  assert.equal((evaluated as any).portfolio.configuredProfitTakePercent, 90);
+  assert.equal((evaluated as any).portfolio.effectiveProfitTakePercent, 75);
+  assert.equal((evaluated as any).portfolio.calibratedProfitTakePct, 75);
   assert.equal(evaluated.inputManifest!.configDigest, evaluated.configDigest);
   assert.equal((evaluated.replayInputs!.config as any).targetDelta, 0.14);
   assert.equal((evaluated.replayInputs!.config as any).effectiveTargetDelta, 0.10);
   assert.equal((evaluated.replayInputs!.config as any).activeMemory.calibratedMaxDelta, 0.10);
+  assert.equal((evaluated.replayInputs!.config as any).activeMemory.calibratedProfitTakePct, 75);
 
   const replayInputs = evaluated.replayInputs!;
   const { replayInputs: _replayInputs, ...journalResult } = evaluated;
