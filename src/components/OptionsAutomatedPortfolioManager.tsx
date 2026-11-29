@@ -239,6 +239,8 @@ export const OptionsAutomatedPortfolioManager: React.FC<OptionsAutomatedPortfoli
           }
           return {
             symbol,
+            error: undefined,
+            providerError: false,
             rawCandles: normalizedCandles,
             candidate: {
               symbol,
