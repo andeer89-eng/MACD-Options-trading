@@ -555,8 +555,10 @@ export function buildOptionLifecycleSettlementPreview(input: {
       reasons.push('OPEN_OPTION_FIFO_SIDE_CANNOT_BE_DETERMINED');
     }
 
-    if (status === 'PREVIEW_READY') {
-      const available = queue.filter(lot => lot.side === optionPositionSide)
+    if (status === 'PREVIEW_READY' &&
+        (optionPositionSide === 'LONG' || optionPositionSide === 'SHORT')) {
+      const allocationSide: 'LONG' | 'SHORT' = optionPositionSide;
+      const available = queue.filter(lot => lot.side === allocationSide)
         .reduce((sum, lot) => sum + lot.qty, 0);
       if (available <= QTY_TOLERANCE) {
         status = 'OPTION_LOT_NOT_FOUND';
@@ -568,7 +570,7 @@ export function buildOptionLifecycleSettlementPreview(input: {
         const allocation = allocateFifoLots(
           inventory,
           lifecycle.optionSymbol,
-          optionPositionSide,
+          allocationSide,
           lifecycle.contracts,
         );
         allocations = allocation.allocations;
