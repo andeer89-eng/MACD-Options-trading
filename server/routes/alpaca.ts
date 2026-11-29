@@ -14,7 +14,10 @@ import { buildOptionLifecycleSettlementPreview } from '../services/optionLifecyc
 import { buildOptionLifecycleAudit } from '../services/optionLifecycleAudit.ts';
 import { replayOptionShadowRunV2 } from '../services/optionBotShadowReplayV2.ts';
 import { replayStockShadowRun } from '../services/stockBotShadowReplay.ts';
+import { buildBotDecisionCaptureInputs } from '../services/botDecisionCapture.ts';
+import type { createFirestorePredictionJournal } from '../services/predictionJournalFirestore.ts';
 type ExecutionLedger = ReturnType<typeof createExecutionLedger>;
+type BotDecisionJournal = Pick<ReturnType<typeof createFirestorePredictionJournal>, 'recordBotDecision'>;
 type StockBotShadowRunner = (ownerId: string, portfolio: any) => Promise<any>;
 type OptionBotShadowRunner = (ownerId: string, portfolio: any) => Promise<any>;
 
@@ -41,10 +44,45 @@ export function createAlpacaRouter(
   botExecutionEnabled = false,
   botKillSwitchEnabled = false,
   stockBotShadowRunner?: StockBotShadowRunner,
-  optionBotShadowRunner?: OptionBotShadowRunner
+  optionBotShadowRunner?: OptionBotShadowRunner,
+  botDecisionJournal?: BotDecisionJournal
 ): Router {
   const router = Router();
   router.use('/api/alpaca', createFirebaseAlpacaAuthMiddleware(authOptions));
+
+  async function captureBotDecisions(
+    ownerId: string,
+    assetClass: 'STOCK' | 'OPTION',
+    result: unknown,
+    runId: string,
+  ) {
+    if (!botDecisionJournal) return { status: 'NOT_CONFIGURED' as const, attempted: 0, recorded: 0, replayed: 0 };
+    const decisions = buildBotDecisionCaptureInputs(assetClass, result, runId);
+    if (decisions.length === 0) return { status: 'NO_DECISIONS' as const, attempted: 0, recorded: 0, replayed: 0 };
+    let recorded = 0;
+    let replayed = 0;
+    try {
+      for (const decision of decisions) {
+        const result = await botDecisionJournal.recordBotDecision(ownerId, decision);
+        if (result.replayed) replayed++;
+        else recorded++;
+      }
+      return {
+        status: 'CAPTURED' as const,
+        attempted: decisions.length,
+        recorded,
+        replayed,
+      };
+    } catch (error) {
+      return {
+        status: 'CAPTURE_FAILED' as const,
+        attempted: decisions.length,
+        recorded,
+        replayed,
+        error: error instanceof Error ? error.message.slice(0, 240) : 'BOT_DECISION_CAPTURE_FAILED',
+      };
+    }
+  }
 
   router.get('/api/alpaca/status', async (req: Request, res: Response) => {
     try {
@@ -355,8 +393,9 @@ export function createAlpacaRouter(
       const replayInputs = result.replayInputs;
       const journalResult = { ...result };
       delete journalResult.replayInputs;
+      const runId = randomUUID();
       const journal = await executionLedger.recordBotShadowRun({
-        ownerId, botId: 'STOCK', runId: randomUUID(),
+        ownerId, botId: 'STOCK', runId,
         startedAt: String(result.startedAt || new Date().toISOString()),
         completedAt: String(result.completedAt || new Date().toISOString()),
         fencingToken: cycle.fencingToken,
@@ -364,11 +403,12 @@ export function createAlpacaRouter(
         result: journalResult,
         ...(replayInputs ? { inputSnapshot: replayInputs } : {}),
       });
+      const predictionCapture = await captureBotDecisions(ownerId, 'STOCK', result, runId);
       const responseCycle = {
         ...cycle,
         value: { ...cycle.value, result: journalResult },
       };
-      res.json({ mode: 'PAPER', ownerId, cycle: responseCycle, journal });
+      res.json({ mode: 'PAPER', ownerId, cycle: responseCycle, journal, predictionCapture });
     } catch (err) {
       handleAlpacaError(res, err);
     }
@@ -398,8 +438,9 @@ export function createAlpacaRouter(
       const replayInputs = result.replayInputs;
       const journalResult = { ...result };
       delete journalResult.replayInputs;
+      const runId = randomUUID();
       const journal = await executionLedger.recordBotShadowRun({
-        ownerId, botId: 'OPTION', runId: randomUUID(),
+        ownerId, botId: 'OPTION', runId,
         startedAt: String(result.startedAt || new Date().toISOString()),
         completedAt: String(result.completedAt || new Date().toISOString()),
         fencingToken: cycle.fencingToken,
@@ -407,11 +448,12 @@ export function createAlpacaRouter(
         result: journalResult,
         ...(replayInputs ? { inputSnapshot: replayInputs } : {}),
       });
+      const predictionCapture = await captureBotDecisions(ownerId, 'OPTION', result, runId);
       const responseCycle = {
         ...cycle,
         value: { ...cycle.value, result: journalResult },
       };
-      res.json({ mode: 'PAPER', ownerId, cycle: responseCycle, journal });
+      res.json({ mode: 'PAPER', ownerId, cycle: responseCycle, journal, predictionCapture });
     } catch (err) {
       handleAlpacaError(res, err);
     }
