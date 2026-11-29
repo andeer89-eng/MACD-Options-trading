@@ -41,7 +41,7 @@ export interface OptionsProfitTakePolicy {
 }
 
 /**
- * The learned profit target is an exit threshold ceiling: it can lock gains
+ * The Active Memory calibrated profit target is an exit threshold ceiling: it can lock gains
  * earlier than the manual setting, but never delay a risk-reducing exit.
  */
 export function resolveOptionsProfitTakePolicy(
