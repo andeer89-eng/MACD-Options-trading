@@ -127,6 +127,86 @@ test('walk-forward selects using training and validation only, then evaluates on
   assert.equal(report.windows.embargoBars, 45);
 });
 
+
+test('rolling walk-forward aggregates disjoint OOS folds without feeding OOS scores back into selection', () => {
+  const candles = createCandles(400);
+  const candidates = [
+    { id: 'ttm', parameters: { strategyMode: 'ttm_squeeze_stack' as const } },
+    { id: 'ema', parameters: { strategyMode: 'stacked_ema_pullback' as const } },
+  ];
+  const folds = [
+    {
+      train: { startIndex: 50, endIndex: 90 },
+      validation: { startIndex: 136, endIndex: 160 },
+      outOfSample: { startIndex: 206, endIndex: 230 },
+      embargoBars: 45,
+    },
+    {
+      train: { startIndex: 231, endIndex: 260 },
+      validation: { startIndex: 306, endIndex: 330 },
+      outOfSample: { startIndex: 376, endIndex: 399 },
+      embargoBars: 45,
+    },
+  ];
+
+  const report = runRollingWalkForwardOptimization({
+    candles,
+    baseConfig,
+    candidates,
+    folds,
+    options: {
+      warmupBars: 50,
+      minimumClosedTrades: 0,
+      validationShortlistSize: 2,
+      minimumOutOfSampleTrades: 999,
+    },
+  });
+
+  assert.equal(report.method, 'ROLLING_MULTI_FOLD_FROZEN_OOS');
+  assert.equal(report.status, 'COMPLETE');
+  assert.equal(report.foldCount, 2);
+  assert.equal(report.controls.foldsChronological, true);
+  assert.equal(report.controls.outOfSampleWindowsDisjoint, true);
+  assert.equal(report.controls.outOfSampleUsedForSelection, false);
+  assert.deepEqual(report.folds.map(fold => fold.foldIndex), [1, 2]);
+  assert.ok(report.folds.every(fold => fold.report.status === 'SELECTED'));
+  assert.ok(report.folds.every(fold => fold.report.outOfSample.status === 'EVALUATED'));
+  assert.ok(report.folds.every(fold => fold.report.outOfSample.candidateId === fold.report.selectedCandidateId));
+  assert.ok(report.folds.every(fold => fold.report.outOfSample.summary?.rankingScore === null));
+  assert.equal(report.outOfSampleAggregate.evaluatedFoldCount, 2);
+  assert.equal(report.outOfSampleAggregate.sufficientlySampledFoldCount, 0);
+  assert.equal(report.outOfSampleAggregate.allEvaluatedFoldsSufficientlySampled, false);
+  assert.equal(
+    report.outOfSampleAggregate.sumOfOosNetPnlPctOfFixedInitialBalance,
+    Number((report.outOfSampleAggregate.netPnl / baseConfig.initialBalance * 100).toFixed(4)),
+  );
+  assert.equal(report.outOfSampleAggregate.selectedCandidates.length, 2);
+});
+
+test('rolling walk-forward rejects a later training window that overlaps a previous OOS period', () => {
+  const candles = createCandles(400);
+  const first = {
+    train: { startIndex: 50, endIndex: 90 },
+    validation: { startIndex: 136, endIndex: 160 },
+    outOfSample: { startIndex: 206, endIndex: 230 },
+    embargoBars: 45,
+  };
+  const overlappingSecond = {
+    train: { startIndex: 230, endIndex: 260 },
+    validation: { startIndex: 306, endIndex: 330 },
+    outOfSample: { startIndex: 376, endIndex: 399 },
+    embargoBars: 45,
+  };
+  assert.throws(() => runRollingWalkForwardOptimization({
+    candles,
+    baseConfig,
+    candidates: [{ id: 'ttm', parameters: { strategyMode: 'ttm_squeeze_stack' } }],
+    folds: [first, overlappingSecond],
+    options: { minimumClosedTrades: 0 },
+  }), /chronological with disjoint OOS windows/);
+});
+
+
 test('walk-forward refuses duplicate candidate IDs and returns no OOS run when validation cannot select', () => {
   const candles = createCandles(240);
   const fold = {
