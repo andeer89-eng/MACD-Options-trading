@@ -279,11 +279,12 @@ export function classifyOptionLifecycleActivities(
       .filter(event => event.activityType === 'OPASN' || event.activityType === 'OPEXC')
       .reduce((sum, event) => sum + Math.abs(event.qty) * STANDARD_OPTION_MULTIPLIER, 0);
     const actualUnderlyingShares = underlyingTrades.reduce((sum, event) => sum + Math.abs(event.qty), 0);
-    const standardMultiplierCheck = expectedStandardShares === 0 || underlyingTrades.length === 0
-      ? 'NOT_APPLICABLE'
-      : Math.abs(expectedStandardShares - actualUnderlyingShares) <= QUANTITY_TOLERANCE
-        ? 'MATCH'
-        : 'DIFFERENT_OR_NONSTANDARD';
+    const standardMultiplierCheck: OptionLifecycleReconciliationGroup['standardMultiplierCheck'] =
+      expectedStandardShares === 0 || underlyingTrades.length === 0
+        ? 'NOT_APPLICABLE'
+        : Math.abs(expectedStandardShares - actualUnderlyingShares) <= QUANTITY_TOLERANCE
+          ? 'MATCH'
+          : 'DIFFERENT_OR_NONSTANDARD';
 
     const settlementEvidence = buildSettlementEvidence(optionEvents, underlyingTrades);
     const requiresFollowUp = optionEvents.length > 0 ||
