@@ -60,6 +60,7 @@ function createBacktestResult(): BacktestResult {
       },
     },
     candleCount: candles.length,
+    candles,
     startDate: candles[0].dateStr,
     endDate: candles[candles.length - 1].dateStr,
     trades: [
