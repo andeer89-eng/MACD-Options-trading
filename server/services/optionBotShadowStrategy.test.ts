@@ -450,3 +450,54 @@ test('OPTION shadow requires an A+ TradingWarz setup when market health is CAUTI
   assert.equal(contractCalls, 0);
   assert.ok(result.decisions!.skippedByStrategyFilters.some((item) => item.gate === 'CAUTIOUS_REQUIRES_A_PLUS'));
 });
+
+
+test('OPTION shadow applies the learned Active Memory delta ceiling and replays the exact policy', async () => {
+  const strongSetup = {
+    pattern: 'BULLISH_GOLDEN_ZONE',
+    patternLabel: 'Bullish Golden Zone',
+    setupGrade: 'A+',
+    recommendedPutStrike: 95,
+    probabilityOfProfitPercent: 90,
+  } as ReturnType<typeof analyzeTradingWarzSetup>;
+  const strategy = createTestStrategy({
+    getOverview: async () => overview(),
+    analyzeTradingWarzSetup: () => strongSetup,
+    analyzeMarketStructuralContext: () => null,
+    getOptionContracts: async () => [contract],
+    getOptionSnapshots: async () => ({ feed: 'opra', fetchedAt, snapshots: [quote] }),
+    getMarketHealth: async () => null,
+    now: () => nowMs,
+  });
+  const evaluated = await strategy.evaluate({
+    symbols: ['AAPL'],
+    targetDelta: 0.14,
+    tradingWarzStrictFilter: true,
+    activeMemory: {
+      calibratedMaxDelta: 0.10,
+      learningIterations: 8,
+      lastUpdated: '2026-11-28T11:00:00.000Z',
+    },
+  });
+  assert.equal(evaluated.status, 'EVALUATED');
+  assert.equal(evaluated.decisions!.candidateEntries.length, 1);
+  assert.equal(evaluated.decisions!.candidateEntries[0].targetDelta, 0.10);
+  assert.equal((evaluated as any).portfolio.configuredTargetDelta, 0.14);
+  assert.equal((evaluated as any).portfolio.effectiveTargetDelta, 0.10);
+  assert.equal((evaluated as any).portfolio.calibratedMaxDelta, 0.10);
+  assert.equal(evaluated.inputManifest!.configDigest, evaluated.configDigest);
+  assert.equal((evaluated.replayInputs!.config as any).targetDelta, 0.14);
+  assert.equal((evaluated.replayInputs!.config as any).effectiveTargetDelta, 0.10);
+  assert.equal((evaluated.replayInputs!.config as any).activeMemory.calibratedMaxDelta, 0.10);
+
+  const replayInputs = evaluated.replayInputs!;
+  const { replayInputs: _replayInputs, ...journalResult } = evaluated;
+  const record = {
+    startedAt: evaluated.startedAt,
+    resultDigest: digestShadowInput(journalResult),
+    result: journalResult,
+  };
+  const replay = await replayOptionShadowRun(record, replayInputs as any);
+  assert.equal(replay.matched, true);
+  assert.deepEqual(replay.result, journalResult);
+});
