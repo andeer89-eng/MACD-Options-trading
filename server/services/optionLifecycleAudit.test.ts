@@ -245,7 +245,7 @@ test('schema-v2 audit accepts paired broker rows that reuse activityId and verif
   assert.equal(result.coverage.reconciliationComplete, true);
   assert.equal(result.summary.assignmentEvents, 1);
   assert.equal(result.summary.optionTradeEvents, 1);
-  assert.deepEqual(result.events[0].relatedSameDayLifecycleEventIds, ['shared-activity-1']);
+  assert.deepEqual(result.events[0].relatedSameDayLifecycleEventIds, ['shared-activity-1|OPTRD|SPY']);
 });
 
 test('schema-v2 audit detects an immutable payload mismatch on a paired activity row', () => {
