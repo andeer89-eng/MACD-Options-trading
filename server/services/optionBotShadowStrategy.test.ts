@@ -3,8 +3,38 @@ import assert from 'node:assert/strict';
 import { createOptionBotShadowStrategy } from './optionBotShadowStrategy.ts';
 import { replayOptionShadowRun } from './optionBotShadowReplay.ts';
 import { createShadowInputManifest, digestShadowInput } from './shadowInputManifest.ts';
+import { analyzeTradingWarzSetup } from '../../src/utils/tradingWarzEngine.ts';
+import { analyzeMarketStructuralContext } from '../../src/utils/marketStructuralContext.ts';
 
 const nowMs = Date.parse('2026-11-28T12:00:00.000Z');
+const underlyingCandles = (() => {
+  const start = Date.parse('2026-08-01T20:00:00.000Z');
+  const bars = Array.from({ length: 90 }, (_, index) => {
+    const close = 98 + index * 0.025;
+    const open = close - 0.1;
+    return {
+      timestamp: start + index * 86_400_000,
+      dateStr: new Date(start + index * 86_400_000).toISOString().slice(0, 10),
+      open,
+      high: close + 0.8,
+      low: open - 0.8,
+      close,
+      volume: 12_000_000,
+    };
+  });
+  bars[87] = { ...bars[87], open: 100, high: 102, low: 98, close: 101 };
+  bars[88] = { ...bars[88], open: 100, high: 106, low: 95, close: 104 };
+  bars[89] = { ...bars[89], open: 101, high: 103, low: 99, close: 100.2 };
+  return bars;
+})();
+
+function createTestStrategy(dependencies: any) {
+  return createOptionBotShadowStrategy({
+    getUnderlyingCandles: async () => underlyingCandles,
+    ...dependencies,
+  });
+}
+
 const fetchedAt = new Date(nowMs).toISOString();
 
 function overview(overrides: Record<string, unknown> = {}) {
@@ -82,7 +112,7 @@ const quote = {
 };
 
 test('option shadow blocks when Alpaca Paper is unavailable', async () => {
-  const strategy = createOptionBotShadowStrategy({
+  const strategy = createTestStrategy({
     getOverview: async () => overview({ configured: false, account: null }),
     getOptionContracts: async () => [contract],
     getOptionSnapshots: async () => ({ feed: 'opra', fetchedAt, snapshots: [quote] }),
@@ -97,7 +127,7 @@ test('option shadow blocks when Alpaca Paper is unavailable', async () => {
 
 test('option shadow fails closed when any broker history is incomplete', async () => {
   let contractCalls = 0;
-  const strategy = createOptionBotShadowStrategy({
+  const strategy = createTestStrategy({
     getOverview: async () => overview({ fillHistoryComplete: false }),
     getOptionContracts: async () => { contractCalls++; return [contract]; },
     getOptionSnapshots: async () => ({ feed: 'opra', fetchedAt, snapshots: [quote] }),
@@ -112,13 +142,18 @@ test('option shadow fails closed when any broker history is incomplete', async (
 
 test('option shadow requires fresh OPRA quotes and remains read-only', async () => {
   const requested: string[] = [];
-  const strategy = createOptionBotShadowStrategy({
+  const requestedCandleSymbols: string[] = [];
+  const strategy = createTestStrategy({
     getOverview: async () => overview(),
-    getOptionContracts: async (params) => {
+    getUnderlyingCandles: async (symbol: string) => {
+      requestedCandleSymbols.push(symbol);
+      return underlyingCandles;
+    },
+    getOptionContracts: async (params: { underlying: string; type: 'put'; minDte: number; maxDte: number; maxStrike: number; limit: number }) => {
       requested.push(params.underlying);
       return [contract];
     },
-    getOptionSnapshots: async (params) => {
+    getOptionSnapshots: async (params: { symbols: string[]; feed: 'opra' }) => {
       assert.deepEqual(params.symbols, [contract.symbol]);
       assert.equal(params.feed, 'opra');
       return { feed: 'opra', fetchedAt, snapshots: [quote] };
@@ -128,6 +163,7 @@ test('option shadow requires fresh OPRA quotes and remains read-only', async () 
   });
   const result = await strategy.evaluate({ symbols: ['aapl', 'AAPL', 'bad symbol'] });
   assert.deepEqual(requested, ['AAPL']);
+  assert.deepEqual(requestedCandleSymbols, ['AAPL']);
   assert.equal(result.mode, 'SHADOW');
   assert.equal(result.assetClass, 'OPTION');
   assert.equal(result.decisions!.strategy, 'CASH_SECURED_SHORT_PUT');
@@ -136,7 +172,7 @@ test('option shadow requires fresh OPRA quotes and remains read-only', async () 
   assert.equal(result.configDigest!.length, 64);
   assert.equal(result.inputManifest!.schemaVersion, 1);
   assert.equal(result.inputManifest!.assetClass, 'OPTION');
-  assert.equal(result.inputManifest!.strategyVersion, 'SERVER_OPTION_SHADOW_V2');
+  assert.equal(result.inputManifest!.strategyVersion, 'SERVER_OPTION_SHADOW_V3');
   assert.equal(result.inputManifest!.configDigest, result.configDigest);
   assert.equal(result.inputManifest!.marketDataDigest.length, 64);
   assert.equal(result.inputManifest!.brokerSnapshotDigest.length, 64);
@@ -150,7 +186,7 @@ test('option shadow requires fresh OPRA quotes and remains read-only', async () 
 });
 
 test('option shadow rejects stale or invalid quote snapshots', async () => {
-  const strategy = createOptionBotShadowStrategy({
+  const strategy = createTestStrategy({
     getOverview: async () => overview(),
     getOptionContracts: async () => [contract],
     getOptionSnapshots: async () => ({
@@ -169,7 +205,7 @@ test('option shadow rejects stale or invalid quote snapshots', async () => {
 
 
 test('option input manifest changes when normalized strategy configuration changes', async () => {
-  const strategy = createOptionBotShadowStrategy({
+  const strategy = createTestStrategy({
     getOverview: async () => overview(),
     getOptionContracts: async () => [contract],
     getOptionSnapshots: async () => ({ feed: 'opra', fetchedAt, snapshots: [quote] }),
@@ -184,9 +220,9 @@ test('option input manifest changes when normalized strategy configuration chang
 
 
 test('OPTION shadow replay reproduces the exact journaled result from its immutable snapshot', async () => {
-  const times = [nowMs, nowMs + 1_000, nowMs + 2_000, nowMs + 3_000, nowMs + 4_000];
+  const times = [nowMs, nowMs + 500, nowMs + 1_000, nowMs + 2_000, nowMs + 3_000, nowMs + 4_000];
   let clockIndex = 0;
-  const strategy = createOptionBotShadowStrategy({
+  const strategy = createTestStrategy({
     getOverview: async () => overview(),
     getOptionContracts: async () => [contract],
     getOptionSnapshots: async () => ({ feed: 'opra', fetchedAt, snapshots: [quote] }),
@@ -235,9 +271,9 @@ test('OPTION shadow replay reproduces the exact journaled result from its immuta
 
 
 test('OPTION replay preserves the fallback clock when no eligible contracts are returned', async () => {
-  const times = [nowMs, nowMs + 1_000, nowMs + 2_000, nowMs + 3_000, nowMs + 4_000, nowMs + 5_000];
+  const times = [nowMs, nowMs + 500, nowMs + 1_000, nowMs + 2_000, nowMs + 3_000, nowMs + 4_000, nowMs + 5_000];
   let clockIndex = 0;
-  const strategy = createOptionBotShadowStrategy({
+  const strategy = createTestStrategy({
     getOverview: async () => overview(),
     getOptionContracts: async () => [],
     getOptionSnapshots: async () => {
@@ -249,7 +285,7 @@ test('OPTION replay preserves the fallback clock when no eligible contracts are 
   const evaluated = await strategy.evaluate({ symbols: ['AAPL'], targetDelta: 0.12, minDte: 7 });
   assert.equal(evaluated.status, 'EVALUATED');
   const replayInputs = evaluated.replayInputs!;
-  assert.equal((replayInputs.marketData as any).evaluationTimes.snapshotFallbackNowMs, times[3]);
+  assert.equal((replayInputs.marketData as any).evaluationTimes.snapshotFallbackNowMs, times[4]);
   const { replayInputs: _replayInputs, ...journalResult } = evaluated;
   const record = {
     startedAt: evaluated.startedAt,
@@ -285,7 +321,7 @@ test('OPTION shadow proposes risk-reducing profit exits and working-order cancel
     filled_qty: 0,
     status: 'new',
   };
-  const strategy = createOptionBotShadowStrategy({
+  const strategy = createTestStrategy({
     getOverview: async () => overview({ optionPositions: [position], orders: [workingOrder] }),
     getOptionContracts: async () => { throw new Error('No new contract query expected for an open underlying.'); },
     getOptionSnapshots: async () => { throw new Error('No quote query expected when there are no new contracts.'); },
@@ -321,12 +357,12 @@ test('OPTION shadow proposes risk-reducing profit exits and working-order cancel
 test('OPTION shadow applies single-trade risk before proposing a short-put entry', async () => {
   const highRiskContract = {
     ...contract,
-    symbol: 'AAPL261218P00180000',
-    name: 'AAPL 2026-12-18 180 Put',
-    strike_price: 180,
+    symbol: 'AAPL261218P00090000',
+    name: 'AAPL 2026-12-18 90 Put',
+    strike_price: 90,
   };
   const highRiskQuote = { ...quote, symbol: highRiskContract.symbol };
-  const strategy = createOptionBotShadowStrategy({
+  const strategy = createTestStrategy({
     getOverview: async () => overview(),
     getOptionContracts: async () => [highRiskContract],
     getOptionSnapshots: async () => ({ feed: 'opra', fetchedAt, snapshots: [highRiskQuote] }),
@@ -340,4 +376,77 @@ test('OPTION shadow applies single-trade risk before proposing a short-put entry
   assert.equal(result.decisions!.skippedByRiskGates[0].gate, 'SINGLE_TRADE_RISK');
   assert.equal(result.execution.ordersSubmitted, 0);
   assert.equal(result.execution.brokerSideEffects, false);
+});
+
+
+test('OPTION shadow rejects invalid timestamps and never fabricates candle dates', async () => {
+  const invalidCandles = underlyingCandles.map((bar) => ({ ...bar, timestamp: Number.NaN }));
+  let contractCalls = 0;
+  const strategy = createTestStrategy({
+    getOverview: async () => overview(),
+    getUnderlyingCandles: async () => invalidCandles as any,
+    getOptionContracts: async () => { contractCalls += 1; return [contract]; },
+    getOptionSnapshots: async () => ({ feed: 'opra', fetchedAt, snapshots: [quote] }),
+    getMarketHealth: async () => null,
+    now: () => nowMs,
+  });
+  const result = await strategy.evaluate({ symbols: ['AAPL'] });
+  assert.equal(result.status, 'EVALUATED');
+  assert.equal(contractCalls, 0);
+  assert.equal(result.scan.underlyingErrors[0].error, 'NO_VALID_CLOSED_UNDERLYING_CANDLES');
+  const saved = (result.replayInputs!.marketData as any).underlyingInputs[0];
+  assert.equal(saved.rawCandles.length, invalidCandles.length);
+  assert.equal(saved.candles.length, 0);
+  assert.ok(saved.rawCandles.every((bar: any) => !Number.isFinite(bar.timestamp)));
+});
+
+test('OPTION shadow enforces the TradingWarz strict filter before querying contracts', async () => {
+  let contractCalls = 0;
+  const weakSetup = {
+    pattern: 'NONE',
+    patternLabel: 'Standard Action',
+    setupGrade: 'B',
+    recommendedPutStrike: 95,
+    probabilityOfProfitPercent: 85,
+  } as ReturnType<typeof analyzeTradingWarzSetup>;
+  const strategy = createTestStrategy({
+    getOverview: async () => overview(),
+    analyzeTradingWarzSetup: () => weakSetup,
+    analyzeMarketStructuralContext: () => null,
+    getOptionContracts: async () => { contractCalls += 1; return [contract]; },
+    getOptionSnapshots: async () => ({ feed: 'opra', fetchedAt, snapshots: [quote] }),
+    getMarketHealth: async () => null,
+    now: () => nowMs,
+  });
+  const result = await strategy.evaluate({ symbols: ['AAPL'], tradingWarzStrictFilter: true });
+  assert.equal(result.status, 'EVALUATED');
+  assert.equal(contractCalls, 0);
+  assert.ok(result.decisions!.skippedByStrategyFilters.some((item) => item.gate === 'TRADINGWARZ_STRICT_FILTER'));
+});
+
+test('OPTION shadow requires an A+ TradingWarz setup when market health is CAUTIOUS', async () => {
+  const weakCandles = underlyingCandles.map((bar) => ({ ...bar }));
+  for (const index of [87, 88, 89]) {
+    weakCandles[index] = {
+      ...weakCandles[index],
+      open: 100,
+      high: 101,
+      low: 99,
+      close: 100,
+      volume: 12_000_000,
+    };
+  }
+  let contractCalls = 0;
+  const strategy = createTestStrategy({
+    getOverview: async () => overview(),
+    getUnderlyingCandles: async () => weakCandles,
+    getOptionContracts: async () => { contractCalls += 1; return [contract]; },
+    getOptionSnapshots: async () => ({ feed: 'opra', fetchedAt, snapshots: [quote] }),
+    getMarketHealth: async () => ({ current: { safetyStatus: 'CAUTIOUS', allowNewEntries: true } }) as any,
+    now: () => nowMs,
+  });
+  const result = await strategy.evaluate({ symbols: ['AAPL'] });
+  assert.equal(result.status, 'EVALUATED');
+  assert.equal(contractCalls, 0);
+  assert.ok(result.decisions!.skippedByStrategyFilters.some((item) => item.gate === 'CAUTIOUS_REQUIRES_A_PLUS'));
 });

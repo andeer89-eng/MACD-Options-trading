@@ -125,6 +125,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<{ app: 
   });
   const optionBotShadowStrategy = options.optionBotShadowStrategyOverride ?? createOptionBotShadowStrategy({
     getOverview: () => alpaca.getOverview(),
+    getUnderlyingCandles: (symbol) => marketData.fetchYahooData(symbol, '1d', '6mo', 5),
     getOptionContracts: (params) => alpaca.getOptionContracts(params),
     getOptionSnapshots: (params) => alpaca.getOptionSnapshots(params),
     getMarketHealth: () => marketData.fetchMarketHealthReport(false),
