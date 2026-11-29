@@ -51,7 +51,10 @@ export interface DivergenceSetup {
   type: 'BULLISH_TRIPLE' | 'BEARISH_TRIPLE' | 'BULLISH_DOUBLE' | 'BEARISH_DOUBLE';
   qualityScore: number; // 0 - 100%
   points: SwingPoint[]; // 3 points for triple, 2 for double
+  /** Latest close in the query window for display; not used as a historical decision input. */
   currentPrice: number;
+  /** Close of the candle that first confirms the final swing pivot. */
+  confirmationPrice?: number;
   triggerPrice: number; // Breakout trigger / neckline
   stopLoss: number;
   fibLevels: {
@@ -362,8 +365,9 @@ export function detectDivergences(
 
   const { peaks, troughs } = findSwingPoints(indicatorPoints, lookback);
   const setups: DivergenceSetup[] = [];
+  // Preserve the latest mark for existing UI consumers, but derive every signal decision
+  // from the candle on which the final pivot actually becomes knowable.
   const currentPrice = indicatorPoints[indicatorPoints.length - 1].candle.close;
-  const lastPoint = indicatorPoints[indicatorPoints.length - 1];
 
   // 1. Detect Bullish Triple Divergences (3 consecutive troughs)
   if (troughs.length >= 3) {
@@ -385,7 +389,9 @@ export function detectDivergences(
         // Volume exhaustion (Volume decreasing or low at 3rd point)
         const volumeExhaustion = p3.volume <= p1.volume || p3.volume <= p2.volume;
         // MACD bullish cross confirmation
-        const macdCross = lastPoint.macd >= lastPoint.signal;
+        const confirmationPoint = indicatorPoints[p3.index + lookback];
+        if (!confirmationPoint) continue;
+        const macdCross = confirmationPoint.macd >= confirmationPoint.signal;
 
         let qualityScore = 60; // Base for 3 points
         if (p1.macd < p2.macd && p2.macd < p3.macd) qualityScore += 15;
@@ -419,6 +425,7 @@ export function detectDivergences(
           qualityScore: Math.min(100, qualityScore),
           points: [p1, p2, p3],
           currentPrice,
+          confirmationPrice: confirmationPoint.candle.close,
           triggerPrice,
           stopLoss,
           fibLevels: fib,
@@ -460,7 +467,9 @@ export function detectDivergences(
       if (priceHigherHighs && macdLowerHighs) {
         const rsiDivergence = p1.rsi > p3.rsi;
         const volumeExhaustion = p3.volume <= p1.volume || p3.volume <= p2.volume;
-        const macdCross = lastPoint.macd <= lastPoint.signal;
+        const confirmationPoint = indicatorPoints[p3.index + lookback];
+        if (!confirmationPoint) continue;
+        const macdCross = confirmationPoint.macd <= confirmationPoint.signal;
 
         let qualityScore = 60;
         if (p1.macd > p2.macd && p2.macd > p3.macd) qualityScore += 15;
@@ -494,6 +503,7 @@ export function detectDivergences(
           qualityScore: Math.min(100, qualityScore),
           points: [p1, p2, p3],
           currentPrice,
+          confirmationPrice: confirmationPoint.candle.close,
           triggerPrice,
           stopLoss,
           fibLevels: fib,
@@ -530,7 +540,9 @@ export function detectDivergences(
       if (!alreadyInTriple && p1.price > p2.price && (p1.macd < p2.macd || p1.histogram < p2.histogram)) {
         const rsiDivergence = p1.rsi < p2.rsi;
         const volumeExhaustion = p2.volume <= p1.volume;
-        const macdCross = lastPoint.macd >= lastPoint.signal;
+        const confirmationPoint = indicatorPoints[p2.index + lookback];
+        if (!confirmationPoint) continue;
+        const macdCross = confirmationPoint.macd >= confirmationPoint.signal;
         let qualityScore = 54;
         if (p1.macd < p2.macd) qualityScore += 6;
         if (rsiDivergence) qualityScore += 10;
@@ -562,6 +574,7 @@ export function detectDivergences(
           qualityScore: Math.min(82, qualityScore),
           points: [p1, p2],
           currentPrice,
+          confirmationPrice: confirmationPoint.candle.close,
           triggerPrice,
           stopLoss,
           fibLevels: fib,
@@ -596,7 +609,9 @@ export function detectDivergences(
       if (!alreadyInTriple && p1.price < p2.price && (p1.macd > p2.macd || p1.histogram > p2.histogram)) {
         const rsiDivergence = p1.rsi > p2.rsi;
         const volumeExhaustion = p2.volume <= p1.volume;
-        const macdCross = lastPoint.macd <= lastPoint.signal;
+        const confirmationPoint = indicatorPoints[p2.index + lookback];
+        if (!confirmationPoint) continue;
+        const macdCross = confirmationPoint.macd <= confirmationPoint.signal;
         let qualityScore = 54;
         if (p1.macd > p2.macd) qualityScore += 6;
         if (rsiDivergence) qualityScore += 10;
@@ -628,6 +643,7 @@ export function detectDivergences(
           qualityScore: Math.min(82, qualityScore),
           points: [p1, p2],
           currentPrice,
+          confirmationPrice: confirmationPoint.candle.close,
           triggerPrice,
           stopLoss,
           fibLevels: fib,
