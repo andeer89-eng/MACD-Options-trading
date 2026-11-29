@@ -547,6 +547,16 @@ describe('Persistent Firestore execution ledger', () => {
         symbol: 'SPY', qty: 100, net_amount: -56_000, price: 560,
         status: 'executed', description: 'Underlying shares delivered after assignment',
       },
+      {
+        id: 'activity-option-ca-1', activity_type: 'OPCA', date: '2026-11-20',
+        symbol: '', qty: 1, net_amount: 0, price: null,
+        status: 'executed', description: 'Option corporate action with no legacy symbol field',
+      },
+      {
+        id: 'activity-option-cash-1', activity_type: 'OPCSH', date: '2026-11-20',
+        symbol: 'SPY261120P00560000', qty: 1, net_amount: 125, price: null,
+        status: 'executed', description: 'Option cash settlement',
+      },
     ];
     const input = {
       ownerId: 'owner-a',
@@ -556,20 +566,21 @@ describe('Persistent Firestore execution ledger', () => {
       historyError: 'Paper lifecycle activity history may be delayed or capped.',
     };
     const first = await ledger.recordOptionLifecycleActivities(input);
-    assert.equal(first.insertedCount, 2);
+    assert.equal(first.insertedCount, 4);
     assert.equal(first.duplicateCount, 0);
     assert.equal(first.historyComplete, false);
     assert.equal(first.historyError, input.historyError);
 
     const retry = await ledger.recordOptionLifecycleActivities(input);
     assert.equal(retry.insertedCount, 0);
-    assert.equal(retry.duplicateCount, 2);
+    assert.equal(retry.duplicateCount, 4);
     assert.equal(retry.syncId, first.syncId);
 
     const listed = await ledger.listOptionLifecycleActivities('owner-a', { limit: 10 });
-    assert.equal(listed.events.length, 2);
+    assert.equal(listed.events.length, 4);
     assert.equal(listed.nextPageToken, null);
-    assert.deepEqual(listed.events.map(event => event.activityType), ['OPASN', 'OPTRD']);
+    assert.deepEqual(listed.events.map(event => event.activityType), ['OPASN', 'OPTRD', 'OPCA', 'OPCSH']);
+    assert.equal(listed.events.find(event => event.activityType === 'OPCA')?.symbol, '');
     assert.equal(listed.events[0].ownerId, 'owner-a');
     assert.equal(listed.events[0].source, 'ALPACA_PAPER_ACCOUNT_ACTIVITY');
     assert.equal((await ledger.listOptionLifecycleActivities('owner-b')).events.length, 0);
