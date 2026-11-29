@@ -47,7 +47,7 @@ Each evaluated STOCK cycle stores its sanitized, versioned configuration, exact 
 
 ## Known validation boundary
 
-The first adapter uses the existing client-side candidate selector as a shared pure decision function. Its dependencies include the existing portfolio configuration schema, queued candidates and active memory. The server currently reads the persisted portfolio snapshot; it does not yet persist all browser-only queue/memory inputs or guarantee exact parity of every legacy localStorage-derived field. Those need explicit schema ownership and parity tests before shadow comparison can be used as a release gate.
+The Server Shadow dashboard action now persists the same STOCK risk settings, scanner symbol set, candidate queue, and current Active Memory state used by the browser cycle before invoking the server evaluator. Active Memory includes the calibrated quality/ATR/risk parameters, setup and symbol weights, regime statistics, learned rules, and bounded trade episodes; its complete serialized state is fingerprinted and included in the immutable replay snapshot. The browser's one-minute scheduler remains a separate execution path, so this closes the manual shadow-input gap but does not yet establish automatic browser/server parity for every localStorage-derived value or timing decision. A parity report must compare decisions from the same immutable input snapshot before it becomes a release gate.
 
 Yahoo Finance is treated as a non-contractual market-data source. The conservative 24-hour daily-bar exclusion reduces the chance of consuming an unfinished daily candle but does not establish institutional-grade feed finality or point-in-time market data.
 
