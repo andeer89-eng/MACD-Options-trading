@@ -23,9 +23,14 @@ import { createExecutionReconciliationWorker } from './server/services/execution
 import { createStockBotShadowStrategy } from './server/services/stockBotShadowStrategy.ts';
 import { createOptionBotShadowStrategy } from './server/services/optionBotShadowStrategy.ts';
 import { createTradingOrchestrator } from './server/services/tradingOrchestrator.ts';
+import { createFirestorePredictionJournal } from './server/services/predictionJournalFirestore.ts';
 
 const PORT = process.env.PORT ? parseInt(process.env.PORT, 10) : 3000;
 const isProduction = process.env.NODE_ENV === 'production';
+
+type PredictionJournalAdapter = Pick<ReturnType<typeof createFirestorePredictionJournal>,
+  'getCalibrationSnapshot' | 'getPendingPredictions' | 'getBotDecisions' |
+  'recordPrediction' | 'recordBotPrediction' | 'recordBotDecision' | 'labelOutcome'>;
 
 export interface CreateAppOptions extends MarketDataServiceOptions {
   attachFrontend?: boolean;
@@ -45,6 +50,7 @@ export interface CreateAppOptions extends MarketDataServiceOptions {
   watchlistEvaluationMaxMarketDataAgeMsOverride?: number;
   firebaseServiceAccountJsonOverride?: string;
   executionLedgerOverride?: ReturnType<typeof createExecutionLedger>;
+  predictionJournalOverride?: PredictionJournalAdapter;
   stockBotShadowStrategyOverride?: { evaluate: (portfolio: any, options?: { signal?: AbortSignal }) => Promise<any> };
   optionBotShadowStrategyOverride?: { evaluate: (portfolio: any, options?: { signal?: AbortSignal }) => Promise<any> };
 }
@@ -90,11 +96,21 @@ export async function createApp(options: CreateAppOptions = {}): Promise<{ app: 
       })
     : undefined;
 
+  const predictionJournal = options.predictionJournalOverride ?? (serviceAccountJson
+    ? createFirestorePredictionJournal({
+        projectId: firebaseProjectId,
+        databaseId: firebaseConfig.firestoreDatabaseId,
+        serviceAccountJson,
+        fetchImpl: options.firebaseAuthFetchOverride,
+      })
+    : undefined);
+
   app.use(createPredictionCalibrationRouter({
     projectId: firebaseProjectId,
     databaseId: firebaseConfig.firestoreDatabaseId,
     serviceAccountJson,
     fetchImpl: options.firebaseAuthFetchOverride,
+    journal: predictionJournal,
   }));
 
   app.use(createWatchlistTriggerRouter({
@@ -170,7 +186,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<{ app: 
     projectId: firebaseProjectId,
     allowedUids: allowedAlpacaUids,
     fetchImpl: options.firebaseAuthFetchOverride,
-  }, executionLedger, executionLedgerRequired, reconciliationWorker, botExecutionEnabled, botKillSwitchEnabled, runStockBotShadowCycle, runOptionBotShadowCycle));
+  }, executionLedger, executionLedgerRequired, reconciliationWorker, botExecutionEnabled, botKillSwitchEnabled, runStockBotShadowCycle, runOptionBotShadowCycle, predictionJournal));
 
   // Ensure unmatched /api/* routes and API parse errors always return JSON, never Vite SPA index.html
   app.use('/api', (_req, res) => {

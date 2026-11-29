@@ -23,11 +23,53 @@ export type StockOutcome = { assetClass: 'STOCK'; realizedAt: number; observedAt
 export type OptionOutcome = { assetClass: 'OPTION'; realizedAt: number; observedAt: number; outcome: PredictionOutcomeClass; contractReturnPct: number; underlyingReturnPct: number; exitMethod: 'CLOSED' | 'MARK_TO_MARKET' | 'EXPIRED'; entryPremium: number; exitValue: number; labelSource: string };
 export type PredictionOutcome = StockOutcome | OptionOutcome;
 export type PredictionSnapshot = PredictionSnapshotInput & { schemaVersion: '1.0.0'; recordedAt: number; inputSha256: string; snapshotSha256: string };
+
+export type BotDecisionType = 'ENTRY_PROPOSAL' | 'ENTRY_BLOCKED';
+export type BotDecisionSnapshotInput = {
+  decisionId: string;
+  botId: 'STOCK_BOT' | 'OPTION_BOT';
+  assetClass: PredictionAssetClass;
+  runId: string;
+  candidateId: string;
+  strategyId: string;
+  symbol: string;
+  contractId?: string;
+  createdAt: number;
+  decisionType: BotDecisionType;
+  disposition: 'APPROVE' | 'REJECT';
+  action?: 'BUY' | 'SELL';
+  quantity?: number;
+  candidateSha256: string;
+  reasonCodes: string[];
+  sourceRefs: string[];
+  risk: {
+    status: 'OK' | 'CAUTION' | 'HALTED' | 'DATA_INVALID';
+    allowNewEntries: boolean;
+    equity: number;
+    reasons: string[];
+  };
+  evidence: {
+    strategyVersion: string;
+    capturedAt: string;
+    inputDigest: string;
+    configDigest: string;
+    brokerSnapshotDigest: string;
+    marketDataDigest: string;
+    marketHealthDigest: string;
+  };
+};
+export type BotDecisionSnapshot = BotDecisionSnapshotInput & {
+  schemaVersion: '1.0.0';
+  recordedAt: number;
+  inputSha256: string;
+  snapshotSha256: string;
+};
 export type PredictionEvent =
   | { sequence: number; eventType: 'PREDICTION_RECORDED'; prediction: PredictionSnapshot; prevHash: string; eventHash: string }
-  | { sequence: number; eventType: 'OUTCOME_LABELED'; predictionId: string; outcome: PredictionOutcome; prevHash: string; eventHash: string };
+  | { sequence: number; eventType: 'OUTCOME_LABELED'; predictionId: string; outcome: PredictionOutcome; prevHash: string; eventHash: string }
+  | { sequence: number; eventType: 'BOT_DECISION_RECORDED'; decision: BotDecisionSnapshot; prevHash: string; eventHash: string };
 type PredictionEventBody = PredictionEvent extends infer E ? E extends PredictionEvent ? Omit<E, 'sequence' | 'prevHash' | 'eventHash'> : never : never;
-export type JournalErrorCode = 'INVALID_PREDICTION' | 'PREDICTION_ID_COLLISION' | 'PREDICTION_NOT_FOUND' | 'OUTCOME_ASSET_CLASS_MISMATCH' | 'OUTCOME_BEFORE_TARGET' | 'OUTCOME_ALREADY_LABELED' | 'INVALID_OUTCOME' | 'JOURNAL_CHAIN_INVALID';
+export type JournalErrorCode = 'INVALID_PREDICTION' | 'PREDICTION_ID_COLLISION' | 'INVALID_BOT_DECISION' | 'BOT_DECISION_ID_COLLISION' | 'PREDICTION_NOT_FOUND' | 'OUTCOME_ASSET_CLASS_MISMATCH' | 'OUTCOME_BEFORE_TARGET' | 'OUTCOME_ALREADY_LABELED' | 'INVALID_OUTCOME' | 'JOURNAL_CHAIN_INVALID';
 export class PredictionJournalError extends Error {
   constructor(readonly code: JournalErrorCode) { super(code); this.name = 'PredictionJournalError'; }
 }
@@ -66,6 +108,53 @@ function validatePrediction(p: PredictionSnapshotInput, now: number): void {
     throw new PredictionJournalError('INVALID_PREDICTION');
   }
 }
+function validateBotDecision(input: BotDecisionSnapshotInput, now: number): void {
+  const expectedAsset = input?.botId === 'STOCK_BOT' ? 'STOCK' : input?.botId === 'OPTION_BOT' ? 'OPTION' : null;
+  const validTextList = (values: unknown, maxItems: number, maxLength: number) =>
+    Array.isArray(values) && values.length > 0 && values.length <= maxItems &&
+    values.every(value => text(value) && value.length <= maxLength);
+  const digest = (value: unknown) => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
+  const occ = typeof input?.contractId === 'string'
+    ? input.contractId.match(/^([A-Z0-9]{1,6})\d{6}[CP]\d{8}$/)
+    : null;
+  const risk = input?.risk;
+  const evidence = input?.evidence;
+  const decisionTime = input?.createdAt;
+  const evidenceTime = evidence && typeof evidence.capturedAt === 'string' ? Date.parse(evidence.capturedAt) : NaN;
+  if (!input || !text(input.decisionId) || !/^[A-Za-z0-9_-]{1,128}$/.test(input.decisionId) ||
+      !text(input.runId) || !/^[A-Za-z0-9_-]{1,128}$/.test(input.runId) ||
+      !text(input.candidateId) || !/^[A-Za-z0-9_-]{1,128}$/.test(input.candidateId) ||
+      !text(input.strategyId) || input.strategyId.length > 128 ||
+      !expectedAsset || input.assetClass !== expectedAsset ||
+      !['STOCK', 'OPTION'].includes(input.assetClass) ||
+      !/^[A-Z0-9._-]{1,24}$/.test(String(input.symbol || '')) ||
+      (input.assetClass === 'OPTION' && (!occ || !occ[1].startsWith(input.symbol))) ||
+      (input.assetClass === 'STOCK' && input.contractId !== undefined) ||
+      !finite(decisionTime) || decisionTime <= 0 || decisionTime > now ||
+      !['ENTRY_PROPOSAL', 'ENTRY_BLOCKED'].includes(input.decisionType) ||
+      !['APPROVE', 'REJECT'].includes(input.disposition) ||
+      (input.decisionType === 'ENTRY_PROPOSAL' && input.disposition !== 'APPROVE') ||
+      (input.decisionType === 'ENTRY_PROPOSAL' && risk?.allowNewEntries !== true) ||
+      (input.decisionType === 'ENTRY_BLOCKED' && input.disposition !== 'REJECT') ||
+      (input.action !== undefined && !['BUY', 'SELL'].includes(input.action)) ||
+      (input.quantity !== undefined && (!finite(input.quantity) || input.quantity <= 0)) ||
+      ((input.action === undefined) !== (input.quantity === undefined)) ||
+      (input.decisionType === 'ENTRY_PROPOSAL' && (input.action === undefined || input.quantity === undefined)) ||
+      !digest(input.candidateSha256) ||
+      !validTextList(input.reasonCodes, 50, 240) ||
+      !validTextList(input.sourceRefs, 20, 512) ||
+      !risk || !['OK', 'CAUTION', 'HALTED', 'DATA_INVALID'].includes(risk.status) ||
+      typeof risk.allowNewEntries !== 'boolean' || !finite(risk.equity) || risk.equity < 0 ||
+      !Array.isArray(risk.reasons) || risk.reasons.length > 50 ||
+      !risk.reasons.every(reason => text(reason) && reason.length <= 240) ||
+      !evidence || !text(evidence.strategyVersion) || evidence.strategyVersion.length > 128 ||
+      !Number.isFinite(evidenceTime) || evidenceTime <= 0 || evidenceTime > now ||
+      !digest(evidence.inputDigest) || !digest(evidence.configDigest) ||
+      !digest(evidence.brokerSnapshotDigest) || !digest(evidence.marketDataDigest) ||
+      !digest(evidence.marketHealthDigest)) {
+    throw new PredictionJournalError('INVALID_BOT_DECISION');
+  }
+}
 function validateOutcome(o: PredictionOutcome, p: PredictionSnapshot, now: number): void {
   if (!o || o.assetClass !== p.assetClass) throw new PredictionJournalError('OUTCOME_ASSET_CLASS_MISMATCH');
   if (!finite(o.realizedAt) || !finite(o.observedAt) || o.realizedAt < p.targetAt) throw new PredictionJournalError('OUTCOME_BEFORE_TARGET');
@@ -94,10 +183,16 @@ export class InMemoryPredictionJournal {
   private events: PredictionEvent[] = [];
   private predictions = new Map<string, PredictionSnapshot>();
   private outcomes = new Map<string, PredictionOutcome>();
+  private botDecisions = new Map<string, BotDecisionSnapshot>();
   constructor(private readonly now: () => number = Date.now) {}
   listEvents(): PredictionEvent[] { return structuredClone(this.events); }
   getPrediction(id: string): PredictionSnapshot | null { const p = this.predictions.get(id); return p ? structuredClone(p) : null; }
   getOutcome(id: string): PredictionOutcome | null { const o = this.outcomes.get(id); return o ? structuredClone(o) : null; }
+  getBotDecision(id: string): BotDecisionSnapshot | null {
+    const decision = this.botDecisions.get(id);
+    return decision ? structuredClone(decision) : null;
+  }
+  listBotDecisions(): BotDecisionSnapshot[] { return structuredClone([...this.botDecisions.values()]); }
   record(input: PredictionSnapshotInput): PredictionSnapshot {
     const now = this.now(); validatePrediction(input, now);
     const inputSha256 = hash(canonical(input));
@@ -110,6 +205,25 @@ export class InMemoryPredictionJournal {
     }
     this.append({ eventType: 'PREDICTION_RECORDED', prediction: snapshot });
     this.predictions.set(input.predictionId, snapshot);
+    return structuredClone(snapshot);
+  }
+  recordBotDecision(input: BotDecisionSnapshotInput): BotDecisionSnapshot {
+    const now = this.now();
+    try { validateBotDecision(input, now); }
+    catch (error) {
+      if (error instanceof PredictionJournalError) throw error;
+      throw new PredictionJournalError('INVALID_BOT_DECISION');
+    }
+    const inputSha256 = hash(canonical(input));
+    const body = { ...structuredClone(input), schemaVersion: '1.0.0' as const, recordedAt: now, inputSha256 };
+    const snapshot = { ...body, snapshotSha256: hash(canonical(body)) };
+    const old = this.botDecisions.get(input.decisionId);
+    if (old) {
+      if (old.inputSha256 === inputSha256) return structuredClone(old);
+      throw new PredictionJournalError('BOT_DECISION_ID_COLLISION');
+    }
+    this.append({ eventType: 'BOT_DECISION_RECORDED', decision: snapshot });
+    this.botDecisions.set(input.decisionId, snapshot);
     return structuredClone(snapshot);
   }
   label(id: string, outcome: PredictionOutcome): PredictionOutcome {
