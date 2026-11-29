@@ -39,7 +39,7 @@ Every completed STOCK shadow cycle is persisted as an immutable, owner-scoped Fi
 
 Each evaluated run includes an inputManifest with schemaVersion 1, the strategy version, and independent SHA-256 digests for normalized configuration, the broker snapshot, market-data inputs, and market-health input. The STOCK configuration digest now includes queued candidates and active learning memory, not only the visible risk settings. Market-data provenance fingerprints the exact validated closed candles used by the evaluator, including per-symbol ordering and scan errors.
 
-The manifest stores digests and metadata, not the raw broker or market-data payloads. It therefore proves whether two runs used identical input domains but is not yet sufficient for deterministic replay. The next slice must persist bounded, sanitized input snapshots and implement a replay evaluator before browser/server parity can become a release gate.
+The manifest stores digests and metadata. The immutable replay package separately stores allowlisted broker inputs and the raw Yahoo candle responses together with per-symbol validation timestamps and statuses. This allows the replay evaluator to re-run candle validation rather than trusting only the original filtered result.
 
 ## Replay snapshot
 
