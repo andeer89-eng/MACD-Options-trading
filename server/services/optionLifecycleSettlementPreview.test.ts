@@ -201,14 +201,18 @@ test('previews sale proceeds for short call assignment and long put exercise', (
     fills: [],
     ...completeHistory,
   });
-  assert.equal(result[0].status, 'PREVIEW_READY');
-  assert.equal(result[0].premiumCashDelta, 200);
-  assert.equal(result[0].effectiveUnderlyingPrice, 202);
-  assert.equal(result[0].combinedCashDeltaPreview, 20_200);
-  assert.equal(result[1].status, 'PREVIEW_READY');
-  assert.equal(result[1].premiumCashDelta, -500);
-  assert.equal(result[1].effectiveUnderlyingPrice, 145);
-  assert.equal(result[1].combinedCashDeltaPreview, 14_500);
+  const shortCallPreview = result.find(row => row.optionSymbol === 'AAPL261218C00200000');
+  const longPutPreview = result.find(row => row.optionSymbol === 'AAPL261218P00150000');
+  assert.ok(shortCallPreview);
+  assert.ok(longPutPreview);
+  assert.equal(shortCallPreview.status, 'PREVIEW_READY');
+  assert.equal(shortCallPreview.premiumCashDelta, 200);
+  assert.equal(shortCallPreview.effectiveUnderlyingPrice, 202);
+  assert.equal(shortCallPreview.combinedCashDeltaPreview, 20_200);
+  assert.equal(longPutPreview.status, 'PREVIEW_READY');
+  assert.equal(longPutPreview.premiumCashDelta, -500);
+  assert.equal(longPutPreview.effectiveUnderlyingPrice, 145);
+  assert.equal(longPutPreview.combinedCashDeltaPreview, 14_500);
 });
 
 test('uses fill activities when the fill quantities reconcile to the broker order', () => {
