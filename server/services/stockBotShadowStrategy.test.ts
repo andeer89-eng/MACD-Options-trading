@@ -84,7 +84,7 @@ test('stock shadow strategy evaluates only normalized symbols and remains read-o
   assert.equal(result.configDigest.length, 64);
   assert.equal(result.inputManifest!.schemaVersion, 1);
   assert.equal(result.inputManifest!.assetClass, 'STOCK');
-  assert.equal(result.inputManifest!.strategyVersion, 'SERVER_STOCK_SHADOW_V2');
+  assert.equal(result.inputManifest!.strategyVersion, 'SERVER_STOCK_SHADOW_V3');
   assert.equal(result.inputManifest!.configDigest, result.configDigest);
   assert.equal(result.inputManifest!.marketDataDigest.length, 64);
   assert.equal(result.inputManifest!.brokerSnapshotDigest.length, 64);
@@ -142,6 +142,17 @@ test('stock shadow strategy rejects malformed OHLC and non-monotonic candle data
   const result = await strategy.evaluate({ symbols: ['AAPL'] });
   assert.equal(result.scan?.evaluatedSymbols, 0);
   assert.equal(result.scan?.errors[0].error, 'INSUFFICIENT_CANDLES');
+  const replayInputs = result.replayInputs!;
+  const { replayInputs: _replayInputs, ...journalResult } = result;
+  const record = {
+    startedAt: result.startedAt,
+    resultDigest: digestShadowInput(journalResult),
+    result: journalResult,
+  };
+  assert.equal((replayInputs.marketData as any).symbols[0].rawCandles.length, malformed.length);
+  const replay = await replayStockShadowRun(record, replayInputs as any);
+  assert.equal(replay.matched, true);
+  assert.deepEqual(replay.result, journalResult);
 });
 
 
