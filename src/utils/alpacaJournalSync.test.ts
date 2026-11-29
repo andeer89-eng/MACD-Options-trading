@@ -36,6 +36,7 @@ function makeSettlementPreview(input: {
     date: '2026-11-20',
     optionSymbol: input.optionSymbol,
     activityType: input.activityType,
+    settlementKind: 'UNDERLYING_DELIVERY',
     optionPositionSide: input.optionPositionSide,
     contracts: input.contracts,
     underlyingSymbol: input.underlyingSymbol || 'AAPL',
@@ -49,6 +50,9 @@ function makeSettlementPreview(input: {
     combinedCashDeltaPreview: input.underlyingShareDelta > 0
       ? -input.underlyingShareDelta * input.underlyingExecutionPrice + premiumCashDelta
       : Math.abs(input.underlyingShareDelta) * input.underlyingExecutionPrice + premiumCashDelta,
+    optionExitPrice: input.openingPremiumPerShare,
+    optionRealizedPnlPreview: 0,
+    settlementCashDelta: null,
     allocations: [{
       openingOrderId: 'option-open-order',
       contracts: input.contracts,
