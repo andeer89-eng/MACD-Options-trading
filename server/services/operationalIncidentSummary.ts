@@ -195,7 +195,7 @@ export function buildOperationalIncidentSummary(input: {
         ? 'PROCESS_MEMORY'
         : latestRun ? 'PERSISTED_LEDGER' : 'NONE',
       latestRun,
-      persistenceAvailable: Boolean(persistedRun),
+      hasPersistedRun: Boolean(persistedRun),
     },
     incidents,
     recoveryIsAdvisory: true as const,
