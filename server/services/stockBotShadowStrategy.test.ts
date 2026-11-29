@@ -90,7 +90,9 @@ test('stock shadow strategy evaluates only normalized symbols and remains read-o
   assert.equal(result.inputManifest!.brokerSnapshotDigest.length, 64);
   assert.equal(result.replayInputs!.schemaVersion, 1);
   assert.equal(result.replayInputs!.assetClass, 'STOCK');
+  assert.equal(result.replayInputs!.strategyVersion, 'SERVER_STOCK_SHADOW_V3');
   assert.equal((result.replayInputs!.marketData as any).symbols[0].symbol, 'AAPL');
+  assert.equal((result.replayInputs!.marketData as any).symbols[0].rawCandles.length, candles.length);
   assert.equal((result.replayInputs!.brokerSnapshot as any).account.account_number, undefined);
 });
 
