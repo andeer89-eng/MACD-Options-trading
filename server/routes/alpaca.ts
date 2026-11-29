@@ -1291,7 +1291,10 @@ export function createAlpacaRouter(
       try {
         risk = evaluatePortfolioRisk({
           account: overview.account,
-          positions: Array.isArray(overview.positions) ? overview.positions : [],
+          positions: [
+            ...(Array.isArray(overview.equityPositions) ? overview.equityPositions : []),
+            ...(Array.isArray(overview.optionPositions) ? overview.optionPositions : []),
+          ],
           openOrders: Array.isArray(overview.orders) ? overview.orders : [],
           equityHistory: Array.isArray(overview.portfolioHistory) ? overview.portfolioHistory : [],
           fetchedAt: String(overview.fetchedAt),
