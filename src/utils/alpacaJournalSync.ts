@@ -96,6 +96,51 @@ export interface AlpacaOptionLifecycleActivityDTO {
   description: string;
 }
 
+export type AlpacaOptionSettlementPreviewStatus =
+  | 'PREVIEW_READY'
+  | 'HISTORY_INCOMPLETE'
+  | 'BROKER_SETTLEMENT_LEGS_NOT_VERIFIED'
+  | 'SAME_DAY_ORDER_TIME_AMBIGUOUS'
+  | 'SAME_DAY_LIFECYCLE_TIME_AMBIGUOUS'
+  | 'SAME_DAY_UNDERLYING_ORDER_AMBIGUOUS'
+  | 'SAME_DAY_UNDERLYING_LIFECYCLE_AMBIGUOUS'
+  | 'OPTION_LOT_NOT_FOUND'
+  | 'OPTION_LOT_QUANTITY_MISMATCH'
+  | 'OPTION_LOT_PRICE_UNAVAILABLE'
+  | 'CONTRACT_HISTORY_AMBIGUOUS';
+
+export interface AlpacaOptionSettlementLotAllocationDTO {
+  openingOrderId: string;
+  contracts: number;
+  openingPremiumPerShare: number;
+  premiumAmount: number;
+  pricingSource: 'FILL_ACTIVITIES' | 'ORDER_FILLED_AVG_PRICE';
+}
+
+export interface AlpacaOptionSettlementPreviewDTO {
+  activityId: string;
+  date: string;
+  optionSymbol: string;
+  activityType: 'OPASN' | 'OPEXC';
+  optionPositionSide: 'LONG' | 'SHORT';
+  contracts: number;
+  underlyingSymbol: string;
+  underlyingShareDelta: number;
+  strikePrice: number;
+  underlyingExecutionPrice: number;
+  openingPremiumPerShare: number | null;
+  premiumAmount: number | null;
+  premiumCashDelta: number | null;
+  effectiveUnderlyingPrice: number | null;
+  combinedCashDeltaPreview: number | null;
+  allocations: AlpacaOptionSettlementLotAllocationDTO[];
+  pricingSources: Array<'FILL_ACTIVITIES' | 'ORDER_FILLED_AVG_PRICE'>;
+  status: AlpacaOptionSettlementPreviewStatus;
+  reasons: string[];
+  feesIncluded: false;
+  accountingApplied: false;
+}
+
 export interface AlpacaPortfolioEquityPointDTO { timestamp: number; equity: number; }
 
 export interface AlpacaOverviewDTO {
@@ -120,6 +165,10 @@ export interface AlpacaOverviewDTO {
   optionLifecycleActivities?: AlpacaOptionLifecycleActivityDTO[];
   optionLifecycleHistoryComplete?: boolean;
   optionLifecycleHistoryError?: string;
+  optionLifecycleSettlementPreview?: AlpacaOptionSettlementPreviewDTO[];
+  optionLifecycleSettlementPreviewIntegrityVerified?: boolean;
+  optionLifecycleSettlementPreviewHistoryComplete?: boolean;
+  optionLifecycleSettlementPreviewError?: string;
   error?: string;
 }
 
