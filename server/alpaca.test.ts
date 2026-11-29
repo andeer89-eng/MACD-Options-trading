@@ -1202,6 +1202,7 @@ describe('Alpaca Paper Trading Enforcement & Proxy Routes', () => {
         },
         marketHealth: null,
       };
+      const callsBeforeParity = calls.length;
       const response = await fetch(`${baseUrl}/api/alpaca/bot/cycles/OPTION/parity`, {
         method: 'POST',
         headers,
@@ -1218,6 +1219,7 @@ describe('Alpaca Paper Trading Enforcement & Proxy Routes', () => {
       assert.equal(body.result.status, 'EVALUATED');
       assert.equal(body.result.execution.ordersSubmitted, 0);
       assert.equal(body.result.execution.brokerSideEffects, false);
+      assert.equal(calls.length, callsBeforeParity, 'shared-snapshot parity must not call Alpaca transport');
 
       const anonymous = await fetch(`${baseUrl}/api/alpaca/bot/cycles/OPTION/parity`, {
         method: 'POST',
