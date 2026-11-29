@@ -149,7 +149,7 @@ function classify(type: string): {
       return {
         classification: 'ASSIGNMENT',
         review: 'EQUITY_INVENTORY_REVIEW_REQUIRED',
-        note: 'Assignment can create or remove underlying shares; compare the account activity with broker equity positions and cash records.',
+        note: 'Assignment can create or remove underlying shares; compare the activity with broker equity positions and cash records. This audit does not synthesize the share delta, option closing fill, or cash effect.',
       };
     case 'OPEXC':
       return {
