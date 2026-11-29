@@ -244,6 +244,7 @@ interface LotState {
   lifecycleUnderlyingSymbol?: string;
   lifecyclePremiumAmount?: number;
   lifecycleEffectiveUnderlyingPrice?: number;
+  lifecycleUnderlyingShareDelta?: number;
 }
 
 interface AlpacaExecutionEvent {
@@ -260,6 +261,7 @@ interface AlpacaExecutionEvent {
   lifecycleUnderlyingSymbol?: string;
   lifecyclePremiumAmount?: number;
   lifecycleEffectiveUnderlyingPrice?: number;
+  lifecycleUnderlyingShareDelta?: number;
 }
 
 function isUsableLifecycleSettlementPreview(
@@ -408,6 +410,7 @@ function buildAlpacaExecutionEvents(
         lifecycleUnderlyingSymbol: preview.underlyingSymbol,
         lifecyclePremiumAmount: Number(preview.premiumAmount),
         lifecycleEffectiveUnderlyingPrice: Number(preview.effectiveUnderlyingPrice),
+        lifecycleUnderlyingShareDelta: preview.underlyingShareDelta,
         timestamp,
       };
 
@@ -486,6 +489,7 @@ function pairAlpacaOrdersFifo(
         previous.lifecycleUnderlyingSymbol = execution.lifecycleUnderlyingSymbol;
         previous.lifecyclePremiumAmount = execution.lifecyclePremiumAmount;
         previous.lifecycleEffectiveUnderlyingPrice = execution.lifecycleEffectiveUnderlyingPrice;
+        previous.lifecycleUnderlyingShareDelta = execution.lifecycleUnderlyingShareDelta;
       } else {
         completedByOrderPair.set(closedId, {
           id: closedId,
@@ -507,6 +511,7 @@ function pairAlpacaOrdersFifo(
           lifecycleUnderlyingSymbol: execution.lifecycleUnderlyingSymbol,
           lifecyclePremiumAmount: execution.lifecyclePremiumAmount,
           lifecycleEffectiveUnderlyingPrice: execution.lifecycleEffectiveUnderlyingPrice,
+          lifecycleUnderlyingShareDelta: execution.lifecycleUnderlyingShareDelta,
         });
       }
 
@@ -532,6 +537,7 @@ function pairAlpacaOrdersFifo(
         lifecycleUnderlyingSymbol: execution.lifecycleUnderlyingSymbol,
         lifecyclePremiumAmount: execution.lifecyclePremiumAmount,
         lifecycleEffectiveUnderlyingPrice: execution.lifecycleEffectiveUnderlyingPrice,
+        lifecycleUnderlyingShareDelta: execution.lifecycleUnderlyingShareDelta,
       });
     }
 
@@ -800,10 +806,12 @@ export function mapAlpacaOrdersToJournalEntries(
     const lifecycleCloseNote = lot.closeSource === 'LIFECYCLE' && lot.closeLifecycleActivityId
       ? lot.isOption
         ? `[OPTION LIFECYCLE SETTLED: ${lot.closeLifecycleActivityId}] Assignment/exercise transferred this option lot's opening premium into ${lot.lifecycleUnderlyingSymbol || 'the underlying'} share basis/proceeds. The option lot is closed at its own opening premium with zero standalone P&L to prevent double-counting. Fees are excluded.`
-        : `[OPTION LIFECYCLE UNDERLYING SALE: ${lot.closeLifecycleActivityId}] Underlying shares were delivered at the premium-adjusted proceeds price of ${(lot.lifecycleEffectiveUnderlyingPrice ?? lot.exitPrice ?? 0).toFixed(4)} per share. Stock FIFO determines realized P&L.`
+        : `[OPTION LIFECYCLE UNDERLYING SETTLEMENT: ${lot.closeLifecycleActivityId}] Underlying share FIFO was settled at the premium-adjusted execution price of ${(lot.lifecycleEffectiveUnderlyingPrice ?? lot.exitPrice ?? 0).toFixed(4)} per share. Fees are excluded.`
       : '';
     const lifecycleOpenNote = lot.openSource === 'LIFECYCLE' && lot.openLifecycleActivityId
-      ? `[OPTION LIFECYCLE UNDERLYING DELIVERY: ${lot.openLifecycleActivityId}] Underlying shares were acquired at the premium-adjusted basis of ${(lot.lifecycleEffectiveUnderlyingPrice ?? lot.entryPrice).toFixed(4)} per share. Fees are excluded.`
+      ? lot.lifecycleUnderlyingShareDelta !== undefined && lot.lifecycleUnderlyingShareDelta < 0
+        ? `[OPTION LIFECYCLE UNDERLYING DELIVERY: ${lot.openLifecycleActivityId}] Underlying shares were sold/opened short at premium-adjusted proceeds of ${(lot.lifecycleEffectiveUnderlyingPrice ?? lot.entryPrice).toFixed(4)} per share. Fees are excluded.`
+        : `[OPTION LIFECYCLE UNDERLYING DELIVERY: ${lot.openLifecycleActivityId}] Underlying shares were acquired at the premium-adjusted basis of ${(lot.lifecycleEffectiveUnderlyingPrice ?? lot.entryPrice).toFixed(4)} per share. Fees are excluded.`
       : '';
     const notes = pendingNote
       ? (noteBase.includes(pendingNote) ? noteBase : `${noteBase} ${pendingNote}`)
