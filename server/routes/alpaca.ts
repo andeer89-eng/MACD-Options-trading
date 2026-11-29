@@ -56,10 +56,116 @@ export function createAlpacaRouter(
     }
   });
 
-  router.get('/api/alpaca/overview', async (_req: Request, res: Response) => {
+  router.get('/api/alpaca/overview', async (req: Request, res: Response) => {
     try {
       const overview = await alpaca.getOverview();
-      res.json(overview);
+      const ownerId = (req as Request & { alpacaUid?: string }).alpacaUid || '';
+      if (!overview.configured || overview.mode !== 'PAPER' || overview.paperViolation || !overview.account) {
+        res.json({
+          ...overview,
+          optionLifecycleSettlementPreview: [],
+          optionLifecycleSettlementPreviewIntegrityVerified: false,
+          optionLifecycleSettlementPreviewHistoryComplete: false,
+        });
+        return;
+      }
+      if (!ownerId || !executionLedger ||
+          typeof executionLedger.listAllOptionLifecycleActivities !== 'function' ||
+          typeof executionLedger.listOptionLifecycleSyncRuns !== 'function') {
+        res.json({
+          ...overview,
+          optionLifecycleSettlementPreview: [],
+          optionLifecycleSettlementPreviewIntegrityVerified: false,
+          optionLifecycleSettlementPreviewHistoryComplete: false,
+        });
+        return;
+      }
+
+      try {
+        if (typeof executionLedger.recordOptionLifecycleActivities !== 'function') {
+          throw new Error('Persistent OPTION lifecycle ingestion is unavailable.');
+        }
+
+        // Reuse the broker snapshot already fetched for /overview. This keeps
+        // the UI poll from fetching Alpaca a second time and ensures the
+        // immutable lifecycle ledger is populated before building a preview.
+        let syncHistory = await executionLedger.listOptionLifecycleSyncRuns(ownerId, { limit: 1 });
+        let latestSync = syncHistory.syncRuns[0] || null;
+        const latestSyncAt = latestSync ? Date.parse(String(latestSync.fetchedAt || '')) : NaN;
+        const currentHistoryComplete = overview.optionLifecycleHistoryComplete === true;
+        const syncAgeMs = Number.isFinite(latestSyncAt)
+          ? Date.parse(overview.fetchedAt) - latestSyncAt
+          : Number.POSITIVE_INFINITY;
+        const shouldRefreshLifecycleLedger = !latestSync ||
+          !Number.isFinite(syncAgeMs) ||
+          syncAgeMs < -60_000 ||
+          syncAgeMs > 5 * 60_000 ||
+          latestSync.historyComplete !== currentHistoryComplete;
+
+        if (shouldRefreshLifecycleLedger) {
+          await executionLedger.recordOptionLifecycleActivities({
+            ownerId,
+            activities: overview.optionLifecycleActivities || [],
+            fetchedAt: overview.fetchedAt,
+            historyComplete: currentHistoryComplete,
+            historyError: overview.optionLifecycleHistoryError,
+          });
+          syncHistory = await executionLedger.listOptionLifecycleSyncRuns(ownerId, { limit: 1 });
+          latestSync = syncHistory.syncRuns[0] || null;
+        }
+
+        const ledgerHistory = await executionLedger.listAllOptionLifecycleActivities(
+          ownerId,
+          { maxPages: 100, maxRecords: 50_000 },
+        );
+        const audit = buildOptionLifecycleAudit({
+          ownerId,
+          events: ledgerHistory.events as any[],
+          syncManifest: latestSync as any,
+          brokerPositions: (overview.positions || []).map((position: any) => ({
+            symbol: position.symbol,
+            qty: position.qty,
+            side: position.side,
+            asset_class: position.asset_class,
+          })),
+          asOf: new Date(overview.fetchedAt),
+          historyTruncated: !ledgerHistory.complete,
+          currentBrokerHistoryComplete: overview.optionLifecycleHistoryComplete === true,
+          currentBrokerHistoryError: overview.optionLifecycleHistoryError,
+        });
+        const groups = classifyOptionLifecycleActivities(ledgerHistory.events as any[]);
+        const settlementHistoryVerified = Boolean(
+          ledgerHistory.complete &&
+          latestSync?.historyComplete === true &&
+          overview.optionLifecycleHistoryComplete === true &&
+          audit.coverage.integrityVerified &&
+          audit.coverage.reconciliationComplete
+        );
+        const settlementPreview = buildOptionLifecycleSettlementPreview({
+          groups,
+          orders: overview.orders || [],
+          fills: overview.fills || [],
+          lifecycleHistoryComplete: settlementHistoryVerified,
+          orderHistoryComplete: overview.orderHistoryComplete === true,
+          fillHistoryComplete: overview.fillHistoryComplete === true,
+        });
+        res.json({
+          ...overview,
+          optionLifecycleSettlementPreview: settlementPreview,
+          optionLifecycleSettlementPreviewIntegrityVerified: audit.coverage.integrityVerified,
+          optionLifecycleSettlementPreviewHistoryComplete: settlementHistoryVerified,
+        });
+      } catch (settlementError) {
+        res.json({
+          ...overview,
+          optionLifecycleSettlementPreview: [],
+          optionLifecycleSettlementPreviewIntegrityVerified: false,
+          optionLifecycleSettlementPreviewHistoryComplete: false,
+          optionLifecycleSettlementPreviewError: settlementError instanceof Error
+            ? settlementError.message
+            : 'OPTION lifecycle audit is unavailable for journal settlement.',
+        });
+      }
     } catch (err) {
       handleAlpacaError(res, err);
     }

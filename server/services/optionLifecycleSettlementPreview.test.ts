@@ -172,6 +172,7 @@ test('previews sale proceeds for short call assignment and long put exercise', (
   const longPut = lifecycleGroup({
     id: 'long-put-sale',
     type: 'OPEXC',
+    date: '2026-11-21',
     symbol: 'AAPL261218P00150000',
     qty: -1,
     underlyingQty: -100,
@@ -325,6 +326,69 @@ test('fails closed when an option order and its lifecycle event share a date', (
   });
   assert.equal(result[0].status, 'SAME_DAY_ORDER_TIME_AMBIGUOUS');
   assert.equal(result[0].premiumAmount, null);
+});
+
+test('fails closed when an underlying stock order shares the lifecycle date', () => {
+  const group = lifecycleGroup({
+    type: 'OPASN',
+    symbol: 'AAPL261218P00150000',
+    qty: 1,
+    underlyingQty: 100,
+    strike: 150,
+    cashDelta: -15_000,
+  });
+  const result = buildOptionLifecycleSettlementPreview({
+    groups: [group],
+    orders: [{
+      id: 'same-day-underlying-order',
+      symbol: 'AAPL',
+      side: 'buy',
+      filled_qty: 10,
+      filled_avg_price: 150,
+      filled_at: '2026-11-20T15:00:00Z',
+      submitted_at: '2026-11-20T14:59:00Z',
+    }],
+    fills: [],
+    ...completeHistory,
+  });
+  assert.equal(result[0].status, 'SAME_DAY_UNDERLYING_ORDER_AMBIGUOUS');
+  assert.equal(result[0].premiumAmount, null);
+});
+
+test('fails closed when different option contracts deliver the same underlying on the same date', () => {
+  const groups = [
+    lifecycleGroup({
+      id: 'delivery-put',
+      type: 'OPASN',
+      symbol: 'AAPL261218P00150000',
+      qty: 1,
+      underlyingQty: 100,
+      strike: 150,
+      cashDelta: -15_000,
+    }),
+    lifecycleGroup({
+      id: 'delivery-call',
+      type: 'OPASN',
+      symbol: 'AAPL261218C00160000',
+      qty: 1,
+      underlyingQty: -100,
+      strike: 160,
+      cashDelta: 16_000,
+    }),
+  ];
+  const result = buildOptionLifecycleSettlementPreview({
+    groups,
+    orders: [
+      optionOrder({ id: 'short-put', symbol: 'AAPL261218P00150000', side: 'sell', qty: 1, price: 2, at: '2026-11-18T15:00:00Z' }),
+      optionOrder({ id: 'short-call', symbol: 'AAPL261218C00160000', side: 'sell', qty: 1, price: 2, at: '2026-11-18T15:00:00Z' }),
+    ],
+    fills: [],
+    ...completeHistory,
+  });
+  assert.deepEqual(result.map(row => row.status), [
+    'SAME_DAY_UNDERLYING_LIFECYCLE_AMBIGUOUS',
+    'SAME_DAY_UNDERLYING_LIFECYCLE_AMBIGUOUS',
+  ]);
 });
 
 test('fails closed when more than one delivery event for a contract shares a date', () => {

@@ -96,6 +96,51 @@ export interface AlpacaOptionLifecycleActivityDTO {
   description: string;
 }
 
+export type AlpacaOptionSettlementPreviewStatus =
+  | 'PREVIEW_READY'
+  | 'HISTORY_INCOMPLETE'
+  | 'BROKER_SETTLEMENT_LEGS_NOT_VERIFIED'
+  | 'SAME_DAY_ORDER_TIME_AMBIGUOUS'
+  | 'SAME_DAY_LIFECYCLE_TIME_AMBIGUOUS'
+  | 'SAME_DAY_UNDERLYING_ORDER_AMBIGUOUS'
+  | 'SAME_DAY_UNDERLYING_LIFECYCLE_AMBIGUOUS'
+  | 'OPTION_LOT_NOT_FOUND'
+  | 'OPTION_LOT_QUANTITY_MISMATCH'
+  | 'OPTION_LOT_PRICE_UNAVAILABLE'
+  | 'CONTRACT_HISTORY_AMBIGUOUS';
+
+export interface AlpacaOptionSettlementLotAllocationDTO {
+  openingOrderId: string;
+  contracts: number;
+  openingPremiumPerShare: number;
+  premiumAmount: number;
+  pricingSource: 'FILL_ACTIVITIES' | 'ORDER_FILLED_AVG_PRICE';
+}
+
+export interface AlpacaOptionSettlementPreviewDTO {
+  activityId: string;
+  date: string;
+  optionSymbol: string;
+  activityType: 'OPASN' | 'OPEXC';
+  optionPositionSide: 'LONG' | 'SHORT';
+  contracts: number;
+  underlyingSymbol: string;
+  underlyingShareDelta: number;
+  strikePrice: number;
+  underlyingExecutionPrice: number;
+  openingPremiumPerShare: number | null;
+  premiumAmount: number | null;
+  premiumCashDelta: number | null;
+  effectiveUnderlyingPrice: number | null;
+  combinedCashDeltaPreview: number | null;
+  allocations: AlpacaOptionSettlementLotAllocationDTO[];
+  pricingSources: Array<'FILL_ACTIVITIES' | 'ORDER_FILLED_AVG_PRICE'>;
+  status: AlpacaOptionSettlementPreviewStatus;
+  reasons: string[];
+  feesIncluded: false;
+  accountingApplied: false;
+}
+
 export interface AlpacaPortfolioEquityPointDTO { timestamp: number; equity: number; }
 
 export interface AlpacaOverviewDTO {
@@ -120,6 +165,10 @@ export interface AlpacaOverviewDTO {
   optionLifecycleActivities?: AlpacaOptionLifecycleActivityDTO[];
   optionLifecycleHistoryComplete?: boolean;
   optionLifecycleHistoryError?: string;
+  optionLifecycleSettlementPreview?: AlpacaOptionSettlementPreviewDTO[];
+  optionLifecycleSettlementPreviewIntegrityVerified?: boolean;
+  optionLifecycleSettlementPreviewHistoryComplete?: boolean;
+  optionLifecycleSettlementPreviewError?: string;
   error?: string;
 }
 
@@ -188,6 +237,14 @@ interface LotState {
   entryTs: string;
   exitTs?: string;
   closed: boolean;
+  openSource?: 'ORDER' | 'LIFECYCLE';
+  closeSource?: 'ORDER' | 'LIFECYCLE';
+  openLifecycleActivityId?: string;
+  closeLifecycleActivityId?: string;
+  lifecycleUnderlyingSymbol?: string;
+  lifecyclePremiumAmount?: number;
+  lifecycleEffectiveUnderlyingPrice?: number;
+  lifecycleUnderlyingShareDelta?: number;
 }
 
 interface AlpacaExecutionEvent {
@@ -199,12 +256,66 @@ interface AlpacaExecutionEvent {
   qty: number;
   price: number;
   timestamp: string;
+  source?: 'ORDER' | 'LIFECYCLE';
+  lifecycleActivityId?: string;
+  lifecycleUnderlyingSymbol?: string;
+  lifecyclePremiumAmount?: number;
+  lifecycleEffectiveUnderlyingPrice?: number;
+  lifecycleUnderlyingShareDelta?: number;
+}
+
+function isUsableLifecycleSettlementPreview(
+  preview: AlpacaOptionSettlementPreviewDTO,
+): boolean {
+  const allocatedContracts = (preview.allocations || []).reduce(
+    (sum, allocation) => sum + Number(allocation.contracts || 0),
+    0,
+  );
+  const allocatedPremiumAmount = (preview.allocations || []).reduce(
+    (sum, allocation) => sum +
+      Number(allocation.contracts || 0) * Number(allocation.openingPremiumPerShare || 0) * 100,
+    0,
+  );
+  const expectedPremiumCashDelta = preview.optionPositionSide === 'SHORT'
+    ? allocatedPremiumAmount
+    : -allocatedPremiumAmount;
+  const expectedEffectiveUnderlyingPrice =
+    Number(preview.underlyingExecutionPrice) -
+    Math.sign(Number(preview.underlyingShareDelta)) *
+      expectedPremiumCashDelta / Math.abs(Number(preview.underlyingShareDelta));
+  return preview.status === 'PREVIEW_READY' &&
+    preview.accountingApplied === false &&
+    preview.feesIncluded === false &&
+    Boolean(preview.activityId && preview.optionSymbol && preview.underlyingSymbol) &&
+    Number.isFinite(preview.contracts) && preview.contracts > 0 &&
+    (preview.optionPositionSide === 'LONG' || preview.optionPositionSide === 'SHORT') &&
+    Math.abs(allocatedContracts - preview.contracts) <= 0.00001 &&
+    preview.allocations.length > 0 &&
+    preview.allocations.every(allocation =>
+      Boolean(allocation.openingOrderId) &&
+      Number.isFinite(allocation.contracts) && allocation.contracts > 0 &&
+      Number.isFinite(allocation.openingPremiumPerShare) && allocation.openingPremiumPerShare > 0 &&
+      Number.isFinite(allocation.premiumAmount) &&
+      Math.abs(allocation.premiumAmount -
+        allocation.contracts * allocation.openingPremiumPerShare * 100) <= 0.01
+    ) &&
+    Number.isFinite(preview.underlyingShareDelta) && Math.abs(preview.underlyingShareDelta) > 0 &&
+    Number.isFinite(preview.underlyingExecutionPrice) && preview.underlyingExecutionPrice > 0 &&
+    typeof preview.premiumAmount === 'number' && Number.isFinite(preview.premiumAmount) &&
+    Math.abs(preview.premiumAmount - allocatedPremiumAmount) <= 0.01 &&
+    typeof preview.premiumCashDelta === 'number' && Number.isFinite(preview.premiumCashDelta) &&
+    Math.abs(preview.premiumCashDelta - expectedPremiumCashDelta) <= 0.01 &&
+    typeof preview.effectiveUnderlyingPrice === 'number' &&
+    Number.isFinite(preview.effectiveUnderlyingPrice) && preview.effectiveUnderlyingPrice > 0 &&
+    Math.abs(preview.effectiveUnderlyingPrice - expectedEffectiveUnderlyingPrice) <= 0.0001;
 }
 
 function buildAlpacaExecutionEvents(
   orders: AlpacaOrderDTO[],
   fills: AlpacaFillDTO[],
-  fillHistoryComplete: boolean
+  fillHistoryComplete: boolean,
+  settlementPreviews: AlpacaOptionSettlementPreviewDTO[] = [],
+  settlementPreviewVerified = false
 ): AlpacaExecutionEvent[] {
   const orderById = new Map(orders.map((order) => [order.id, order]));
   const fillsByOrderId = new Map<string, AlpacaFillDTO[]>();
@@ -247,6 +358,7 @@ function buildAlpacaExecutionEvents(
         qty: Math.abs(fill.qty),
         price: fill.price,
         timestamp: fill.transaction_time,
+        source: 'ORDER',
       });
     }
   };
@@ -281,6 +393,7 @@ function buildAlpacaExecutionEvents(
         qty: expectedQty,
         price: order.filled_avg_price,
         timestamp: order.filled_at || order.submitted_at,
+        source: 'ORDER',
       });
       handledOrderIds.add(order.id);
       continue;
@@ -302,6 +415,52 @@ function buildAlpacaExecutionEvents(
     }
   }
 
+  // Only an integrity-verified preview can create local journal executions.
+  // These are derived from immutable broker OPASN/OPEXC + OPTRD evidence, not
+  // new broker orders or fills. Premium is allocated into the underlying share
+  // price; the option lot is closed at its own opening premium to avoid double-counting.
+  if (settlementPreviewVerified) {
+    for (const preview of settlementPreviews || []) {
+      if (!isUsableLifecycleSettlementPreview(preview)) continue;
+      const timestamp = `${preview.date.slice(0, 10)}T23:59:59.999Z`;
+      const lifecycleOrderId = `lifecycle:${preview.activityId}`;
+      const common = {
+        source: 'LIFECYCLE' as const,
+        lifecycleActivityId: preview.activityId,
+        lifecycleUnderlyingSymbol: preview.underlyingSymbol,
+        lifecyclePremiumAmount: Number(preview.premiumAmount),
+        lifecycleEffectiveUnderlyingPrice: Number(preview.effectiveUnderlyingPrice),
+        lifecycleUnderlyingShareDelta: preview.underlyingShareDelta,
+        timestamp,
+      };
+
+      for (let index = 0; index < preview.allocations.length; index++) {
+        const allocation = preview.allocations[index];
+        events.push({
+          ...common,
+          id: `lifecycle-option-close:${preview.activityId}:${index}`,
+          orderId: lifecycleOrderId,
+          symbol: preview.optionSymbol,
+          assetClass: 'us_option',
+          side: preview.optionPositionSide === 'SHORT' ? 'buy' : 'sell',
+          qty: allocation.contracts,
+          price: allocation.openingPremiumPerShare,
+        });
+      }
+
+      events.push({
+        ...common,
+        id: `lifecycle-underlying:${preview.activityId}`,
+        orderId: lifecycleOrderId,
+        symbol: preview.underlyingSymbol,
+        assetClass: 'us_equity',
+        side: preview.underlyingShareDelta > 0 ? 'buy' : 'sell',
+        qty: Math.abs(preview.underlyingShareDelta),
+        price: Number(preview.effectiveUnderlyingPrice),
+      });
+    }
+  }
+
   return events.sort((a, b) => {
     const timeDelta = new Date(a.timestamp).getTime() - new Date(b.timestamp).getTime();
     if (Number.isFinite(timeDelta) && timeDelta !== 0) return timeDelta;
@@ -313,9 +472,13 @@ function buildAlpacaExecutionEvents(
 function pairAlpacaOrdersFifo(
   orders: AlpacaOrderDTO[],
   fills: AlpacaFillDTO[] = [],
-  fillHistoryComplete = false
+  fillHistoryComplete = false,
+  settlementPreviews: AlpacaOptionSettlementPreviewDTO[] = [],
+  settlementPreviewVerified = false
 ): LotState[] {
-  const executions = buildAlpacaExecutionEvents(orders, fills, fillHistoryComplete);
+  const executions = buildAlpacaExecutionEvents(
+    orders, fills, fillHistoryComplete, settlementPreviews, settlementPreviewVerified
+  );
   const openQueues = new Map<string, LotState[]>();
   const completedByOrderPair = new Map<string, LotState>();
 
@@ -341,6 +504,12 @@ function pairAlpacaOrdersFifo(
         ) / combinedQty;
         previous.qty = combinedQty;
         previous.exitTs = execution.timestamp;
+        previous.closeSource = execution.source || 'ORDER';
+        previous.closeLifecycleActivityId = execution.lifecycleActivityId;
+        previous.lifecycleUnderlyingSymbol = execution.lifecycleUnderlyingSymbol;
+        previous.lifecyclePremiumAmount = execution.lifecyclePremiumAmount;
+        previous.lifecycleEffectiveUnderlyingPrice = execution.lifecycleEffectiveUnderlyingPrice;
+        previous.lifecycleUnderlyingShareDelta = execution.lifecycleUnderlyingShareDelta;
       } else {
         completedByOrderPair.set(closedId, {
           id: closedId,
@@ -355,6 +524,14 @@ function pairAlpacaOrdersFifo(
           entryTs: head.entryTs,
           exitTs: execution.timestamp,
           closed: true,
+          openSource: head.openSource || 'ORDER',
+          closeSource: execution.source || 'ORDER',
+          openLifecycleActivityId: head.openLifecycleActivityId,
+          closeLifecycleActivityId: execution.lifecycleActivityId,
+          lifecycleUnderlyingSymbol: execution.lifecycleUnderlyingSymbol,
+          lifecyclePremiumAmount: execution.lifecyclePremiumAmount,
+          lifecycleEffectiveUnderlyingPrice: execution.lifecycleEffectiveUnderlyingPrice,
+          lifecycleUnderlyingShareDelta: execution.lifecycleUnderlyingShareDelta,
         });
       }
 
@@ -375,6 +552,12 @@ function pairAlpacaOrdersFifo(
         entryPrice: execution.price,
         entryTs: execution.timestamp,
         closed: false,
+        openSource: execution.source || 'ORDER',
+        openLifecycleActivityId: execution.lifecycleActivityId,
+        lifecycleUnderlyingSymbol: execution.lifecycleUnderlyingSymbol,
+        lifecyclePremiumAmount: execution.lifecyclePremiumAmount,
+        lifecycleEffectiveUnderlyingPrice: execution.lifecycleEffectiveUnderlyingPrice,
+        lifecycleUnderlyingShareDelta: execution.lifecycleUnderlyingShareDelta,
       });
     }
 
@@ -434,6 +617,7 @@ export interface JournalSyncResult {
   updatedCount: number;
   totalAlpacaEntries: number;
   optionLifecycleReview: OptionLifecycleJournalReview;
+  optionLifecycleSettlementAppliedCount: number;
 }
 
 export function mapAlpacaOrdersToJournalEntries(
@@ -444,9 +628,20 @@ export function mapAlpacaOrdersToJournalEntries(
   fills: AlpacaFillDTO[] = [],
   fillHistoryComplete = true,
   optionLifecycleActivities: AlpacaOptionLifecycleActivityDTO[] = [],
-  optionLifecycleHistoryComplete = false
+  optionLifecycleHistoryComplete = false,
+  settlementPreviews: AlpacaOptionSettlementPreviewDTO[] = [],
+  settlementPreviewVerified = false
 ): JournalSyncResult {
-  const lots = pairAlpacaOrdersFifo(orders, fills, fillHistoryComplete);
+  const appliedSettlementPreviews = settlementPreviewVerified
+    ? settlementPreviews.filter(isUsableLifecycleSettlementPreview)
+    : [];
+  const lots = pairAlpacaOrdersFifo(
+    orders,
+    fills,
+    fillHistoryComplete,
+    appliedSettlementPreviews,
+    settlementPreviewVerified
+  );
   const existingById = new Map<string, JournalEntry>();
   const existingByOpenOrderTag = new Map<string, JournalEntry>();
 
@@ -569,8 +764,20 @@ export function mapAlpacaOrdersToJournalEntries(
         ...retainedTags,
         'Alpaca Paper',
         lot.isOption ? 'Alpaca Options' : 'Alpaca Equity',
-        `alpaca-order:${lot.openOrderId}`,
-        ...(lot.closeOrderId ? [`alpaca-close:${lot.closeOrderId}`] : []),
+        ...(lot.openSource === 'LIFECYCLE'
+          ? [`alpaca-lifecycle:${lot.openLifecycleActivityId || lot.openOrderId.replace(/^lifecycle:/, '')}`]
+          : [`alpaca-order:${lot.openOrderId}`]),
+        ...(lot.closeOrderId
+          ? lot.closeSource === 'LIFECYCLE'
+            ? [`alpaca-lifecycle-close:${lot.closeLifecycleActivityId || lot.closeOrderId.replace(/^lifecycle:/, '')}`]
+            : [`alpaca-close:${lot.closeOrderId}`]
+          : []),
+        ...(lot.closeSource === 'LIFECYCLE' && lot.closeLifecycleActivityId
+          ? ['OPTION_LIFECYCLE_SETTLED', `option-lifecycle-settlement:${lot.closeLifecycleActivityId}`]
+          : []),
+        ...(lot.openSource === 'LIFECYCLE' && lot.openLifecycleActivityId
+          ? ['OPTION_LIFECYCLE_UNDERLYING_DELIVERY', `option-lifecycle-underlying:${lot.openLifecycleActivityId}`]
+          : []),
         ...(lifecyclePending && lifecyclePendingReason
           ? ['OPTION_LIFECYCLE_ACCOUNTING_PENDING', `option-lifecycle-review:${lifecyclePendingReason}`]
           : []),
@@ -612,14 +819,29 @@ export function mapAlpacaOrdersToJournalEntries(
       ? `[OPTION LIFECYCLE ACCOUNTING PENDING: ${lifecyclePendingReason}] Alpaca no longer reports this contract, but no fill-level close price and complete economic settlement have been established. The lot is retained without an estimated exit price or realized P&L.`
       : '';
     const resolvedPendingNote = !lifecyclePending && lot.closed &&
+      lot.closeSource !== 'LIFECYCLE' &&
       (matchedOpen?.tags || []).includes('OPTION_LIFECYCLE_ACCOUNTING_PENDING')
-      ? '[OPTION LIFECYCLE REVIEW RESOLVED] A fill-level closing execution is now present; realized P&L is calculated from broker fill prices.'
+      ? '[OPTION LIFECYCLE REVIEW RESOLVED] A broker closing fill is now present; realized P&L is calculated from broker fill prices.'
+      : '';
+    const lifecycleCloseNote = lot.closeSource === 'LIFECYCLE' && lot.closeLifecycleActivityId
+      ? lot.isOption
+        ? `[OPTION LIFECYCLE SETTLED: ${lot.closeLifecycleActivityId}] Assignment/exercise transferred this option lot's opening premium into ${lot.lifecycleUnderlyingSymbol || 'the underlying'} share basis/proceeds. The option lot is closed at its own opening premium with zero standalone P&L to prevent double-counting. Fees are excluded.`
+        : `[OPTION LIFECYCLE UNDERLYING SETTLEMENT: ${lot.closeLifecycleActivityId}] Underlying share FIFO was settled at the premium-adjusted execution price of ${(lot.lifecycleEffectiveUnderlyingPrice ?? lot.exitPrice ?? 0).toFixed(4)} per share. Fees are excluded.`
+      : '';
+    const lifecycleOpenNote = lot.openSource === 'LIFECYCLE' && lot.openLifecycleActivityId
+      ? lot.lifecycleUnderlyingShareDelta !== undefined && lot.lifecycleUnderlyingShareDelta < 0
+        ? `[OPTION LIFECYCLE UNDERLYING DELIVERY: ${lot.openLifecycleActivityId}] Underlying shares were sold/opened short at premium-adjusted proceeds of ${(lot.lifecycleEffectiveUnderlyingPrice ?? lot.entryPrice).toFixed(4)} per share. Fees are excluded.`
+        : `[OPTION LIFECYCLE UNDERLYING DELIVERY: ${lot.openLifecycleActivityId}] Underlying shares were acquired at the premium-adjusted basis of ${(lot.lifecycleEffectiveUnderlyingPrice ?? lot.entryPrice).toFixed(4)} per share. Fees are excluded.`
       : '';
     const notes = pendingNote
       ? (noteBase.includes(pendingNote) ? noteBase : `${noteBase} ${pendingNote}`)
-      : resolvedPendingNote && !noteBase.includes(resolvedPendingNote)
-        ? `${noteBase} ${resolvedPendingNote}`
-        : noteBase;
+      : lifecycleCloseNote && !noteBase.includes(lifecycleCloseNote)
+        ? `${noteBase} ${lifecycleCloseNote}`
+        : lifecycleOpenNote && !noteBase.includes(lifecycleOpenNote)
+          ? `${noteBase} ${lifecycleOpenNote}`
+          : resolvedPendingNote && !noteBase.includes(resolvedPendingNote)
+            ? `${noteBase} ${resolvedPendingNote}`
+            : noteBase;
 
     const nextEntry: JournalEntry = {
       id: targetId,
@@ -736,6 +958,7 @@ export function mapAlpacaOrdersToJournalEntries(
       pendingLotCount: uniquePendingReviews.length,
       pendingLots: uniquePendingReviews,
     },
+    optionLifecycleSettlementAppliedCount: appliedSettlementPreviews.length,
   };
 }
 

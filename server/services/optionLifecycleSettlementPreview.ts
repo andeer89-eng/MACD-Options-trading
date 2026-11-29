@@ -26,6 +26,8 @@ export type OptionSettlementPreviewStatus =
   | 'BROKER_SETTLEMENT_LEGS_NOT_VERIFIED'
   | 'SAME_DAY_ORDER_TIME_AMBIGUOUS'
   | 'SAME_DAY_LIFECYCLE_TIME_AMBIGUOUS'
+  | 'SAME_DAY_UNDERLYING_ORDER_AMBIGUOUS'
+  | 'SAME_DAY_UNDERLYING_LIFECYCLE_AMBIGUOUS'
   | 'OPTION_LOT_NOT_FOUND'
   | 'OPTION_LOT_QUANTITY_MISMATCH'
   | 'OPTION_LOT_PRICE_UNAVAILABLE'
@@ -113,6 +115,32 @@ function utcDate(value: string): string | null {
 
 function closeEnough(a: number, b: number): boolean {
   return Math.abs(a - b) <= QTY_TOLERANCE;
+}
+
+function hasSameDayUnderlyingExecution(
+  symbol: string,
+  date: string,
+  orders: OptionSettlementPreviewOrder[],
+  fills: OptionSettlementPreviewFill[],
+): boolean {
+  const normalizedSymbol = symbol.trim().toUpperCase();
+  const normalizedDate = dateKey(date);
+  if (!normalizedSymbol || !normalizedDate) return true;
+
+  if ((fills || []).some(fill =>
+    String(fill?.symbol || '').trim().toUpperCase() === normalizedSymbol &&
+    utcDate(String(fill?.transaction_time || '')) === normalizedDate &&
+    Number(fill?.qty) > QTY_TOLERANCE
+  )) return true;
+
+  return (orders || []).some(order => {
+    if (String(order?.symbol || '').trim().toUpperCase() !== normalizedSymbol ||
+        Number(order?.filled_qty) <= QTY_TOLERANCE) return false;
+    const filledAt = String(order?.filled_at || '');
+    const submittedAt = String(order?.submitted_at || '');
+    const timestamp = filledAt || submittedAt;
+    return utcDate(timestamp) === normalizedDate;
+  });
 }
 
 function buildOptionExecutions(
@@ -300,6 +328,15 @@ export function buildOptionLifecycleSettlementPreview(input: {
     sameDayLifecycleCount.set(key, (sameDayLifecycleCount.get(key) || 0) + 1);
   }
 
+  const sameDayUnderlyingLifecycleCount = new Map<string, number>();
+  for (const item of deliveryEvents) {
+    const underlying = item.group.settlementEvidence.optionType
+      ? item.optionSymbol.match(/^([A-Z]{1,6})/)?.[1] || ''
+      : '';
+    const key = underlying + '|' + item.date;
+    sameDayUnderlyingLifecycleCount.set(key, (sameDayUnderlyingLifecycleCount.get(key) || 0) + 1);
+  }
+
   const timeline = [
     ...executions.map(execution => ({ type: 'EXECUTION' as const, at: execution.at, execution })),
     ...deliveryEvents.map(delivery => ({ type: 'DELIVERY' as const, at: delivery.at, delivery })),
@@ -361,6 +398,19 @@ export function buildOptionLifecycleSettlementPreview(input: {
     } else if ((sameDayLifecycleCount.get(delivery.optionSymbol + '|' + delivery.date) || 0) > 1) {
       status = 'SAME_DAY_LIFECYCLE_TIME_AMBIGUOUS';
       reasons.push('MULTIPLE_DELIVERY_EVENTS_FOR_CONTRACT_ON_SAME_DATE');
+    } else if ((sameDayUnderlyingLifecycleCount.get(
+      (delivery.optionSymbol.match(/^([A-Z]{1,6})/)?.[1] || '') + '|' + delivery.date
+    ) || 0) > 1) {
+      status = 'SAME_DAY_UNDERLYING_LIFECYCLE_AMBIGUOUS';
+      reasons.push('MULTIPLE_DELIVERIES_FOR_UNDERLYING_ON_SAME_DATE');
+    } else if (hasSameDayUnderlyingExecution(
+      delivery.optionSymbol.match(/^([A-Z]{1,6})/)?.[1] || '',
+      delivery.date,
+      input.orders || [],
+      input.fills || [],
+    )) {
+      status = 'SAME_DAY_UNDERLYING_ORDER_AMBIGUOUS';
+      reasons.push('UNDERLYING_ORDER_AND_LIFECYCLE_EVENT_SHARE_DATE_WITHOUT_EXECUTION_ORDER');
     } else if (blockedContracts.has(delivery.optionSymbol)) {
       status = 'CONTRACT_HISTORY_AMBIGUOUS';
       reasons.push('EARLIER_LIFECYCLE_EVENT_FOR_CONTRACT_COULD_NOT_BE_ALLOCATED');

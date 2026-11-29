@@ -1243,7 +1243,13 @@ describe('Alpaca Paper Trading Enforcement & Proxy Routes', () => {
       assert.equal(syncResponse.status, 200);
       const syncBody = await syncResponse.json() as any;
       assert.equal(syncBody.mode, 'PAPER');
-      assert.equal(syncBody.sync.insertedCount, 8);
+      // /overview now persists the same immutable lifecycle snapshot before
+      // returning the settlement preview, so this explicit idempotent sync
+      // may report duplicates instead of new inserts.
+      assert.equal(
+        syncBody.sync.insertedCount + syncBody.sync.duplicateCount,
+        8,
+      );
       assert.equal(syncBody.sync.historyComplete, true);
       const lifecycleHistory = await fetch(`${baseUrl}/api/alpaca/option-lifecycle/events?limit=10`, {
         headers: firebaseAuthHeaders(),

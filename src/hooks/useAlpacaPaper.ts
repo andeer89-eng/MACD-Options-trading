@@ -95,6 +95,7 @@ export function syncAlpacaOverviewToLocalJournal(
         pendingLotCount: 0,
         pendingLots: [],
       },
+      optionLifecycleSettlementAppliedCount: 0,
     };
   }
 
@@ -107,7 +108,10 @@ export function syncAlpacaOverviewToLocalJournal(
     overview.fills || [],
     overview.fillHistoryComplete ?? Boolean(overview.fills?.length),
     overview.optionLifecycleActivities || [],
-    overview.optionLifecycleHistoryComplete === true
+    overview.optionLifecycleHistoryComplete === true,
+    overview.optionLifecycleSettlementPreview || [],
+    overview.optionLifecycleSettlementPreviewIntegrityVerified === true &&
+      overview.optionLifecycleSettlementPreviewHistoryComplete === true
   );
 
   // Automatically feed newly closed Alpaca lots into Active Learning Memory
@@ -135,6 +139,7 @@ export function syncAlpacaOverviewToLocalJournal(
         updatedCount: result.updatedCount,
         totalAlpacaEntries: result.totalAlpacaEntries,
         optionLifecyclePendingLots: result.optionLifecycleReview.pendingLotCount,
+        optionLifecycleSettlementsApplied: result.optionLifecycleSettlementAppliedCount,
       },
     });
 
@@ -146,6 +151,7 @@ export function syncAlpacaOverviewToLocalJournal(
             updatedCount: result.updatedCount,
             totalAlpacaEntries: result.totalAlpacaEntries,
             optionLifecyclePendingLots: result.optionLifecycleReview.pendingLotCount,
+            optionLifecycleSettlementsApplied: result.optionLifecycleSettlementAppliedCount,
           },
         })
       );
@@ -161,12 +167,17 @@ export function syncAlpacaOverviewToLocalJournal(
           );
         } else if (
           prev.status !== entry.status ||
+          prev.entryPrice !== entry.entryPrice ||
+          prev.quantity !== entry.quantity ||
           prev.exitPrice !== entry.exitPrice ||
           prev.realizedPnL !== entry.realizedPnL ||
+          prev.notes !== entry.notes ||
           prev.tags.length !== entry.tags.length
         ) {
           updateJournalEntryInFirestore(entry.id, {
             status: entry.status,
+            entryPrice: entry.entryPrice,
+            quantity: entry.quantity,
             exitPrice: entry.exitPrice,
             exitDate: entry.exitDate,
             realizedPnL: entry.realizedPnL,

@@ -261,7 +261,7 @@ export async function createJournalEntryInFirestore(entry: JournalEntry): Promis
 
 export async function updateJournalEntryInFirestore(
   entryId: string,
-  patch: Partial<Pick<JournalEntry, 'status' | 'exitPrice' | 'exitDate' | 'realizedPnL' | 'pnlPercent' | 'notes' | 'tags' | 'executionRating'>>
+  patch: Partial<Pick<JournalEntry, 'status' | 'entryPrice' | 'quantity' | 'exitPrice' | 'exitDate' | 'realizedPnL' | 'pnlPercent' | 'notes' | 'tags' | 'executionRating'>>
 ): Promise<void> {
   const user = auth.currentUser;
   if (!user) return;
@@ -269,6 +269,8 @@ export async function updateJournalEntryInFirestore(
   const path = `users/${user.uid}/journalEntries/${docId}`;
   const cleanPatch: Record<string, any> = { updatedAt: serverTimestamp() };
   if (patch.status !== undefined) cleanPatch.status = patch.status;
+  if (patch.entryPrice !== undefined) cleanPatch.entryPrice = Number(patch.entryPrice);
+  if (patch.quantity !== undefined) cleanPatch.quantity = Math.abs(Number(patch.quantity));
   if (patch.exitPrice !== undefined) cleanPatch.exitPrice = Number(patch.exitPrice);
   if (patch.exitDate !== undefined) cleanPatch.exitDate = patch.exitDate.slice(0, 10);
   if (patch.realizedPnL !== undefined) cleanPatch.realizedPnL = Number(patch.realizedPnL);
