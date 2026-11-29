@@ -100,17 +100,18 @@ export function createStockBotShadowStrategy(deps: StockBotShadowDependencies) {
     const symbolResults = new Map<string, Record<string, unknown>>();
     const marketItems = (await Promise.all(symbols.map(async (symbol) => {
       let candleAsOfMs: number | undefined;
+      let rawCandles: any[] | undefined;
       let candles: any[] = [];
       try {
         throwIfAborted();
-        const rawCandles = await deps.fetchCandles(symbol);
+        rawCandles = await deps.fetchCandles(symbol);
         throwIfAborted();
         candleAsOfMs = now();
         candles = selectClosedValidDailyCandles(rawCandles, candleAsOfMs);
         if (candles.length < 30) {
           const error = 'INSUFFICIENT_CANDLES';
           scanErrors.push({ symbol, error });
-          symbolResults.set(symbol, { symbol, status: 'ERROR', error, candleAsOfMs, candles });
+          symbolResults.set(symbol, { symbol, status: 'ERROR', error, candleAsOfMs, rawCandles, candleCount: candles.length });
           return null;
         }
         const indicators = calculateIndicators(candles);
@@ -129,7 +130,7 @@ export function createStockBotShadowStrategy(deps: StockBotShadowDependencies) {
           lastTimestamp: Number(candles[candles.length - 1].timestamp),
           candleAsOfMs,
           fetchedAtMs,
-          candles,
+          rawCandles,
         });
         return {
           symbol,
@@ -147,7 +148,8 @@ export function createStockBotShadowStrategy(deps: StockBotShadowDependencies) {
           symbol,
           status: 'ERROR',
           error: errorMessage,
-          ...(candleAsOfMs !== undefined ? { candleAsOfMs, candles } : {}),
+          ...(rawCandles !== undefined ? { rawCandles } : {}),
+          ...(candleAsOfMs !== undefined ? { candleAsOfMs } : {}),
         });
         return null;
       }
