@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { runBacktest } from './backtestEngine.ts';
-import { runWalkForwardOptimization } from './walkForwardOptimizer.ts';
+import { runRollingWalkForwardOptimization, runWalkForwardOptimization } from './walkForwardOptimizer.ts';
 import type { BacktestConfig } from './backtestEngine.ts';
 import type { Candle } from './trullasStrategy.ts';
 
