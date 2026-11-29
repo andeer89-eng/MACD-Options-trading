@@ -239,3 +239,47 @@ test('walk-forward refuses duplicate candidate IDs and returns no OOS run when v
   assert.equal(report.outOfSample.status, 'NOT_EVALUATED');
   assert.equal(report.outOfSample.summary, null);
 });
+
+
+test('walk-forward rejects candidate overrides to capital, risk and execution-cost assumptions', () => {
+  const candles = createCandles(240);
+  const fold = {
+    train: { startIndex: 50, endIndex: 90 },
+    validation: { startIndex: 136, endIndex: 160 },
+    outOfSample: { startIndex: 206, endIndex: 239 },
+    embargoBars: 45,
+  };
+  assert.throws(() => runWalkForwardOptimization({
+    candles,
+    baseConfig,
+    candidates: [{
+      id: 'risk-override',
+      parameters: { riskPerTradePct: 25 } as any,
+    }],
+    fold,
+    options: { minimumClosedTrades: 0 },
+  }), /non-optimizable/);
+});
+
+test('walk-forward rejects non-integer or out-of-range evaluation controls', () => {
+  const candles = createCandles(240);
+  const fold = {
+    train: { startIndex: 50, endIndex: 90 },
+    validation: { startIndex: 136, endIndex: 160 },
+    outOfSample: { startIndex: 206, endIndex: 239 },
+    embargoBars: 45,
+  };
+  const candidates = [{ id: 'ttm', parameters: {} }];
+  assert.throws(() => runWalkForwardOptimization({
+    candles, baseConfig, candidates, fold,
+    options: { warmupBars: Number.NaN },
+  }), /warmupBars must be an integer/);
+  assert.throws(() => runWalkForwardOptimization({
+    candles, baseConfig, candidates, fold,
+    options: { minimumClosedTrades: -1 },
+  }), /minimumClosedTrades must be an integer/);
+  assert.throws(() => runWalkForwardOptimization({
+    candles, baseConfig, candidates, fold,
+    options: { validationShortlistSize: 0 },
+  }), /validationShortlistSize must be an integer/);
+});
