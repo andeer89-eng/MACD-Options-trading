@@ -841,7 +841,32 @@ describe('Alpaca Paper Trading Enforcement & Proxy Routes', () => {
       const expectedVersion = ((await currentPortfolio.json()) as any).state.version;
       const save = await fetch(`${baseUrl}/api/alpaca/bot/portfolio/STOCK`, {
         method: 'PUT', headers,
-        body: JSON.stringify({ expectedVersion, portfolio: { maxOpenPositions: 3, isAutoPilotActive: true } }),
+        body: JSON.stringify({
+          expectedVersion,
+          portfolio: {
+            maxOpenPositions: 3,
+            isAutoPilotActive: true,
+            activeMemory: {
+              version: '2.0.0',
+              episodes: [],
+              learnedRules: ['Prefer high-quality bullish triple setups'],
+              setupWeights: {
+                'BULLISH TRIPLE': {
+                  tradesCount: 0, winsCount: 0, lossesCount: 0, winRate: 0,
+                  totalPnL: 0, currentWeightMultiplier: 0.9, confidenceRating: 'MODERATE',
+                },
+              },
+              symbolStats: { AAPL: { wins: 3, losses: 1, winRate: 75, weightMultiplier: 0.92 } },
+              regimeStats: {},
+              ingestedLotIds: [],
+              calibratedMinQualityScore: 72,
+              calibratedAtrStopMultiple: 1.3,
+              riskMultiplier: 0.85,
+              learningIterations: 4,
+              lastUpdated: '2026-11-29T06:00:00.000Z',
+            },
+          },
+        }),
       });
       assert.equal(save.status, 200);
 
@@ -869,6 +894,8 @@ describe('Alpaca Paper Trading Enforcement & Proxy Routes', () => {
       const stockReplayBody = await stockReplay.json() as any;
       assert.equal(stockReplayBody.integrity.verified, true);
       assert.equal(stockReplayBody.inputSnapshot.config.maxOpenPositions, 3);
+      assert.equal(stockReplayBody.inputSnapshot.config.activeMemory.riskMultiplier, 0.85);
+      assert.equal(stockReplayBody.inputSnapshot.config.activeMemory.symbolStats.AAPL.weightMultiplier, 0.92);
       assert.equal(stockReplayBody.inputSnapshot.strategyVersion, 'SERVER_STOCK_SHADOW_V3');
       const verifiedStockReplay = await fetch(`${baseUrl}/api/alpaca/bot/cycles/STOCK/shadow/${body.journal.runId}/replay/verify`, { headers });
       assert.equal(verifiedStockReplay.status, 200);
