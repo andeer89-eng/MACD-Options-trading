@@ -82,11 +82,42 @@ export function createAlpacaRouter(
       }
 
       try {
-        const [ledgerHistory, syncHistory] = await Promise.all([
-          executionLedger.listAllOptionLifecycleActivities(ownerId, { maxPages: 100, maxRecords: 50_000 }),
-          executionLedger.listOptionLifecycleSyncRuns(ownerId, { limit: 1 }),
-        ]);
-        const latestSync = syncHistory.syncRuns[0] || null;
+        if (typeof executionLedger.recordOptionLifecycleActivities !== 'function') {
+          throw new Error('Persistent OPTION lifecycle ingestion is unavailable.');
+        }
+
+        // Reuse the broker snapshot already fetched for /overview. This keeps
+        // the UI poll from fetching Alpaca a second time and ensures the
+        // immutable lifecycle ledger is populated before building a preview.
+        let syncHistory = await executionLedger.listOptionLifecycleSyncRuns(ownerId, { limit: 1 });
+        let latestSync = syncHistory.syncRuns[0] || null;
+        const latestSyncAt = latestSync ? Date.parse(String(latestSync.fetchedAt || '')) : NaN;
+        const currentHistoryComplete = overview.optionLifecycleHistoryComplete === true;
+        const syncAgeMs = Number.isFinite(latestSyncAt)
+          ? Date.parse(overview.fetchedAt) - latestSyncAt
+          : Number.POSITIVE_INFINITY;
+        const shouldRefreshLifecycleLedger = !latestSync ||
+          !Number.isFinite(syncAgeMs) ||
+          syncAgeMs < -60_000 ||
+          syncAgeMs > 5 * 60_000 ||
+          latestSync.historyComplete !== currentHistoryComplete;
+
+        if (shouldRefreshLifecycleLedger) {
+          await executionLedger.recordOptionLifecycleActivities({
+            ownerId,
+            activities: overview.optionLifecycleActivities || [],
+            fetchedAt: overview.fetchedAt,
+            historyComplete: currentHistoryComplete,
+            historyError: overview.optionLifecycleHistoryError,
+          });
+          syncHistory = await executionLedger.listOptionLifecycleSyncRuns(ownerId, { limit: 1 });
+          latestSync = syncHistory.syncRuns[0] || null;
+        }
+
+        const ledgerHistory = await executionLedger.listAllOptionLifecycleActivities(
+          ownerId,
+          { maxPages: 100, maxRecords: 50_000 },
+        );
         const audit = buildOptionLifecycleAudit({
           ownerId,
           events: ledgerHistory.events as any[],
