@@ -471,6 +471,10 @@ test('bot decision recording is idempotent and rejects cross-asset or malformed 
     (error: any) => error.code === 'INVALID_BOT_DECISION');
   assert.throws(() => journal.recordBotDecision({ ...stockBotDecision('bad-entry'), quantity: 0 }),
     (error: any) => error.code === 'INVALID_BOT_DECISION');
+  assert.throws(() => journal.recordBotDecision({
+    ...stockBotDecision('risk-vetoed-entry'),
+    risk: { status: 'HALTED', allowNewEntries: false, equity: 100_000, reasons: ['DAILY_LOSS_LIMIT'] },
+  }), (error: any) => error.code === 'INVALID_BOT_DECISION');
   const collisionInput = stockBotDecision('id-collision');
   journal.recordBotDecision(collisionInput);
   assert.throws(() => journal.recordBotDecision({ ...collisionInput, symbol: 'MSFT' }),
