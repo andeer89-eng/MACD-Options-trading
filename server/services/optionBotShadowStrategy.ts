@@ -6,6 +6,7 @@ import { analyzeTradingWarzSetup, type CandleOHLC } from '../../src/utils/tradin
 import { analyzeMarketStructuralContext } from '../../src/utils/marketStructuralContext.ts';
 import type { Candle } from '../../src/utils/trullasStrategy.ts';
 import { selectClosedValidDailyCandles } from './stockBotShadowStrategy.ts';
+import { resolveOptionsTargetDeltaPolicy } from '../../src/utils/optionsDeltaPolicy.ts';
 import {
   validateShortPutEntryQuote,
 } from './optionQuotePolicy.ts';
@@ -24,6 +25,11 @@ export interface OptionBotShadowPortfolio {
   maxOpenPositions?: number;
   symbols?: string[];
   tradingWarzStrictFilter?: boolean;
+  activeMemory?: {
+    calibratedMaxDelta?: number;
+    learningIterations?: number;
+    lastUpdated?: string;
+  } | null;
 }
 
 export interface OptionBotShadowDependencies {
@@ -194,7 +200,11 @@ export function createOptionBotShadowStrategy(deps: OptionBotShadowDependencies)
       });
     }
 
-    const targetDelta = Math.max(0.08, Math.min(0.16, Number(portfolio.targetDelta) || 0.12));
+    const deltaPolicy = resolveOptionsTargetDeltaPolicy(
+      portfolio.targetDelta,
+      portfolio.activeMemory?.calibratedMaxDelta,
+    );
+    const targetDelta = deltaPolicy.effectiveTargetDelta;
     const minDte = Math.max(5, Math.min(60, Math.floor(Number(portfolio.minDte) || 5)));
     const maxOpenPositions = Math.max(1, Math.min(10, Math.floor(Number(portfolio.maxOpenPositions) || 2)));
     const profitTakePercent = Math.max(10, Math.min(95, Number(portfolio.profitTakePercent) || 75));
@@ -479,7 +489,19 @@ export function createOptionBotShadowStrategy(deps: OptionBotShadowDependencies)
     const capturedAt = new Date(completedAt).toISOString();
     const configInput = {
       underlyings,
-      targetDelta,
+      targetDelta: deltaPolicy.configuredTargetDelta,
+      effectiveTargetDelta: deltaPolicy.effectiveTargetDelta,
+      activeMemory: deltaPolicy.calibratedMaxDelta === null
+        ? null
+        : {
+            calibratedMaxDelta: deltaPolicy.calibratedMaxDelta,
+            learningIterations: Number.isFinite(Number(portfolio.activeMemory?.learningIterations))
+              ? Math.max(0, Math.floor(Number(portfolio.activeMemory?.learningIterations)))
+              : 0,
+            lastUpdated: typeof portfolio.activeMemory?.lastUpdated === 'string'
+              ? portfolio.activeMemory.lastUpdated.slice(0, 40)
+              : null,
+          },
       minDte,
       maxDte: minDte + 14,
       maxOpenPositions,
@@ -544,6 +566,9 @@ export function createOptionBotShadowStrategy(deps: OptionBotShadowDependencies)
         openSlots,
         optionsApprovalLevel: optionsLevel,
         profitTakePercent,
+        configuredTargetDelta: deltaPolicy.configuredTargetDelta,
+        effectiveTargetDelta: deltaPolicy.effectiveTargetDelta,
+        calibratedMaxDelta: deltaPolicy.calibratedMaxDelta,
       },
       risk: {
         status: risk.status,
