@@ -271,3 +271,77 @@ test('filterActiveDivergences excludes stopped-out bearish, TP2-completed bullis
   );
 });
 
+test('detectDivergences is prefix-invariant at each setup confirmation timestamp', () => {
+  const baseTime = Date.UTC(2026, 0, 1);
+  const pivotLows = new Map<number, number>([[10, 90], [20, 85], [30, 80]]);
+  const pivotMacd = new Map<number, number>([[10, -3], [20, -2], [30, -1]]);
+  const indicatorPoints = Array.from({ length: 60 }, (_, index) => {
+    const low = pivotLows.get(index) ?? (100 + index * 0.05);
+    const close = low + 5;
+    const timestamp = baseTime + index * 60_000;
+    const macd = index === 32 ? 0.5 : index === 59 ? -0.5 : (pivotMacd.get(index) ?? 0);
+    return {
+      candle: {
+        timestamp,
+        dateStr: new Date(timestamp).toISOString().slice(0, 10),
+        open: close - 0.25,
+        high: low + 10,
+        low,
+        close,
+        volume: 2_000 - index,
+      },
+      ema12: close,
+      ema26: close,
+      macd,
+      signal: 0,
+      histogram: macd,
+      rsi: index === 10 ? 30 : index === 20 ? 35 : index === 30 ? 40 : 50,
+    };
+  });
+
+  const lookback = 2;
+  const fullSeriesSetups = detectDivergences('PREFIX', '1m', indicatorPoints, lookback);
+  assert.ok(fullSeriesSetups.length > 0, 'Fixture must produce at least one divergence setup');
+
+  const decisionSignature = (setups: DivergenceSetup[]) => setups
+    .map((setup) => ({
+      id: setup.id,
+      type: setup.type,
+      qualityScore: setup.qualityScore,
+      points: setup.points.map((point) => point.timestamp),
+      confirmationTimestamp: setup.confirmationTimestamp,
+      confirmationPrice: setup.confirmationPrice,
+      triggerPrice: setup.triggerPrice,
+      stopLoss: setup.stopLoss,
+      targets: setup.targets,
+      riskRewardRatio: setup.riskRewardRatio,
+      confluenceChecks: setup.confluenceChecks,
+    }))
+    .sort((a, b) => a.id.localeCompare(b.id));
+
+  for (let endIndex = 25; endIndex < indicatorPoints.length; endIndex++) {
+    const prefixSetups = detectDivergences(
+      'PREFIX',
+      '1m',
+      indicatorPoints.slice(0, endIndex + 1),
+      lookback,
+    );
+    const asOfTimestamp = indicatorPoints[endIndex].candle.timestamp;
+    const fullSeriesAsOf = fullSeriesSetups.filter(
+      (setup) => typeof setup.confirmationTimestamp === 'number' &&
+        setup.confirmationTimestamp <= asOfTimestamp,
+    );
+    assert.deepEqual(
+      decisionSignature(prefixSetups),
+      decisionSignature(fullSeriesAsOf),
+      `Historical decisions changed when bars after index ${endIndex} were appended`,
+    );
+  }
+
+  const triple = fullSeriesSetups.find((setup) => setup.type === 'BULLISH_TRIPLE');
+  assert.ok(triple, 'Fixture must produce the expected bullish triple divergence');
+  assert.equal(triple.confirmationTimestamp, indicatorPoints[32].candle.timestamp);
+  assert.equal(triple.confirmationPrice, indicatorPoints[32].candle.close);
+  assert.equal(triple.confluenceChecks.macdCrossConfirmed, true);
+  assert.equal(indicatorPoints[59].macd >= indicatorPoints[59].signal, false);
+});
