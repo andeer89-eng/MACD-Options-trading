@@ -144,6 +144,9 @@ export function buildPositionReconciliation(input: PositionReconciliationInput) 
   let lifecycleCashSettlementDelta = 0;
   let lifecycleCorporateActionCashDelta = 0;
   let lifecycleUnderlyingShareDelta = 0;
+  let lifecycleOptionContractEventCount = 0;
+  let lifecycleCashSettlementCount = 0;
+  let lifecycleCorporateActionCount = 0;
 
   if (input.optionLifecycle && lifecycleEvidence.eligible) {
     const unique = new Map<string, PositionReconciliationLifecycleActivity>();
@@ -183,8 +186,15 @@ export function buildPositionReconciliation(input: PositionReconciliationInput) 
       lifecycleActivityCount++;
       lifecycleCashDelta += Number(event.netAmount);
       const type = String(event.activityType).toUpperCase();
-      if (type === 'OPCSH') lifecycleCashSettlementDelta += Number(event.netAmount);
-      if (type === 'OPCA') lifecycleCorporateActionCashDelta += Number(event.netAmount);
+      if (['OPASN', 'OPEXC', 'OPEXP'].includes(type)) lifecycleOptionContractEventCount++;
+      if (type === 'OPCSH') {
+        lifecycleCashSettlementCount++;
+        lifecycleCashSettlementDelta += Number(event.netAmount);
+      }
+      if (type === 'OPCA') {
+        lifecycleCorporateActionCount++;
+        lifecycleCorporateActionCashDelta += Number(event.netAmount);
+      }
       const rows = groups.get(event.activityId) || [];
       rows.push(event);
       groups.set(event.activityId, rows);
@@ -194,9 +204,10 @@ export function buildPositionReconciliation(input: PositionReconciliationInput) 
       const assignments = rows.filter(row => String(row.activityType).toUpperCase() === 'OPASN');
       const exercises = rows.filter(row => String(row.activityType).toUpperCase() === 'OPEXC');
       const underlyingTrades = rows.filter(row => String(row.activityType).toUpperCase() === 'OPTRD');
+      const physicalLifecycleEvents = [...assignments, ...exercises];
       const isUnambiguousPhysicalLifecycle =
-        assignments.length + exercises.length === 1 &&
-        !(assignments.length > 0 && exercises.length > 0);
+        physicalLifecycleEvents.length === 1 &&
+        physicalLifecycleEvents.every(event => String(event.status || '').trim().toLowerCase() === 'executed');
 
       if ((assignments.length > 0 || exercises.length > 0) && underlyingTrades.length === 0) {
         lifecyclePendingGroupCount++;
@@ -316,8 +327,13 @@ export function buildPositionReconciliation(input: PositionReconciliationInput) 
       cashSettlementDelta: Number(lifecycleCashSettlementDelta.toFixed(2)),
       corporateActionCashDelta: Number(lifecycleCorporateActionCashDelta.toFixed(2)),
       totalObservedCashDelta: Number(lifecycleCashDelta.toFixed(2)),
-      requiresFollowUp: lifecyclePendingGroupCount > 0 ||
-        lifecycleUnpairedTradeCount > 0 || lifecycleNonStandardDeliverableCount > 0,
+      optionContractEventCount: lifecycleOptionContractEventCount,
+      cashSettlementEventCount: lifecycleCashSettlementCount,
+      corporateActionEventCount: lifecycleCorporateActionCount,
+      requiresFollowUp: Boolean(input.optionLifecycle && !lifecycleEvidence.eligible) ||
+        lifecyclePendingGroupCount > 0 || lifecycleUnpairedTradeCount > 0 ||
+        lifecycleNonStandardDeliverableCount > 0 || lifecycleOptionContractEventCount > 0 ||
+        lifecycleCashSettlementCount > 0 || lifecycleCorporateActionCount > 0,
     },
     interpretation: 'Broker position quantities are compared with application order fills and, when the complete option-lifecycle source and local history are fresh, broker-reported executed OPTRD underlying-share movements. Lifecycle OPTRD rows are de-duplicated against order fills by activity ID and symbol. Cash deltas are evidence only, not a cash-balance reconciliation or realized P&L posting. Adjusted contract deliverables, option contract position effects, opening holdings, transfers, and corporate actions may still require follow-up.',
   };
