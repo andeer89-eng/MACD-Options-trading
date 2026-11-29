@@ -119,6 +119,7 @@ export const OptionsAutomatedPortfolioManager: React.FC<OptionsAutomatedPortfoli
   const [serverShadowResult, setServerShadowResult] = useState<any | null>(null);
   const [serverShadowError, setServerShadowError] = useState<string | null>(null);
   const [browserParityRun, setBrowserParityRun] = useState<{ status: string; inputDigest?: string; candidates?: any[] } | null>(null);
+  const [browserParitySnapshot, setBrowserParitySnapshot] = useState<{ startedAt: string; snapshot: any; run: { status: string; inputDigest?: string; candidates?: any[] } } | null>(null);
   const [optionParityReport, setOptionParityReport] = useState<OptionDecisionParityReport | null>(null);
 
   const isAlpacaConnected = Boolean(overview?.configured && overview?.account);
