@@ -51,7 +51,7 @@ export interface CreateAppOptions extends MarketDataServiceOptions {
 
 export async function createApp(options: CreateAppOptions = {}): Promise<{ app: Express; startBackgroundWorkers: () => void }> {
   const app = express();
-  app.use(express.json());
+  app.use(express.json({ limit: '2mb' }));
 
   const marketData = createMarketDataService({
     fetchYahooDataOverride: options.fetchYahooDataOverride,
