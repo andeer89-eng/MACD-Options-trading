@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { runTradeSequenceRobustness } from './tradeSequenceRobustness.ts';
+import { runBacktestTradeSequenceRobustness, runTradeSequenceRobustness } from './tradeSequenceRobustness.ts';
+import type { BacktestResult } from './backtestEngine.ts';
 
 const sampleTradePnls = Array.from({ length: 60 }, (_, index) => {
   if (index % 10 === 0) return -180;
@@ -135,4 +136,23 @@ test('trade-sequence robustness rejects malformed data and excessive computation
     initialBalance: 10_000,
     options: { iterations: 10_000 },
   }), /computation limit/);
+});
+test('backtest adapter excludes open end-of-window positions and uses the backtest starting balance', () => {
+  const mockBacktest = {
+    config: { initialBalance: 12_500 },
+    trades: [
+      { status: 'win', netPnl: 125 },
+      { status: 'loss', netPnl: -50 },
+      { status: 'open', netPnl: 900 },
+    ],
+  } as unknown as Pick<BacktestResult, 'config' | 'trades'>;
+
+  const report = runBacktestTradeSequenceRobustness({
+    backtestResult: mockBacktest,
+    options: { iterations: 100, randomSeed: 12 },
+  });
+
+  assert.equal(report.sample.initialBalance, 12_500);
+  assert.equal(report.sample.closedTradeCount, 2);
+  assert.equal(report.sample.totalHistoricalNetPnl, 75);
 });
