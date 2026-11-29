@@ -590,6 +590,10 @@ export const AutomatedPortfolioManager: React.FC<AutomatedPortfolioManagerProps>
           'AAPL', 'NVDA', 'MSFT', 'AMZN', 'GOOGL', 'META', 'TSLA', 'JPM', 'LLY', 'XOM', 'SPY', 'AMD', 'AVGO',
         ])].slice(0, 50),
         queuedCandidates: loadBotCandidateQueue().slice(0, 50),
+        // The server STOCK selector applies the same active-learning memory as the browser.
+        // Persist the latest ref-backed state so the shadow decision is not evaluated
+        // with a neutral/default memory when the browser has a learned profile.
+        activeMemory: accountRef.current.activeMemory || loadActiveMemoryState(),
       };
       const stored = await fetchJsonSafe<{ state?: { version?: number } }>(
         '/api/alpaca/bot/portfolio/STOCK',
