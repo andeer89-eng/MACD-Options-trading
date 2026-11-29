@@ -75,3 +75,10 @@ The current browser OPTION entry selector and server shadow V3 use the same `res
 ## Active Memory exit threshold
 
 The browser OPTION cycle and shadow V3 also apply `calibratedProfitTakePct` as an upper ceiling on the configured profit-take threshold. The lower effective percentage can only propose/trigger a sooner close of an existing short put; it cannot delay an exit. The bounded policy summary now persists both calibrated caps, together with learning iteration count and update timestamp. The current memory-recalculation routine sets `calibratedProfitTakePct` to a fixed 75%; applying it closes earlier when the user-selected threshold is higher. A data-driven profit-take calibration rule remains future work. OPTION V3 includes configured/effective values in its result, manifest, and replay snapshot. OPTION V2 historical replay remains unchanged.
+
+
+## Browser/server parity comparator (Wave 2 increment)
+
+The first parity primitive is available in `src/utils/optionsDecisionParity.ts`. It compares normalized OPTION candidate identities (underlying, OCC symbol, strike, expiration), reports browser-only/server-only candidates, detects duplicate keys, and refuses to claim parity unless both runs are evaluated and carry the same valid SHA-256 digest for their complete decision inputs. Missing or unequal input digests produce `INCOMPARABLE`, not a misleading strategy mismatch. The comparator is pure and has no broker side effects.
+
+This is deliberately a parity primitive, not yet an end-to-end parity workflow: the browser cycle must next persist a canonical digest for its actual decision inputs and expose its candidate set before the live order-routing loop. Until that instrumentation is implemented and validated, no browser/server parity claim should be made and the server shadow remains read-only.
