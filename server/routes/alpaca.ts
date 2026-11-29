@@ -60,6 +60,15 @@ export function createAlpacaRouter(
     try {
       const overview = await alpaca.getOverview();
       const ownerId = (req as Request & { alpacaUid?: string }).alpacaUid || '';
+      if (!overview.configured || overview.mode !== 'PAPER' || overview.paperViolation || !overview.account) {
+        res.json({
+          ...overview,
+          optionLifecycleSettlementPreview: [],
+          optionLifecycleSettlementPreviewIntegrityVerified: false,
+          optionLifecycleSettlementPreviewHistoryComplete: false,
+        });
+        return;
+      }
       if (!ownerId || !executionLedger ||
           typeof executionLedger.listAllOptionLifecycleActivities !== 'function' ||
           typeof executionLedger.listOptionLifecycleSyncRuns !== 'function') {
