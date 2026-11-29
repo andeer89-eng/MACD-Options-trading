@@ -15,7 +15,7 @@ const event = (overrides: Record<string, unknown>) => ({
   ...overrides,
 });
 
-test('pairs assignment and underlying OPTRD rows sharing one broker activity ID', () => {
+test('pairs short call assignment with executed underlying sale and keeps accounting pending', () => {
   const [group] = classifyOptionLifecycleActivities([
     event({ qty: 2 }),
     event({
@@ -31,11 +31,37 @@ test('pairs assignment and underlying OPTRD rows sharing one broker activity ID'
   assert.equal(group.underlyingShareDelta, -200);
   assert.equal(group.cashDelta, 30_000);
   assert.equal(group.standardMultiplierCheck, 'MATCH');
-  assert.equal(group.requiresFollowUp, false);
+  assert.equal(group.requiresFollowUp, true);
   assert.equal(group.accountingApplied, false);
+  assert.equal(group.settlementEvidence.status, 'BROKER_LEGS_MATCHED');
+  assert.equal(group.settlementEvidence.optionType, 'CALL');
+  assert.equal(group.settlementEvidence.optionPositionSide, 'SHORT');
+  assert.equal(group.settlementEvidence.underlyingAction, 'SELL');
+  assert.equal(group.settlementEvidence.expectedUnderlyingShareDelta, -200);
+  assert.equal(group.settlementEvidence.expectedUnderlyingCashDelta, 30_000);
+  assert.equal(group.settlementEvidence.cashDeltaMatches, true);
+  assert.equal(group.settlementEvidence.premiumTransferStatus, 'NOT_COMPUTED_FIFO_OPTION_LOT_REQUIRED');
 });
 
-test('pairs exercise and underlying purchase rows without synthesizing a fill', () => {
+test('pairs short put assignment with executed underlying purchase', () => {
+  const [group] = classifyOptionLifecycleActivities([
+    event({ symbol: 'AAPL261218P00150000', qty: 1 }),
+    event({
+      activityType: 'OPTRD',
+      symbol: 'AAPL',
+      qty: 100,
+      netAmount: -15_000,
+      price: 150,
+    }),
+  ]);
+  assert.equal(group.classification, 'ASSIGNMENT_WITH_UNDERLYING_TRADE');
+  assert.equal(group.settlementEvidence.optionType, 'PUT');
+  assert.equal(group.settlementEvidence.underlyingAction, 'BUY');
+  assert.equal(group.settlementEvidence.expectedUnderlyingShareDelta, 100);
+  assert.equal(group.settlementEvidence.status, 'BROKER_LEGS_MATCHED');
+});
+
+test('pairs long call exercise with executed underlying purchase', () => {
   const [group] = classifyOptionLifecycleActivities([
     event({ activityType: 'OPEXC', qty: -2 }),
     event({
@@ -50,7 +76,27 @@ test('pairs exercise and underlying purchase rows without synthesizing a fill', 
   assert.equal(group.underlyingShareDelta, 200);
   assert.equal(group.cashDelta, -30_000);
   assert.equal(group.standardMultiplierCheck, 'MATCH');
-  assert.equal(group.accountingApplied, false);
+  assert.equal(group.requiresFollowUp, true);
+  assert.equal(group.settlementEvidence.status, 'BROKER_LEGS_MATCHED');
+  assert.equal(group.settlementEvidence.optionPositionSide, 'LONG');
+  assert.equal(group.settlementEvidence.underlyingAction, 'BUY');
+});
+
+test('pairs long put exercise with executed underlying sale', () => {
+  const [group] = classifyOptionLifecycleActivities([
+    event({ activityType: 'OPEXC', symbol: 'AAPL261218P00150000', qty: -1 }),
+    event({
+      activityType: 'OPTRD',
+      symbol: 'AAPL',
+      qty: -100,
+      netAmount: 15_000,
+      price: 150,
+    }),
+  ]);
+  assert.equal(group.settlementEvidence.optionType, 'PUT');
+  assert.equal(group.settlementEvidence.underlyingAction, 'SELL');
+  assert.equal(group.settlementEvidence.expectedUnderlyingShareDelta, -100);
+  assert.equal(group.settlementEvidence.status, 'BROKER_LEGS_MATCHED');
 });
 
 test('marks assignment without its paired OPTRD as pending follow-up', () => {
@@ -58,15 +104,52 @@ test('marks assignment without its paired OPTRD as pending follow-up', () => {
   assert.equal(group.classification, 'PENDING_UNDERLYING_TRADE');
   assert.equal(group.requiresFollowUp, true);
   assert.equal(group.underlyingShareDelta, 0);
+  assert.equal(group.settlementEvidence.status, 'REVIEW_REQUIRED');
+  assert.ok(group.settlementEvidence.reasons.includes('PAIRED_OPTRD_MISSING'));
 });
 
-test('classifies OTM expiry without treating it as a delivery', () => {
+test('flags a wrong underlying, share direction, strike price, or cash delta for review', () => {
+  const [group] = classifyOptionLifecycleActivities([
+    event({ qty: 1 }),
+    event({
+      activityType: 'OPTRD',
+      symbol: 'MSFT',
+      qty: 100,
+      netAmount: -14_900,
+      price: 149,
+    }),
+  ]);
+  assert.equal(group.settlementEvidence.status, 'REVIEW_REQUIRED');
+  assert.ok(group.settlementEvidence.reasons.includes('UNDERLYING_SYMBOL_MISMATCH'));
+  assert.ok(group.settlementEvidence.reasons.includes('UNDERLYING_SHARE_DELTA_MISMATCH'));
+  assert.ok(group.settlementEvidence.reasons.includes('UNDERLYING_PRICE_DOES_NOT_MATCH_STRIKE'));
+});
+
+test('flags non-standard or adjusted share quantities rather than normalizing to 100x', () => {
+  const [group] = classifyOptionLifecycleActivities([
+    event({ qty: 1 }),
+    event({
+      activityType: 'OPTRD',
+      symbol: 'AAPL',
+      qty: -150,
+      netAmount: 22_500,
+      price: 150,
+    }),
+  ]);
+  assert.equal(group.standardMultiplierCheck, 'DIFFERENT_OR_NONSTANDARD');
+  assert.equal(group.settlementEvidence.status, 'REVIEW_REQUIRED');
+  assert.ok(group.settlementEvidence.reasons.includes('UNDERLYING_SHARE_DELTA_MISMATCH'));
+  assert.equal(group.settlementEvidence.reportedUnderlyingShareDelta, -150);
+});
+
+test('classifies OTM expiry without treating it as a delivery and keeps its lot in follow-up', () => {
   const [group] = classifyOptionLifecycleActivities([
     event({ activityType: 'OPEXP', qty: -1 }),
   ]);
   assert.equal(group.classification, 'EXPIRED_WITHOUT_DELIVERY');
-  assert.equal(group.requiresFollowUp, false);
+  assert.equal(group.requiresFollowUp, true);
   assert.equal(group.underlyingShareDelta, 0);
+  assert.equal(group.settlementEvidence.status, 'NOT_APPLICABLE');
 });
 
 test('pairs OPCA remove/add siblings with the same ID and subtype', () => {
@@ -89,6 +172,7 @@ test('pairs OPCA remove/add siblings with the same ID and subtype', () => {
   assert.equal(group.classification, 'CORPORATE_ACTION_REPLACEMENT');
   assert.equal(group.corporateActions.length, 2);
   assert.equal(group.cashDelta, 0);
+  assert.equal(group.requiresFollowUp, true);
   assert.equal(group.accountingApplied, false);
 });
 
@@ -105,11 +189,12 @@ test('retains OPCSH cash settlement even when no symbol is supplied', () => {
   assert.equal(group.classification, 'CASH_SETTLEMENT');
   assert.equal(group.cashDelta, -115.88);
   assert.equal(group.underlyingShareDelta, 0);
+  assert.equal(group.requiresFollowUp, true);
 });
 
 test('flags an underlying trade without its option lifecycle sibling', () => {
   const [group] = classifyOptionLifecycleActivities([
-    event({ activityType: 'OPTRD', symbol: 'AAPL', qty: 100, netAmount: -15_000 }),
+    event({ activityType: 'OPTRD', symbol: 'AAPL', qty: 100, netAmount: -15_000, price: 150 }),
   ]);
   assert.equal(group.classification, 'UNDERLYING_TRADE_ONLY');
   assert.equal(group.requiresFollowUp, true);
