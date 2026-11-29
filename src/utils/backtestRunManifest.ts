@@ -276,6 +276,8 @@ function validateManifestShape(manifest: BacktestRunManifest): boolean {
       !manifest.dataProvenance ||
       !manifest.strategy ||
       !manifest.simulator ||
+      !manifest.costModel ||
+      typeof manifest.costModel !== 'object' ||
       !Number.isInteger(manifest.candleCount) ||
       manifest.candleCount < 1) return false;
 
@@ -325,13 +327,27 @@ export async function createBacktestRunManifest(
   if (!Array.isArray(result.trades) || result.trades.length > MAX_MANIFEST_TRADES) {
     throw new Error(`Backtest manifest trade ledger must contain no more than ${MAX_MANIFEST_TRADES} rows.`);
   }
+  if (String(result.config.symbol || '').trim().toUpperCase() !== symbol ||
+      result.config.timeframe !== result.timeframe) {
+    throw new Error('Backtest manifest result identity does not match the strategy configuration identity.');
+  }
 
   const dataProvenance = validateDataProvenance(input.dataProvenance);
   const marketUniverse = normalizeUniverse(input.marketUniverse, symbol);
+  const lastCandleAt = new Date(result.candles[result.candles.length - 1].timestamp).toISOString();
+  if (dataProvenance.lastBarAt !== lastCandleAt) {
+    throw new Error('Backtest manifest data-provenance lastBarAt must match the final candle timestamp exactly.');
+  }
   const mode = result.config.strategyMode || 'trullas_divergence';
+  if (!['trullas_divergence', 'ttm_squeeze_stack', 'stacked_ema_pullback'].includes(mode)) {
+    throw new Error('Backtest manifest strategy mode is unsupported.');
+  }
   const costModel = result.config.costModel;
-  if (!costModel || !Number.isInteger(costModel.version) || costModel.version < 1) {
-    throw new Error('Backtest manifest requires a resolved, versioned cost model in the backtest configuration.');
+  if (!costModel || !Number.isInteger(costModel.version) || costModel.version < 1 ||
+      ![costModel.entryCostBps, costModel.exitCostBps,
+        costModel.commissionPerShare, costModel.minimumCommissionPerOrder]
+        .every(value => typeof value === 'number' && Number.isFinite(value) && value >= 0)) {
+    throw new Error('Backtest manifest requires a resolved, finite, versioned cost model in the backtest configuration.');
   }
 
   const strategyDefinition = {
