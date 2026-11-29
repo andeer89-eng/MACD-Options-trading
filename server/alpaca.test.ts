@@ -2,6 +2,8 @@ import { after, before, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import { generateKeyPairSync, sign as signJwt } from 'node:crypto';
+import { digestShadowInput } from './services/shadowInputManifest.ts';
+import { createStockBotShadowStrategy } from './services/stockBotShadowStrategy.ts';
 import { createApp } from '../server.ts';
 import { ExecutionLedgerConflictError } from './services/executionLedger.ts';
 import type { Candle } from '../src/utils/trullasStrategy.ts';
@@ -196,6 +198,47 @@ describe('Alpaca Paper Trading Enforcement & Proxy Routes', () => {
     let baseUrl = '';
 
     before(async () => {
+      const stockShadowNow = Date.parse('2026-11-28T12:00:00.000Z');
+      const stockShadowStrategy = createStockBotShadowStrategy({
+        getOverview: async () => ({
+          configured: true,
+          mode: 'PAPER',
+          fetchedAt: new Date(stockShadowNow).toISOString(),
+          account: {
+            id: 'paper-shadow-account',
+            account_number: 'PA-SHADOW-TEST',
+            status: 'ACTIVE',
+            currency: 'USD',
+            cash: 300_000,
+            buying_power: 600_000,
+            options_buying_power: 0,
+            options_approved_level: 0,
+            equity: 300_000,
+            last_equity: 300_000,
+            day_pnl: 0,
+            day_pnl_pct: 0,
+            pattern_day_trader: false,
+            trading_blocked: false,
+            account_blocked: false,
+            trade_suspended_by_user: false,
+          },
+          positions: [],
+          equityPositions: [],
+          optionPositions: [],
+          orders: [],
+          fills: [],
+          portfolioHistory: [
+            { timestamp: Math.floor((stockShadowNow - 31 * 86_400_000) / 1000), equity: 300_000 },
+            { timestamp: Math.floor((stockShadowNow - 8 * 86_400_000) / 1000), equity: 300_000 },
+          ],
+          orderHistoryComplete: true,
+          portfolioHistoryComplete: true,
+          fillHistoryComplete: true,
+        }),
+        fetchCandles: async () => buildRealishCandles(60),
+        getMarketHealth: async () => null,
+        now: () => stockShadowNow,
+      });
       const { app } = await createApp({
         attachFrontend: false,
         fetchYahooDataOverride: async (symbol) => (symbol === 'EMPTY' ? [] : buildRealishCandles(60)),
@@ -340,11 +383,11 @@ describe('Alpaca Paper Trading Enforcement & Proxy Routes', () => {
           const { inputSnapshot, ...safeInput } = input;
           const record = {
             schemaVersion: 1, ...safeInput,
-            source: input.botId === 'STOCK' ? 'SERVER_STOCK_SHADOW_V1' : 'SERVER_OPTION_SHADOW_V1',
+            source: String(input.result?.source || input.result?.inputManifest?.strategyVersion || (input.botId === 'STOCK' ? 'SERVER_STOCK_SHADOW_V1' : 'SERVER_OPTION_SHADOW_V1')),
             cycleStatus: 'COMPLETED',
             resultStatus: String(input.result?.status || 'UNKNOWN'),
             inputDigest: input.result?.configDigest || null,
-            resultDigest: 'a'.repeat(64),
+            resultDigest: digestShadowInput(input.result),
             replaySnapshot: inputSnapshot ? { digest: 'b'.repeat(64) } : null,
           };
           rows.push({ record, inputSnapshot });
@@ -420,22 +463,7 @@ describe('Alpaca Paper Trading Enforcement & Proxy Routes', () => {
         alpacaAllowedUidsOverride: [TEST_FIREBASE_UID],
         firebaseAuthFetchOverride,
         executionLedgerOverride,
-        stockBotShadowStrategyOverride: {
-          evaluate: async (portfolio: Record<string, unknown>) => ({
-            mode: 'SHADOW', status: 'EVALUATED', assetClass: 'STOCK',
-            source: 'SERVER_STOCK_SHADOW_V1',
-            startedAt: '2026-11-28T12:00:00.000Z',
-            completedAt: '2026-11-28T12:00:01.000Z',
-            configDigest: 'a'.repeat(64),
-            inputManifest: { schemaVersion: 1, assetClass: 'STOCK', strategyVersion: 'SERVER_STOCK_SHADOW_V1' },
-            replayInputs: {
-              schemaVersion: 1, assetClass: 'STOCK', strategyVersion: 'SERVER_STOCK_SHADOW_V1',
-              capturedAt: '2026-11-28T12:00:01.000Z', config: {}, brokerSnapshot: {}, marketData: {}, marketHealth: null,
-            },
-            receivedPortfolio: portfolio,
-            execution: { ordersSubmitted: 0, brokerSideEffects: false },
-          }),
-        },
+        stockBotShadowStrategyOverride: stockShadowStrategy,
         optionBotShadowStrategyOverride: {
           evaluate: async (portfolio: Record<string, unknown>) => ({
             mode: 'SHADOW', status: 'EVALUATED', assetClass: 'OPTION',
@@ -825,8 +853,8 @@ describe('Alpaca Paper Trading Enforcement & Proxy Routes', () => {
       assert.equal(body.cycle.status, 'completed');
       assert.equal(body.cycle.value.result.mode, 'SHADOW');
       assert.equal(body.cycle.value.result.status, 'EVALUATED');
-      assert.equal(body.cycle.value.result.receivedPortfolio.maxOpenPositions, 3);
-      assert.equal(body.cycle.value.result.receivedPortfolio.isAutoPilotActive, false);
+      assert.equal(body.cycle.value.result.source, 'SERVER_STOCK_SHADOW_V2');
+      assert.equal(body.cycle.value.result.inputManifest.strategyVersion, 'SERVER_STOCK_SHADOW_V2');
       assert.equal(body.cycle.value.result.execution.ordersSubmitted, 0);
       assert.equal(body.cycle.value.result.execution.brokerSideEffects, false);
       assert.equal(body.cycle.value.result.replayInputs, undefined);
@@ -838,9 +866,15 @@ describe('Alpaca Paper Trading Enforcement & Proxy Routes', () => {
       assert.equal(((await stockHistory.json()) as any).runs.length, 1);
       const stockReplay = await fetch(`${baseUrl}/api/alpaca/bot/cycles/STOCK/shadow/${body.journal.runId}/replay`, { headers });
       assert.equal(stockReplay.status, 200);
-      assert.equal(((await stockReplay.json()) as any).integrity.verified, true);
-      const unsupportedStockReplay = await fetch(`${baseUrl}/api/alpaca/bot/cycles/STOCK/shadow/${body.journal.runId}/replay/verify`, { headers });
-      assert.equal(unsupportedStockReplay.status, 422);
+      const stockReplayBody = await stockReplay.json() as any;
+      assert.equal(stockReplayBody.integrity.verified, true);
+      assert.equal(stockReplayBody.inputSnapshot.config.maxOpenPositions, 3);
+      assert.equal(stockReplayBody.inputSnapshot.strategyVersion, 'SERVER_STOCK_SHADOW_V2');
+      const verifiedStockReplay = await fetch(`${baseUrl}/api/alpaca/bot/cycles/STOCK/shadow/${body.journal.runId}/replay/verify`, { headers });
+      assert.equal(verifiedStockReplay.status, 200);
+      const verifiedStockReplayBody = await verifiedStockReplay.json() as any;
+      assert.equal(verifiedStockReplayBody.status, 'MATCH');
+      assert.equal(verifiedStockReplayBody.matched, true);
       const anonymousReplay = await fetch(`${baseUrl}/api/alpaca/bot/cycles/STOCK/shadow/${body.journal.runId}/replay`);
       assert.equal(anonymousReplay.status, 401);
 
