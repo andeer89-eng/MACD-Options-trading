@@ -134,6 +134,7 @@ function validateBotDecision(input: BotDecisionSnapshotInput, now: number): void
       !['ENTRY_PROPOSAL', 'ENTRY_BLOCKED'].includes(input.decisionType) ||
       !['APPROVE', 'REJECT'].includes(input.disposition) ||
       (input.decisionType === 'ENTRY_PROPOSAL' && input.disposition !== 'APPROVE') ||
+      (input.decisionType === 'ENTRY_PROPOSAL' && risk?.allowNewEntries !== true) ||
       (input.decisionType === 'ENTRY_BLOCKED' && input.disposition !== 'REJECT') ||
       (input.action !== undefined && !['BUY', 'SELL'].includes(input.action)) ||
       (input.quantity !== undefined && (!finite(input.quantity) || input.quantity <= 0)) ||
