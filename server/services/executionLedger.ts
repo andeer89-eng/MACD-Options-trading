@@ -1380,6 +1380,7 @@ export function createExecutionLedger(options: ExecutionLedgerOptions) {
       fetchedAt,
       historyComplete: input.historyComplete,
       historyError: input.historyError || null,
+      receivedCount: input.activities.length,
       eventDigests,
     })).digest('hex');
     const syncPayload = {
@@ -1445,7 +1446,9 @@ export function createExecutionLedger(options: ExecutionLedgerOptions) {
     if (!response.ok) throw new ExecutionLedgerUnavailableError('Option lifecycle event history could not be listed.');
     const body = await response.json() as { documents?: any[]; nextPageToken?: string };
     const events = (body.documents || []).map((document) => fromDocument(document));
-    for (const event of events) {
+    for (let index = 0; index < events.length; index++) {
+      const event = events[index];
+      const documentId = String(body.documents?.[index]?.name || '').split('/').pop();
       const payload = {
         schemaVersion: event.schemaVersion,
         activityId: event.activityId,
@@ -1459,8 +1462,9 @@ export function createExecutionLedger(options: ExecutionLedgerOptions) {
         description: event.description,
         source: event.source,
       };
-      if (event.ownerId !== ownerId || event.source !== 'ALPACA_PAPER_ACCOUNT_ACTIVITY' ||
-          event.eventDigest !== digestShadowInput(payload)) {
+      const expectedDocumentId = createHash('sha256').update(String(event.activityId || '')).digest('hex');
+      if (event.ownerId !== ownerId || documentId !== expectedDocumentId ||
+          event.source !== 'ALPACA_PAPER_ACCOUNT_ACTIVITY' || event.eventDigest !== digestShadowInput(payload)) {
         throw new ExecutionLedgerUnavailableError('Option lifecycle event history failed immutable integrity verification.');
       }
     }
