@@ -256,6 +256,7 @@ interface LotState {
   lifecyclePremiumAmount?: number;
   lifecycleEffectiveUnderlyingPrice?: number;
   lifecycleUnderlyingShareDelta?: number;
+  lifecycleSettlementKind?: 'UNDERLYING_DELIVERY' | 'CASH_SETTLEMENT' | 'WORTHLESS_EXPIRY';
 }
 
 interface AlpacaExecutionEvent {
@@ -273,36 +274,31 @@ interface AlpacaExecutionEvent {
   lifecyclePremiumAmount?: number;
   lifecycleEffectiveUnderlyingPrice?: number;
   lifecycleUnderlyingShareDelta?: number;
+  lifecycleSettlementKind?: 'UNDERLYING_DELIVERY' | 'CASH_SETTLEMENT' | 'WORTHLESS_EXPIRY';
 }
 
 function isUsableLifecycleSettlementPreview(
   preview: AlpacaOptionSettlementPreviewDTO,
 ): boolean {
-  const allocatedContracts = (preview.allocations || []).reduce(
+  const allocations = preview.allocations || [];
+  const allocatedContracts = allocations.reduce(
     (sum, allocation) => sum + Number(allocation.contracts || 0),
     0,
   );
-  const allocatedPremiumAmount = (preview.allocations || []).reduce(
+  const allocatedPremiumAmount = allocations.reduce(
     (sum, allocation) => sum +
       Number(allocation.contracts || 0) * Number(allocation.openingPremiumPerShare || 0) * 100,
     0,
   );
-  const expectedPremiumCashDelta = preview.optionPositionSide === 'SHORT'
-    ? allocatedPremiumAmount
-    : -allocatedPremiumAmount;
-  const expectedEffectiveUnderlyingPrice =
-    Number(preview.underlyingExecutionPrice) -
-    Math.sign(Number(preview.underlyingShareDelta)) *
-      expectedPremiumCashDelta / Math.abs(Number(preview.underlyingShareDelta));
-  return preview.status === 'PREVIEW_READY' &&
+  const commonValid = preview.status === 'PREVIEW_READY' &&
     preview.accountingApplied === false &&
     preview.feesIncluded === false &&
-    Boolean(preview.activityId && preview.optionSymbol && preview.underlyingSymbol) &&
+    Boolean(preview.activityId && preview.optionSymbol) &&
     Number.isFinite(preview.contracts) && preview.contracts > 0 &&
     (preview.optionPositionSide === 'LONG' || preview.optionPositionSide === 'SHORT') &&
     Math.abs(allocatedContracts - preview.contracts) <= 0.00001 &&
-    preview.allocations.length > 0 &&
-    preview.allocations.every(allocation =>
+    allocations.length > 0 &&
+    allocations.every(allocation =>
       Boolean(allocation.openingOrderId) &&
       Number.isFinite(allocation.contracts) && allocation.contracts > 0 &&
       Number.isFinite(allocation.openingPremiumPerShare) && allocation.openingPremiumPerShare > 0 &&
@@ -310,15 +306,89 @@ function isUsableLifecycleSettlementPreview(
       Math.abs(allocation.premiumAmount -
         allocation.contracts * allocation.openingPremiumPerShare * 100) <= 0.01
     ) &&
-    Number.isFinite(preview.underlyingShareDelta) && Math.abs(preview.underlyingShareDelta) > 0 &&
-    Number.isFinite(preview.underlyingExecutionPrice) && preview.underlyingExecutionPrice > 0 &&
-    typeof preview.premiumAmount === 'number' && Number.isFinite(preview.premiumAmount) &&
-    Math.abs(preview.premiumAmount - allocatedPremiumAmount) <= 0.01 &&
-    typeof preview.premiumCashDelta === 'number' && Number.isFinite(preview.premiumCashDelta) &&
-    Math.abs(preview.premiumCashDelta - expectedPremiumCashDelta) <= 0.01 &&
-    typeof preview.effectiveUnderlyingPrice === 'number' &&
-    Number.isFinite(preview.effectiveUnderlyingPrice) && preview.effectiveUnderlyingPrice > 0 &&
-    Math.abs(preview.effectiveUnderlyingPrice - expectedEffectiveUnderlyingPrice) <= 0.0001;
+    typeof preview.premiumAmount === 'number' &&
+    Number.isFinite(preview.premiumAmount) &&
+    Math.abs(preview.premiumAmount - allocatedPremiumAmount) <= 0.01;
+
+  if (!commonValid) return false;
+
+  if (preview.settlementKind === 'UNDERLYING_DELIVERY') {
+    if (!preview.underlyingSymbol ||
+        !Number.isFinite(preview.underlyingShareDelta) ||
+        Math.abs(preview.underlyingShareDelta) <= 0.00001 ||
+        !Number.isFinite(preview.underlyingExecutionPrice) ||
+        preview.underlyingExecutionPrice <= 0 ||
+        typeof preview.premiumCashDelta !== 'number' ||
+        !Number.isFinite(preview.premiumCashDelta) ||
+        typeof preview.effectiveUnderlyingPrice !== 'number' ||
+        !Number.isFinite(preview.effectiveUnderlyingPrice) ||
+        preview.effectiveUnderlyingPrice <= 0 ||
+        typeof preview.optionExitPrice !== 'number' ||
+        typeof preview.optionRealizedPnlPreview !== 'number' ||
+        preview.settlementCashDelta !== null) return false;
+
+    const expectedPremiumCashDelta = preview.optionPositionSide === 'SHORT'
+      ? allocatedPremiumAmount
+      : -allocatedPremiumAmount;
+    const expectedEffectiveUnderlyingPrice =
+      preview.underlyingExecutionPrice -
+      Math.sign(preview.underlyingShareDelta) *
+        expectedPremiumCashDelta / Math.abs(preview.underlyingShareDelta);
+    const weightedOpeningPremium = allocatedPremiumAmount /
+      (preview.contracts * 100);
+    return Math.abs(preview.premiumCashDelta - expectedPremiumCashDelta) <= 0.01 &&
+      Math.abs(preview.effectiveUnderlyingPrice - expectedEffectiveUnderlyingPrice) <= 0.0001 &&
+      Math.abs(preview.optionExitPrice - weightedOpeningPremium) <= 0.0001 &&
+      Math.abs(preview.optionRealizedPnlPreview) <= 0.01;
+  }
+
+  if (preview.settlementKind === 'CASH_SETTLEMENT') {
+    if ((preview.activityType !== 'OPEXC' && preview.activityType !== 'OPASN') ||
+        typeof preview.settlementCashDelta !== 'number' ||
+        !Number.isFinite(preview.settlementCashDelta) ||
+        Math.abs(preview.settlementCashDelta) <= 0.01 ||
+        typeof preview.optionExitPrice !== 'number' ||
+        !Number.isFinite(preview.optionExitPrice) ||
+        preview.optionExitPrice <= 0 ||
+        typeof preview.optionRealizedPnlPreview !== 'number' ||
+        preview.underlyingSymbol !== '' ||
+        preview.underlyingShareDelta !== 0 ||
+        preview.effectiveUnderlyingPrice !== null ||
+        preview.premiumCashDelta !== null) return false;
+
+    if ((preview.optionPositionSide === 'LONG' && preview.settlementCashDelta <= 0) ||
+        (preview.optionPositionSide === 'SHORT' && preview.settlementCashDelta >= 0)) return false;
+    const expectedExitPrice = Math.abs(preview.settlementCashDelta) /
+      (preview.contracts * 100);
+    const expectedPnl = allocations.reduce((sum, allocation) => {
+      const perShare = preview.optionPositionSide === 'LONG'
+        ? expectedExitPrice - allocation.openingPremiumPerShare
+        : allocation.openingPremiumPerShare - expectedExitPrice;
+      return sum + perShare * allocation.contracts * 100;
+    }, 0);
+    return Math.abs(preview.optionExitPrice - expectedExitPrice) <= 0.0001 &&
+      Math.abs(Number(preview.optionRealizedPnlPreview) - expectedPnl) <= 0.01;
+  }
+
+  if (preview.settlementKind === 'WORTHLESS_EXPIRY') {
+    if (preview.activityType !== 'OPEXP' ||
+        preview.optionExitPrice !== 0 ||
+        typeof preview.optionRealizedPnlPreview !== 'number' ||
+        preview.settlementCashDelta !== 0 ||
+        preview.underlyingSymbol !== '' ||
+        preview.underlyingShareDelta !== 0 ||
+        preview.effectiveUnderlyingPrice !== null ||
+        preview.premiumCashDelta !== null) return false;
+    const expectedPnl = allocations.reduce((sum, allocation) => {
+      const perShare = preview.optionPositionSide === 'LONG'
+        ? -allocation.openingPremiumPerShare
+        : allocation.openingPremiumPerShare;
+      return sum + perShare * allocation.contracts * 100;
+    }, 0);
+    return Math.abs(preview.optionRealizedPnlPreview - expectedPnl) <= 0.01;
+  }
+
+  return false;
 }
 
 function buildAlpacaExecutionEvents(
@@ -427,9 +497,8 @@ function buildAlpacaExecutionEvents(
   }
 
   // Only an integrity-verified preview can create local journal executions.
-  // These are derived from immutable broker OPASN/OPEXC + OPTRD evidence, not
-  // new broker orders or fills. Premium is allocated into the underlying share
-  // price; the option lot is closed at its own opening premium to avoid double-counting.
+  // Lifecycle rows are derived from immutable broker evidence; no Alpaca
+  // orders or fills are created.
   if (settlementPreviewVerified) {
     for (const preview of settlementPreviews || []) {
       if (!isUsableLifecycleSettlementPreview(preview)) continue;
@@ -440,13 +509,17 @@ function buildAlpacaExecutionEvents(
         lifecycleActivityId: preview.activityId,
         lifecycleUnderlyingSymbol: preview.underlyingSymbol,
         lifecyclePremiumAmount: Number(preview.premiumAmount),
-        lifecycleEffectiveUnderlyingPrice: Number(preview.effectiveUnderlyingPrice),
+        lifecycleEffectiveUnderlyingPrice: preview.effectiveUnderlyingPrice ?? undefined,
         lifecycleUnderlyingShareDelta: preview.underlyingShareDelta,
+        lifecycleSettlementKind: preview.settlementKind,
         timestamp,
       };
 
       for (let index = 0; index < preview.allocations.length; index++) {
         const allocation = preview.allocations[index];
+        const closePrice = preview.settlementKind === 'UNDERLYING_DELIVERY'
+          ? allocation.openingPremiumPerShare
+          : Number(preview.optionExitPrice);
         events.push({
           ...common,
           id: `lifecycle-option-close:${preview.activityId}:${index}`,
@@ -455,23 +528,24 @@ function buildAlpacaExecutionEvents(
           assetClass: 'us_option',
           side: preview.optionPositionSide === 'SHORT' ? 'buy' : 'sell',
           qty: allocation.contracts,
-          price: allocation.openingPremiumPerShare,
+          price: closePrice,
         });
       }
 
-      events.push({
-        ...common,
-        id: `lifecycle-underlying:${preview.activityId}`,
-        orderId: lifecycleOrderId,
-        symbol: preview.underlyingSymbol,
-        assetClass: 'us_equity',
-        side: preview.underlyingShareDelta > 0 ? 'buy' : 'sell',
-        qty: Math.abs(preview.underlyingShareDelta),
-        price: Number(preview.effectiveUnderlyingPrice),
-      });
+      if (preview.settlementKind === 'UNDERLYING_DELIVERY') {
+        events.push({
+          ...common,
+          id: `lifecycle-underlying:${preview.activityId}`,
+          orderId: lifecycleOrderId,
+          symbol: preview.underlyingSymbol,
+          assetClass: 'us_equity',
+          side: preview.underlyingShareDelta > 0 ? 'buy' : 'sell',
+          qty: Math.abs(preview.underlyingShareDelta),
+          price: Number(preview.effectiveUnderlyingPrice),
+        });
+      }
     }
   }
-
   return events.sort((a, b) => {
     const timeDelta = new Date(a.timestamp).getTime() - new Date(b.timestamp).getTime();
     if (Number.isFinite(timeDelta) && timeDelta !== 0) return timeDelta;
