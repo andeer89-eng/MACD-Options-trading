@@ -565,6 +565,7 @@ export const OptionsAutomatedPortfolioManager: React.FC<OptionsAutomatedPortfoli
     }
 
     const safeNumber = (value: unknown): number | null => {
+      if (value === null || value === undefined || value === '') return null;
       const number = Number(value);
       return Number.isFinite(number) ? number : null;
     };
@@ -891,11 +892,14 @@ export const OptionsAutomatedPortfolioManager: React.FC<OptionsAutomatedPortfoli
       if (!shadow.ok) throw new Error(shadow.error || 'OPTION server shadow evaluation failed.');
       const result = shadow.data?.cycle?.value?.result || null;
       setServerShadowResult(result);
+      const serverInputDigest = result?.inputManifest
+        ? await createOptionDecisionInputDigest(result.inputManifest)
+        : undefined;
       setOptionParityReport(compareOptionDecisionParity(
         browserParityRun || { status: 'NOT_RUN' },
         {
           status: result?.status,
-          inputDigest: result?.inputDigest,
+          inputDigest: serverInputDigest,
           candidates: result?.decisions?.candidateEntries,
         },
       ));
