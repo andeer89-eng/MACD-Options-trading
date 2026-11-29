@@ -62,6 +62,63 @@ export function createAlpacaRouter(
     }
   });
 
+  router.post('/api/alpaca/option-lifecycle/sync', async (req: Request, res: Response) => {
+    if (!executionLedger || typeof executionLedger.recordOptionLifecycleActivities !== 'function') {
+      res.status(503).json({ error: 'Persistent option lifecycle event storage is required.', mode: 'PAPER' });
+      return;
+    }
+    const ownerId = (req as Request & { alpacaUid?: string }).alpacaUid || '';
+    if (!ownerId) {
+      res.status(401).json({ error: 'Verified Alpaca owner identity is missing.', mode: 'PAPER' });
+      return;
+    }
+    try {
+      const overview = await alpaca.getOverview();
+      if (!overview.configured || overview.mode !== 'PAPER' || overview.paperViolation) {
+        res.status(503).json({ error: 'A verified Alpaca Paper account is required for lifecycle synchronization.', mode: 'PAPER' });
+        return;
+      }
+      const sync = await executionLedger.recordOptionLifecycleActivities({
+        ownerId,
+        activities: overview.optionLifecycleActivities || [],
+        fetchedAt: overview.fetchedAt,
+        historyComplete: overview.optionLifecycleHistoryComplete === true,
+        historyError: overview.optionLifecycleHistoryError,
+      });
+      res.json({ mode: 'PAPER', sync });
+    } catch (err) {
+      if (err instanceof ExecutionLedgerConflictError) {
+        res.status(409).json({ error: err.message, code: 'OPTION_LIFECYCLE_IMMUTABLE_CONFLICT', mode: 'PAPER' });
+        return;
+      }
+      handleAlpacaError(res, err);
+    }
+  });
+
+  router.get('/api/alpaca/option-lifecycle/events', async (req: Request, res: Response) => {
+    if (!executionLedger || typeof executionLedger.listOptionLifecycleActivities !== 'function') {
+      res.status(503).json({ error: 'Persistent option lifecycle event storage is required.', mode: 'PAPER' });
+      return;
+    }
+    const ownerId = (req as Request & { alpacaUid?: string }).alpacaUid || '';
+    if (!ownerId) {
+      res.status(401).json({ error: 'Verified Alpaca owner identity is missing.', mode: 'PAPER' });
+      return;
+    }
+    const rawLimit = req.query.limit === undefined ? 100 : Number(req.query.limit);
+    if (!Number.isInteger(rawLimit) || rawLimit < 1 || rawLimit > 500) {
+      res.status(400).json({ error: 'limit must be an integer between 1 and 500.', mode: 'PAPER' });
+      return;
+    }
+    const pageToken = typeof req.query.pageToken === 'string' ? req.query.pageToken : undefined;
+    try {
+      const result = await executionLedger.listOptionLifecycleActivities(ownerId, { limit: rawLimit, pageToken });
+      res.json({ mode: 'PAPER', ...result });
+    } catch (err) {
+      handleAlpacaError(res, err);
+    }
+  });
+
   router.post('/api/alpaca/bot/cycles/STOCK/shadow', async (req: Request, res: Response) => {
     if (!executionLedger || !stockBotShadowRunner) {
       res.status(503).json({ error: 'Server-side STOCK shadow strategy is not configured.', mode: 'PAPER' });

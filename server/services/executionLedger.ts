@@ -1241,5 +1241,235 @@ export function createExecutionLedger(options: ExecutionLedgerOptions) {
     throw new ExecutionLedgerUnavailableError('Tracked execution order index exceeded the safe pagination limit.');
   }
 
-  return { append, readEvents, listTrackedOrders, listTrackedOrdersPage, recordIntegrityAudit, listIntegrityAudits, recordCoverageAudit, listCoverageAudits, backfillTrackedOrderIndex, getTradingControl, setTradingControl, getBotPortfolioState, setBotPortfolioState, recordBotShadowRun, listBotShadowRuns, getBotShadowReplayInputs, acquireTradingCycleLease, renewTradingCycleLease, isTradingCycleLeaseValid, releaseTradingCycleLease, acquireReconciliationLease, renewReconciliationLease, releaseReconciliationLease, recordReconciliationRun, listReconciliationRuns, upsertOperationalAlert, resolveOperationalAlert, listOperationalAlerts };
+  async function recordOptionLifecycleActivities(input: {
+    ownerId: string;
+    activities: Array<{
+      id: string;
+      activity_type: string;
+      date: string;
+      symbol: string;
+      qty: number;
+      net_amount: number;
+      price: number | null;
+      status: string;
+      description: string;
+    }>;
+    fetchedAt: string;
+    historyComplete: boolean;
+    historyError?: string;
+  }): Promise<Record<string, unknown>> {
+    const ownerId = String(input.ownerId || '');
+    if (!ownerId || ownerId.length > 256) throw new Error('Invalid option lifecycle owner ID.');
+    if (!Array.isArray(input.activities) || input.activities.length > 10_000) {
+      throw new Error('Option lifecycle activity batch is invalid or exceeds 10,000 records.');
+    }
+    const fetchedAtMs = Date.parse(String(input.fetchedAt || ''));
+    if (!Number.isFinite(fetchedAtMs) || typeof input.historyComplete !== 'boolean') {
+      throw new Error('Option lifecycle sync requires a valid fetchedAt timestamp and completeness flag.');
+    }
+    const fetchedAt = new Date(fetchedAtMs).toISOString();
+    const ownerKey = createHash('sha256').update(ownerId).digest('hex');
+    const eventCollection = `alpacaOptionLifecycleEvents_${ownerKey}`;
+    const syncCollection = `alpacaOptionLifecycleSyncRuns_${ownerKey}`;
+    const allowedTypes = new Set(['OPASN', 'OPEXC', 'OPEXP', 'OPTRD']);
+    const normalized = new Map<string, Record<string, unknown>>();
+
+    for (const raw of input.activities) {
+      const activityId = String(raw?.id || '').trim();
+      const activityType = String(raw?.activity_type || '').trim().toUpperCase();
+      const date = String(raw?.date || '').trim();
+      const symbol = String(raw?.symbol || '').trim().toUpperCase();
+      const qty = Number(raw?.qty);
+      const netAmount = Number(raw?.net_amount);
+      const price = raw?.price === null || raw?.price === undefined ? null : Number(raw.price);
+      const status = String(raw?.status || '').trim();
+      const description = String(raw?.description || '').slice(0, 500);
+      if (!activityId || activityId.length > 256 || !allowedTypes.has(activityType) ||
+          !Number.isFinite(Date.parse(date)) || !symbol || symbol.length > 32 ||
+          !Number.isFinite(qty) || !Number.isFinite(netAmount) ||
+          (price !== null && (!Number.isFinite(price) || price < 0)) ||
+          !status || status.length > 64) {
+        throw new Error('Broker returned a malformed option lifecycle activity; refusing to persist it.');
+      }
+      const payload = {
+        schemaVersion: 1,
+        activityId,
+        activityType,
+        date,
+        symbol,
+        qty,
+        netAmount,
+        price,
+        status,
+        description,
+        source: 'ALPACA_PAPER_ACCOUNT_ACTIVITY',
+      };
+      const eventDigest = digestShadowInput(payload);
+      const previous = normalized.get(activityId);
+      if (previous && previous.eventDigest !== eventDigest) {
+        throw new ExecutionLedgerConflictError('Alpaca returned conflicting payloads for one option lifecycle activity ID.');
+      }
+      if (!previous) normalized.set(activityId, { ...payload, ownerId, eventDigest, firstObservedAt: fetchedAt });
+    }
+
+    const eventRows = [...normalized.values()].map((event) => ({
+      documentId: createHash('sha256').update(String(event.activityId)).digest('hex'),
+      event,
+    }));
+    let insertedCount = 0;
+    let duplicateCount = 0;
+
+    const persistBatch = async (batch: typeof eventRows): Promise<void> => {
+      let pending = batch;
+      for (let attempt = 0; attempt < 4 && pending.length > 0; attempt++) {
+        const response = await request(':commit', {
+          method: 'POST',
+          body: JSON.stringify({
+            writes: pending.map(({ documentId, event }) => ({
+              update: {
+                name: `${databaseRoot}/${eventCollection}/${documentId}`,
+                fields: fields(event),
+              },
+              currentDocument: { exists: false },
+            })),
+          }),
+        });
+        if (response.ok) {
+          insertedCount += pending.length;
+          return;
+        }
+        const failure = response.status === 400
+          ? await response.clone().json().catch(() => null) as any
+          : null;
+        const conflict = response.status === 409 || response.status === 412 ||
+          failure?.error?.status === 'ALREADY_EXISTS' ||
+          failure?.error?.status === 'FAILED_PRECONDITION';
+        if (!conflict) throw new ExecutionLedgerUnavailableError('Option lifecycle event batch could not be persisted.');
+
+        const missing: typeof eventRows = [];
+        for (const item of pending) {
+          const existingResponse = await request(`/${eventCollection}/${item.documentId}`);
+          if (existingResponse.ok) {
+            const existing = fromDocument(await existingResponse.json());
+            if (existing.eventDigest !== item.event.eventDigest ||
+                existing.activityId !== item.event.activityId ||
+                existing.ownerId !== ownerId) {
+              throw new ExecutionLedgerConflictError('An immutable Alpaca option lifecycle activity changed after it was first recorded.');
+            }
+            duplicateCount++;
+          } else if (existingResponse.status === 404) {
+            missing.push(item);
+          } else {
+            throw new ExecutionLedgerUnavailableError('Option lifecycle duplicate verification failed.');
+          }
+        }
+        pending = missing;
+      }
+      if (pending.length > 0) {
+        throw new ExecutionLedgerUnavailableError('Option lifecycle event persistence exceeded the conflict retry limit.');
+      }
+    };
+
+    for (let offset = 0; offset < eventRows.length; offset += 200) {
+      await persistBatch(eventRows.slice(offset, offset + 200));
+    }
+
+    const eventDigests = eventRows.map(item => item.event.eventDigest).sort();
+    const syncId = createHash('sha256').update(canonical({
+      ownerId,
+      fetchedAt,
+      historyComplete: input.historyComplete,
+      historyError: input.historyError || null,
+      receivedCount: input.activities.length,
+      eventDigests,
+    })).digest('hex');
+    const syncPayload = {
+      schemaVersion: 1,
+      syncId,
+      ownerId,
+      source: 'ALPACA_PAPER_ACCOUNT_ACTIVITY',
+      mode: 'PAPER',
+      fetchedAt,
+      historyComplete: input.historyComplete,
+      historyError: String(input.historyError || '').slice(0, 500) || null,
+      receivedCount: input.activities.length,
+      uniqueEventCount: eventRows.length,
+      eventDigest: digestShadowInput(eventDigests),
+    };
+    const syncRecord = { ...syncPayload, syncDigest: digestShadowInput(syncPayload) };
+    const syncPath = `/${syncCollection}/${syncId}`;
+    const syncResponse = await request(':commit', {
+      method: 'POST',
+      body: JSON.stringify({
+        writes: [{
+          update: { name: databaseRoot + syncPath, fields: fields(syncRecord) },
+          currentDocument: { exists: false },
+        }],
+      }),
+    });
+    if (!syncResponse.ok) {
+      const existingResponse = await request(syncPath);
+      if (!existingResponse.ok) {
+        throw new ExecutionLedgerUnavailableError('Option lifecycle sync manifest could not be persisted.');
+      }
+      const existing = fromDocument(await existingResponse.json());
+      if (existing.syncDigest !== syncRecord.syncDigest) {
+        throw new ExecutionLedgerConflictError('An immutable option lifecycle sync manifest changed after it was first recorded.');
+      }
+    }
+
+    return {
+      syncId,
+      fetchedAt,
+      receivedCount: input.activities.length,
+      uniqueEventCount: eventRows.length,
+      insertedCount,
+      duplicateCount,
+      historyComplete: input.historyComplete,
+      historyError: String(input.historyError || '').slice(0, 500) || null,
+      eventDigest: syncRecord.eventDigest,
+    };
+  }
+
+  async function listOptionLifecycleActivities(
+    ownerId: string,
+    options: { limit?: number; pageToken?: string } = {},
+  ): Promise<{ events: Record<string, any>[]; nextPageToken: string | null }> {
+    if (!ownerId || ownerId.length > 256) throw new Error('Invalid option lifecycle owner ID.');
+    const ownerKey = createHash('sha256').update(ownerId).digest('hex');
+    const collection = `alpacaOptionLifecycleEvents_${ownerKey}`;
+    const limit = Math.max(1, Math.min(500, Math.floor(options.limit || 100)));
+    const query = new URLSearchParams({ pageSize: String(limit), orderBy: 'date desc' });
+    if (options.pageToken) query.set('pageToken', options.pageToken);
+    const response = await request(`/${collection}?${query.toString()}`);
+    if (response.status === 404) return { events: [], nextPageToken: null };
+    if (!response.ok) throw new ExecutionLedgerUnavailableError('Option lifecycle event history could not be listed.');
+    const body = await response.json() as { documents?: any[]; nextPageToken?: string };
+    const events = (body.documents || []).map((document) => fromDocument(document));
+    for (let index = 0; index < events.length; index++) {
+      const event = events[index];
+      const documentId = String(body.documents?.[index]?.name || '').split('/').pop();
+      const payload = {
+        schemaVersion: event.schemaVersion,
+        activityId: event.activityId,
+        activityType: event.activityType,
+        date: event.date,
+        symbol: event.symbol,
+        qty: event.qty,
+        netAmount: event.netAmount,
+        price: event.price,
+        status: event.status,
+        description: event.description,
+        source: event.source,
+      };
+      const expectedDocumentId = createHash('sha256').update(String(event.activityId || '')).digest('hex');
+      if (event.ownerId !== ownerId || documentId !== expectedDocumentId ||
+          event.source !== 'ALPACA_PAPER_ACCOUNT_ACTIVITY' || event.eventDigest !== digestShadowInput(payload)) {
+        throw new ExecutionLedgerUnavailableError('Option lifecycle event history failed immutable integrity verification.');
+      }
+    }
+    return { events, nextPageToken: body.nextPageToken || null };
+  }
+
+  return { recordOptionLifecycleActivities, listOptionLifecycleActivities, append, readEvents, listTrackedOrders, listTrackedOrdersPage, recordIntegrityAudit, listIntegrityAudits, recordCoverageAudit, listCoverageAudits, backfillTrackedOrderIndex, getTradingControl, setTradingControl, getBotPortfolioState, setBotPortfolioState, recordBotShadowRun, listBotShadowRuns, getBotShadowReplayInputs, acquireTradingCycleLease, renewTradingCycleLease, isTradingCycleLeaseValid, releaseTradingCycleLease, acquireReconciliationLease, renewReconciliationLease, releaseReconciliationLease, recordReconciliationRun, listReconciliationRuns, upsertOperationalAlert, resolveOperationalAlert, listOperationalAlerts };
 }
