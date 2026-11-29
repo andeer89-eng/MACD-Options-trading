@@ -557,7 +557,7 @@ export function createExecutionLedger(options: ExecutionLedgerOptions) {
       schemaVersion: 1,
       runId,
       botId: input.botId,
-      source: typeof result.source === 'string' ? result.source : (input.botId === 'STOCK' ? 'SERVER_STOCK_SHADOW_V1' : 'SERVER_OPTION_SHADOW_V1'),
+      source: strategyVersion,
       cycleStatus: 'COMPLETED',
       resultStatus: String(result.status || 'UNKNOWN'),
       startedAt: input.startedAt,
