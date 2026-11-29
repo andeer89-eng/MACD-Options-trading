@@ -1165,6 +1165,17 @@ describe('Alpaca Paper Trading Enforcement & Proxy Routes', () => {
       assert.equal(Number.isInteger(body.cycle.value.fencingToken), true);
       assert.equal(body.journal.botId, 'OPTION');
       assert.equal(body.journal.resultDigest.length, 64);
+      assert.equal(body.predictionCapture.status, 'CAPTURED');
+      assert.equal(body.predictionCapture.attempted, 2);
+      const capturedOptionRows = capturedBotDecisions.filter(row =>
+        row.ownerId === TEST_FIREBASE_UID && row.input.assetClass === 'OPTION');
+      assert.equal(capturedOptionRows.length, 2);
+      assert.ok(capturedOptionRows.every(row =>
+        row.input.botId === 'OPTION_BOT' && row.input.runId === body.journal.runId));
+      assert.equal(capturedOptionRows.find(row => row.input.decisionType === 'ENTRY_PROPOSAL')?.input.contractId,
+        'AAPL261218P00200000');
+      assert.equal(capturedOptionRows.find(row => row.input.decisionType === 'ENTRY_BLOCKED')?.input.contractId,
+        'MSFT261218P00300000');
       const optionHistory = await fetch(`${baseUrl}/api/alpaca/bot/cycles/OPTION/shadow?limit=5`, { headers });
       assert.equal(optionHistory.status, 200);
       assert.equal(((await optionHistory.json()) as any).runs.length, 1);
