@@ -1232,6 +1232,16 @@ describe('Alpaca Paper Trading Enforcement & Proxy Routes', () => {
         body: JSON.stringify({ startedAt, snapshot: { schemaVersion: 1, assetClass: 'STOCK' } }),
       });
       assert.equal(invalid.status, 400);
+
+      const nonMonotonicSnapshot = JSON.parse(JSON.stringify(snapshot));
+      nonMonotonicSnapshot.marketData.evaluationTimes.riskNowMs =
+        Date.parse('2026-11-28T12:00:00.500Z');
+      const nonMonotonic = await fetch(`${baseUrl}/api/alpaca/bot/cycles/OPTION/parity`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ startedAt, snapshot: nonMonotonicSnapshot }),
+      });
+      assert.equal(nonMonotonic.status, 400);
     });
 
     it('persists explicit owner arming and makes the owner kill switch override both bots', async () => {
