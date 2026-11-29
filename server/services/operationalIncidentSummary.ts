@@ -134,7 +134,6 @@ export function buildOperationalIncidentSummary(input: {
         incidentId: alertId || `unidentified:${type}`,
         alertId,
         type,
-        category: recovery.category,
         severity,
         status,
         title: String(alert.title || type).slice(0, 180),
