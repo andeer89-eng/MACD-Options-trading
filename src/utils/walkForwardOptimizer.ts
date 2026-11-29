@@ -311,7 +311,13 @@ export function runWalkForwardOptimization(input: {
     outOfSample = {
       status: 'EVALUATED',
       candidateId: selectedCandidate.id,
-      summary: frozenResult.summary,
+      // Preserve OOS measurements, but suppress any ranking field so OOS
+      // cannot be reused as a parameter-selection score.
+      summary: {
+        ...frozenResult.summary,
+        rankingScore: null,
+        eligibleForSelection: false,
+      },
       sufficientlySampled: frozenResult.summary.closedTradeCount >= minimumOutOfSampleTrades,
     };
   }
