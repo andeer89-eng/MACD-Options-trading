@@ -1,4 +1,4 @@
-import { createShadowInputManifest, digestShadowInput } from './shadowInputManifest.ts';
+import { createShadowInputManifest } from './shadowInputManifest.ts';
 import { buildShadowBrokerSnapshot, buildShadowReplayInputs } from './shadowReplaySnapshot.ts';
 import { evaluatePortfolioRisk, evaluateShortPutOrderRisk } from '../../src/utils/portfolioRiskEngine.ts';
 import { alpacaPositionsToOptionsPositions } from '../../src/utils/alpacaJournalSync.ts';
@@ -553,12 +553,6 @@ export function createOptionBotShadowStrategy(deps: OptionBotShadowDependencies)
       marketHealth,
     });
     const configDigest = inputManifest.configDigest;
-    const inputDigest = digestShadowInput({
-      config: configInput,
-      brokerSnapshot: brokerSnapshotInput,
-      marketData: marketDataInput,
-      marketHealth,
-    });
 
     return {
       mode: 'SHADOW' as const,
@@ -569,7 +563,6 @@ export function createOptionBotShadowStrategy(deps: OptionBotShadowDependencies)
       completedAt: new Date(completedAt).toISOString(),
       durationMs: Math.max(0, completedAt - startedAt),
       configDigest,
-      inputDigest,
       inputManifest,
       replayInputs,
       marketData: {
