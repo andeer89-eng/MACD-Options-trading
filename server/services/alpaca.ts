@@ -516,15 +516,8 @@ export function createAlpacaService(options: AlpacaServiceOptions = {}) {
       const rows = Array.isArray(page) ? page : [];
       for (const row of rows) {
         const id = String(row?.id || '').trim();
-        const activityType = String(row?.activity_type || '').trim().toUpperCase();
-        const date = String(row?.date || '').trim();
-        const symbol = String(row?.symbol || '').trim().toUpperCase();
-        if (!id || !activityType || !date) continue;
-        // Alpaca intentionally reuses an activity ID for paired OPASN/OPEXC + OPTRD rows.
-        // Include type/date/symbol so sibling records are retained while page duplicates are removed.
-        const activityKey = [id, activityType, symbol].join('|');
-        if (seenActivityKeys.has(activityKey)) continue;
-        seenActivityKeys.add(activityKey);
+        if (!id || seenIds.has(id)) continue;
+        seenIds.add(id);
         items.push(row);
       }
       if (rows.length < pageSize) return { items, complete: true };
@@ -555,9 +548,15 @@ export function createAlpacaService(options: AlpacaServiceOptions = {}) {
       );
       const rows = Array.isArray(page) ? page : [];
       for (const row of rows) {
-        const id = String(row?.id || '');
-        if (!id || seenIds.has(id)) continue;
-        seenIds.add(id);
+        const id = String(row?.id || '').trim();
+        const activityType = String(row?.activity_type || '').trim().toUpperCase();
+        const symbol = String(row?.symbol || '').trim().toUpperCase();
+        if (!id || !activityType) continue;
+        // Alpaca reuses IDs across paired option and underlying rows, and across
+        // OPCA remove/add rows. Type plus symbol is the stable row identity.
+        const activityKey = [id, activityType, symbol].join('|');
+        if (seenActivityKeys.has(activityKey)) continue;
+        seenActivityKeys.add(activityKey);
         items.push(row);
       }
       if (rows.length < pageSize) return { items, complete: true };
