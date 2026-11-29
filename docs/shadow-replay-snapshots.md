@@ -42,3 +42,8 @@ OPTION replay verification is available at `GET /api/alpaca/bot/cycles/OPTION/sh
 
 
 STOCK deterministic replay verification is available at `GET /api/alpaca/bot/cycles/STOCK/shadow/{runId}/replay/verify` for strategy version SERVER_STOCK_SHADOW_V2. OPTION verification is available at the corresponding OPTION path for SERVER_OPTION_SHADOW_V1. Both endpoints are owner-authenticated, read-only, and compare canonical result digests; HTTP 200 means MATCH and HTTP 409 means MISMATCH.
+
+
+## STOCK deterministic replay
+
+STOCK replay verification is available at `GET /api/alpaca/bot/cycles/STOCK/shadow/{runId}/replay/verify` for strategy version `SERVER_STOCK_SHADOW_V2`. It rebuilds indicators, risk and candidate selection from the exact ordered raw candle inputs, per-symbol timestamps/statuses, whitelisted broker snapshot, market-health snapshot and captured risk/candidate clock values. Rejected raw candle inputs are revalidated; provider failures are retained as explicit per-symbol failures. The legacy equity position projection takes an explicit as-of date to avoid replay drift from wall-clock time. HTTP 200 means exact result-digest match; HTTP 409 means a verified replay mismatch. Unsupported legacy STOCK V1 runs return HTTP 422.
