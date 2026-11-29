@@ -336,6 +336,7 @@ function buildAlpacaExecutionEvents(
         qty: Math.abs(fill.qty),
         price: fill.price,
         timestamp: fill.transaction_time,
+        source: 'ORDER',
       });
     }
   };
@@ -370,6 +371,7 @@ function buildAlpacaExecutionEvents(
         qty: expectedQty,
         price: order.filled_avg_price,
         timestamp: order.filled_at || order.submitted_at,
+        source: 'ORDER',
       });
       handledOrderIds.add(order.id);
       continue;
@@ -479,6 +481,11 @@ function pairAlpacaOrdersFifo(
         ) / combinedQty;
         previous.qty = combinedQty;
         previous.exitTs = execution.timestamp;
+        previous.closeSource = execution.source || 'ORDER';
+        previous.closeLifecycleActivityId = execution.lifecycleActivityId;
+        previous.lifecycleUnderlyingSymbol = execution.lifecycleUnderlyingSymbol;
+        previous.lifecyclePremiumAmount = execution.lifecyclePremiumAmount;
+        previous.lifecycleEffectiveUnderlyingPrice = execution.lifecycleEffectiveUnderlyingPrice;
       } else {
         completedByOrderPair.set(closedId, {
           id: closedId,
@@ -493,6 +500,13 @@ function pairAlpacaOrdersFifo(
           entryTs: head.entryTs,
           exitTs: execution.timestamp,
           closed: true,
+          openSource: head.openSource || 'ORDER',
+          closeSource: execution.source || 'ORDER',
+          openLifecycleActivityId: head.openLifecycleActivityId,
+          closeLifecycleActivityId: execution.lifecycleActivityId,
+          lifecycleUnderlyingSymbol: execution.lifecycleUnderlyingSymbol,
+          lifecyclePremiumAmount: execution.lifecyclePremiumAmount,
+          lifecycleEffectiveUnderlyingPrice: execution.lifecycleEffectiveUnderlyingPrice,
         });
       }
 
@@ -513,6 +527,11 @@ function pairAlpacaOrdersFifo(
         entryPrice: execution.price,
         entryTs: execution.timestamp,
         closed: false,
+        openSource: execution.source || 'ORDER',
+        openLifecycleActivityId: execution.lifecycleActivityId,
+        lifecycleUnderlyingSymbol: execution.lifecycleUnderlyingSymbol,
+        lifecyclePremiumAmount: execution.lifecyclePremiumAmount,
+        lifecycleEffectiveUnderlyingPrice: execution.lifecycleEffectiveUnderlyingPrice,
       });
     }
 
