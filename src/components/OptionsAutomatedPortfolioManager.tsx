@@ -299,6 +299,9 @@ export const OptionsAutomatedPortfolioManager: React.FC<OptionsAutomatedPortfoli
     }
 
     const latestAccount = accountRef.current;
+    setBrowserParityRun(null);
+    setBrowserParitySnapshot(null);
+    setOptionParityReport(null);
     const browserCycleStartedAtMs = Date.now();
     const parityCandidateEntries: Array<Record<string, any>> = [];
     const parityContracts: Array<Record<string, any>> = [];
