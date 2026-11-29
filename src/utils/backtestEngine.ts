@@ -1178,7 +1178,7 @@ function runTosStrategyBacktest(
       partialExits: activeTrade.partialExecutions,
       finalExitPrice: exitPrice,
       finalExitQuantity: activeTrade.remainingQuantity,
-    }, effectiveConfig.costModel);
+    }, costModel);
     const feeAndSlippageDollars = costBreakdown.totalCost;
     const feeDragPct = notional > 0
       ? Number(((feeAndSlippageDollars / notional) * 100).toFixed(3))
@@ -1259,7 +1259,7 @@ function runTosStrategyBacktest(
     symbol,
     timeframe,
     range,
-    config,
+    config: resolvedConfig,
     candleCount: candles.length,
     startDate: candles[0]?.dateStr || '',
     endDate: candles[candles.length - 1]?.dateStr || '',
