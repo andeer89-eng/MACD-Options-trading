@@ -21,6 +21,14 @@ The authenticated sync endpoint `POST /api/alpaca/option-lifecycle/sync` persist
 
 Read persisted events through `GET /api/alpaca/option-lifecycle/events` with bounded pagination. Both endpoints require a verified Firebase owner and a configured Alpaca Paper account.
 
+## Reconciliation classification
+
+The owner-authenticated read-only endpoint `GET /api/alpaca/option-lifecycle/reconciliation` reads the complete locally persisted event history (up to a bounded 50,000 records) and groups rows by the shared Alpaca activity ID. It classifies assignment/exercise with paired `OPTRD`, pending pairs, expiry without delivery, OPCA contract replacements, cash settlements, orphan underlying trades, and unclassified groups. It also returns signed underlying-share deltas and net cash deltas as broker evidence.
+
+A 100-share-per-contract comparison is reported only as a standard-multiplier heuristic. A mismatch is labeled `DIFFERENT_OR_NONSTANDARD`; it is not used to infer a corrected deliverable or to force a 100x position adjustment. OPCA and OPCSH groups are marked for follow-up because this increment does not yet transform adjusted contract deliverables or post cash into local lots.
+
+The response keeps two completeness signals separate: `sourceHistoryComplete` describes the latest Alpaca fetch, while `ledgerHistoryComplete` describes whether the local immutable ledger was fully paginated. A partial broker fetch or a capped local read must not be presented as a complete reconciliation.
+
 ## Accounting boundary
 
 The lifecycle event store is an immutable evidence ledger. It does not mutate broker positions, cash, local journal lots, or broker orders. Alpaca's Positions and Account endpoints remain authoritative for current holdings and balances.
