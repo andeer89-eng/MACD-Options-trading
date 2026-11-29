@@ -1,8 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { evaluatePaperProductionReleaseGate } from './paperProductionReleaseGate.ts';
+import { evaluatePaperProductionReleaseGate, type PaperReleaseGateInput } from './paperProductionReleaseGate.ts';
 
-function completeInputs() {
+function completeInputs(): PaperReleaseGateInput {
   return {
     assessedAt: new Date('2026-11-29T12:00:00.000Z'),
     broker: {
