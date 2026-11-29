@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { InMemoryPredictionJournal, calculateCalibration, calculateCohortCalibration, verifyPredictionJournal, type PredictionSnapshotInput, type StockOutcome, type OptionOutcome } from './predictionJournal.ts';
+import { InMemoryPredictionJournal, calculateCalibration, calculateCohortCalibration, verifyPredictionJournal, type PredictionSnapshotInput, type StockOutcome, type OptionOutcome, type BotDecisionSnapshotInput } from './predictionJournal.ts';
 
 let clock = 2_000_000;
 const digest = 'a'.repeat(64);
@@ -407,4 +407,70 @@ test('P1.42 reports origin calibration cohorts independently for STOCK and OPTIO
   assert.equal(option.originCohorts.reduce((sum, row) => sum + row.report.sampleSize, 0), option.overall.sampleSize);
   assert.equal(stock.originCohorts.find(row => row.key === 'OPTION_BOT')?.report.sampleSize, 0);
   assert.equal(option.originCohorts.find(row => row.key === 'STOCK_BOT')?.report.sampleSize, 0);
+});
+
+function stockBotDecision(id = 'stock-decision-1'): BotDecisionSnapshotInput {
+  return {
+    decisionId: id, botId: 'STOCK_BOT', assetClass: 'STOCK', runId: 'stock-run-1',
+    candidateId: 'stock-candidate-1', strategyId: 'SERVER_STOCK_SHADOW_V3',
+    symbol: 'AAPL', createdAt: clock - 500, decisionType: 'ENTRY_PROPOSAL',
+    disposition: 'APPROVE', action: 'BUY', quantity: 2,
+    candidateSha256: digest, reasonCodes: ['STOCK_ENTRY_RULES_SATISFIED'],
+    sourceRefs: ['shadow-manifest:' + digest],
+    risk: { status: 'OK', allowNewEntries: true, equity: 100_000, reasons: [] },
+    evidence: {
+      strategyVersion: 'SERVER_STOCK_SHADOW_V3',
+      capturedAt: new Date(clock - 750).toISOString(),
+      inputDigest: digest, configDigest: digest, brokerSnapshotDigest: digest,
+      marketDataDigest: digest, marketHealthDigest: digest,
+    },
+  };
+}
+function optionBotDecision(id = 'option-decision-1'): BotDecisionSnapshotInput {
+  return {
+    decisionId: id, botId: 'OPTION_BOT', assetClass: 'OPTION', runId: 'option-run-1',
+    candidateId: 'option-candidate-1', strategyId: 'SERVER_OPTION_SHADOW_V3',
+    symbol: 'AAPL', contractId: 'AAPL261218P00200000', createdAt: clock - 500,
+    decisionType: 'ENTRY_PROPOSAL', disposition: 'APPROVE', action: 'SELL', quantity: 1,
+    candidateSha256: digest, reasonCodes: ['OPTION_SHORT_PUT_ENTRY_CANDIDATE'],
+    sourceRefs: ['shadow-manifest:' + digest],
+    risk: { status: 'CAUTION', allowNewEntries: true, equity: 100_000, reasons: ['NEAR_LIMIT'] },
+    evidence: {
+      strategyVersion: 'SERVER_OPTION_SHADOW_V3',
+      capturedAt: new Date(clock - 750).toISOString(),
+      inputDigest: digest, configDigest: digest, brokerSnapshotDigest: digest,
+      marketDataDigest: digest, marketHealthDigest: digest,
+    },
+  };
+}
+
+test('records immutable STOCK and OPTION bot decisions in the shared hash chain without fabricating forecast probabilities', () => {
+  const journal = new InMemoryPredictionJournal(() => clock);
+  const stock = journal.recordBotDecision(stockBotDecision());
+  const option = journal.recordBotDecision(optionBotDecision());
+  assert.equal(stock.assetClass, 'STOCK');
+  assert.equal(stock.botId, 'STOCK_BOT');
+  assert.equal(option.assetClass, 'OPTION');
+  assert.equal(option.botId, 'OPTION_BOT');
+  assert.equal(option.contractId, 'AAPL261218P00200000');
+  assert.equal(journal.listEvents().filter(event => event.eventType === 'BOT_DECISION_RECORDED').length, 2);
+  assert.equal(journal.getBotDecision(stock.decisionId)?.candidateSha256, digest);
+  assert.equal(verifyPredictionJournal(journal.listEvents()).valid, true);
+  assert.equal(calculateCalibration([], 'STOCK').sampleSize, 0);
+});
+
+test('bot decision recording is idempotent and rejects cross-asset or malformed candidates', () => {
+  const journal = new InMemoryPredictionJournal(() => clock);
+  const first = journal.recordBotDecision(stockBotDecision());
+  const replay = journal.recordBotDecision(stockBotDecision());
+  assert.equal(replay.snapshotSha256, first.snapshotSha256);
+  assert.equal(journal.listEvents().length, 1);
+  assert.throws(() => journal.recordBotDecision({ ...stockBotDecision('cross-asset'), botId: 'OPTION_BOT' }),
+    (error: any) => error.code === 'INVALID_BOT_DECISION');
+  assert.throws(() => journal.recordBotDecision({ ...optionBotDecision('bad-occ'), contractId: 'AAPL261218P0020000' }),
+    (error: any) => error.code === 'INVALID_BOT_DECISION');
+  assert.throws(() => journal.recordBotDecision({ ...stockBotDecision('bad-entry'), quantity: 0 }),
+    (error: any) => error.code === 'INVALID_BOT_DECISION');
+  assert.throws(() => journal.recordBotDecision({ ...stockBotDecision('id-collision'), symbol: 'MSFT' }),
+    (error: any) => error.code === 'INVALID_BOT_DECISION' || error.code === 'BOT_DECISION_ID_COLLISION');
 });
