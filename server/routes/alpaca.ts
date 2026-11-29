@@ -1280,7 +1280,7 @@ export function createAlpacaRouter(
   });
 
   router.get('/api/alpaca/reconciliation/worker-status', async (_req: Request, res: Response) => {
-    const processStatus = reconciliationWorker?.getStatus() || { running: false, unavailable: true };
+    const processStatus: Record<string, any> = reconciliationWorker?.getStatus() || { running: false, unavailable: true };
     let persistedRun: Record<string, any> | null = null;
     let historyAvailable = Boolean(executionLedger);
     let historyError: string | null = null;
