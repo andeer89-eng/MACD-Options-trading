@@ -4,18 +4,13 @@ The module `src/utils/tradeSequenceRobustness.ts` adds deterministic resampling 
 
 ## Input contract
 
-Supply only closed-trade `netPnl` values from one already evaluated strategy/window and the initial balance used for that simulation. Open trades must be excluded. Do not mix strategies, assets, portfolios, or folds into one input series.
+Use the output of one STOCK backtest run. The convenience adapter `runBacktestTradeSequenceRobustness` reads `netPnl` from closed trades and the initial balance from the backtest configuration; end-of-window open trades are automatically excluded. Do not mix strategies, assets, portfolios, or folds into one input series.
 
 Example:
 
 ```ts
-const closedTradeNetPnls = backtest.trades
-  .filter(trade => trade.status !== 'open')
-  .map(trade => trade.netPnl);
-
-const robustness = runTradeSequenceRobustness({
-  closedTradeNetPnls,
-  initialBalance: backtest.config.initialBalance,
+const robustness = runBacktestTradeSequenceRobustness({
+  backtestResult,
   options: {
     iterations: 2_000,
     randomSeed: 20261129,
@@ -25,6 +20,8 @@ const robustness = runTradeSequenceRobustness({
   },
 });
 ```
+
+For callers that already own a validated closed-trade series, the lower-level `runTradeSequenceRobustness` function also accepts `closedTradeNetPnls` and `initialBalance` directly.
 
 ## Methods
 
