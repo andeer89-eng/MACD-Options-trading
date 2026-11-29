@@ -263,6 +263,9 @@ export function classifyOptionLifecycleActivities(
       classification = 'ASSIGNMENT_WITH_UNDERLYING_TRADE';
     } else if (exercises.length > 0 && underlyingTrades.length > 0) {
       classification = 'EXERCISE_WITH_UNDERLYING_TRADE';
+    } else if ((assignments.length > 0 || exercises.length > 0) &&
+        cashSettlements.length > 0 && underlyingTrades.length === 0) {
+      classification = 'CASH_SETTLEMENT';
     } else if ((assignments.length > 0 || exercises.length > 0) && underlyingTrades.length === 0) {
       classification = 'PENDING_UNDERLYING_TRADE';
     } else if (expirations.length > 0) {
