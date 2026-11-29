@@ -5,6 +5,7 @@ import { generateKeyPairSync, sign as signJwt } from 'node:crypto';
 import { createApp } from '../server.ts';
 import { ExecutionLedgerConflictError } from './services/executionLedger.ts';
 import { digestShadowInput } from './services/shadowInputManifest.ts';
+import { createOptionDecisionInputDigest } from '../src/utils/optionsDecisionParity.ts';
 import { createStockBotShadowStrategy } from './services/stockBotShadowStrategy.ts';
 import type { Candle } from '../src/utils/trullasStrategy.ts';
 import { createAlpacaService, isValidAlpacaPaperUrl, resolveAlpacaConfig } from './services/alpaca.ts';
@@ -1138,6 +1139,99 @@ describe('Alpaca Paper Trading Enforcement & Proxy Routes', () => {
 
       const anonymous = await fetch(`${baseUrl}/api/alpaca/bot/cycles/OPTION/shadow`, { method: 'POST' });
       assert.equal(anonymous.status, 401);
+    });
+
+    it('replays a browser-captured OPTION decision snapshot through the authenticated read-only parity endpoint', async () => {
+      const headers = { ...firebaseAuthHeaders(), 'Content-Type': 'application/json' };
+      const startedAt = '2026-11-28T12:00:00.000Z';
+      const snapshot = {
+        schemaVersion: 1,
+        assetClass: 'OPTION',
+        strategyVersion: 'SERVER_OPTION_SHADOW_V3',
+        capturedAt: '2026-11-28T12:00:06.000Z',
+        config: {
+          underlyings: ['SPY'],
+          targetDelta: 0.12,
+          activeMemory: null,
+          minDte: 7,
+          maxOpenPositions: 2,
+          profitTakePercent: 75,
+          tradingWarzStrictFilter: false,
+        },
+        brokerSnapshot: {
+          configured: true,
+          fetchedAt: '2026-11-28T11:59:59.000Z',
+          account: {
+            equity: 100000,
+            cash: 50000,
+            buying_power: 100000,
+            options_buying_power: 50000,
+            options_approved_level: 2,
+          },
+          equityPositions: [],
+          positions: [],
+          orders: [],
+          portfolioHistory: [],
+          orderHistoryComplete: true,
+          portfolioHistoryComplete: true,
+          optionPositions: [],
+          fillHistoryComplete: true,
+        },
+        marketData: {
+          provider: 'ALPACA_OPTIONS',
+          underlyingProvider: 'YAHOO_FINANCE',
+          underlyingInputs: [{
+            symbol: 'SPY',
+            status: 'READY',
+            providerError: false,
+            rawCandles: buildRealishCandles(60),
+          }],
+          underlyingErrors: [],
+          feed: 'opra',
+          fetchedAt: '2026-11-28T12:00:05.000Z',
+          contracts: [],
+          snapshots: [],
+          errors: [],
+          evaluationTimes: {
+            underlyingFetchedAtMs: Date.parse('2026-11-28T12:00:01.000Z'),
+            riskNowMs: Date.parse('2026-11-28T12:00:02.000Z'),
+            contractEvaluationNowMs: Date.parse('2026-11-28T12:00:03.000Z'),
+            snapshotFallbackNowMs: Date.parse('2026-11-28T12:00:04.000Z'),
+            decisionNowMs: Date.parse('2026-11-28T12:00:05.000Z'),
+          },
+        },
+        marketHealth: null,
+      };
+      const response = await fetch(`${baseUrl}/api/alpaca/bot/cycles/OPTION/parity`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ startedAt, snapshot }),
+      });
+      assert.equal(response.status, 200, JSON.stringify(await response.clone().json()));
+      const body = await response.json() as any;
+      assert.equal(body.assetClass, 'OPTION');
+      assert.equal(body.readOnly, true);
+      assert.equal(body.brokerSideEffects, false);
+      assert.equal(body.inputDigest.length, 64);
+      assert.equal(body.inputDigest, digestShadowInput(snapshot));
+      assert.equal(await createOptionDecisionInputDigest(snapshot), body.inputDigest);
+      assert.equal(body.result.status, 'EVALUATED');
+      assert.equal(body.result.execution.ordersSubmitted, 0);
+      assert.equal(body.result.execution.brokerSideEffects, false);
+
+      const anonymous = await fetch(`${baseUrl}/api/alpaca/bot/cycles/OPTION/parity`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ startedAt, snapshot }),
+      });
+      assert.equal(anonymous.status, 401);
+
+      const invalid = await fetch(`${baseUrl}/api/alpaca/bot/cycles/OPTION/parity`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ startedAt, snapshot: { schemaVersion: 1, assetClass: 'STOCK' } }),
+      });
+      assert.equal(invalid.status, 400);
     });
 
     it('persists explicit owner arming and makes the owner kill switch override both bots', async () => {

@@ -8,7 +8,7 @@ import { buildPositionReconciliation } from '../services/positionReconciliation.
 import { getBotOrderBlockReason, getBotOptionCapabilityViolation } from '../services/tradingControl.ts';
 import { ExecutionLedgerConflictError, ExecutionLedgerUnavailableError } from '../services/executionLedger.ts';
 import { createOrderIntent, OrderIntentValidationError, type OrderIntentSource } from '../services/orderIntent.ts';
-import { replayOptionShadowRun } from '../services/optionBotShadowReplay.ts';
+import { evaluateOptionShadowSnapshot, replayOptionShadowRun } from '../services/optionBotShadowReplay.ts';
 import { classifyOptionLifecycleActivities } from '../services/optionLifecycleReconciliation.ts';
 import { buildOptionLifecycleSettlementPreview } from '../services/optionLifecycleSettlementPreview.ts';
 import { buildOptionLifecycleAudit } from '../services/optionLifecycleAudit.ts';
@@ -414,6 +414,41 @@ export function createAlpacaRouter(
       res.json({ mode: 'PAPER', ownerId, cycle: responseCycle, journal });
     } catch (err) {
       handleAlpacaError(res, err);
+    }
+  });
+
+  router.post('/api/alpaca/bot/cycles/OPTION/parity', async (req: Request, res: Response) => {
+    const ownerId = (req as Request & { alpacaUid?: string }).alpacaUid || '';
+    if (!ownerId) {
+      res.status(401).json({ error: 'Verified Alpaca owner identity is missing.', mode: 'PAPER' });
+      return;
+    }
+    try {
+      const body = req.body && typeof req.body === 'object' && !Array.isArray(req.body)
+        ? req.body as Record<string, unknown>
+        : {};
+      if (!body.snapshot || typeof body.startedAt !== 'string') {
+        res.status(400).json({ error: 'A complete OPTION snapshot and startedAt timestamp are required.', mode: 'PAPER' });
+        return;
+      }
+      const evaluation = await evaluateOptionShadowSnapshot(body.snapshot as any, body.startedAt);
+      res.json({
+        mode: 'PAPER',
+        assetClass: 'OPTION',
+        readOnly: true,
+        brokerSideEffects: false,
+        inputDigest: evaluation.inputDigest,
+        resultDigest: evaluation.resultDigest,
+        result: evaluation.result,
+      });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Shared OPTION snapshot evaluation failed.',
+        mode: 'PAPER',
+        assetClass: 'OPTION',
+        readOnly: true,
+        brokerSideEffects: false,
+      });
     }
   });
 
