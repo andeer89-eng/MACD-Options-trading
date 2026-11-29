@@ -348,6 +348,7 @@ export const OptionsAutomatedPortfolioManager: React.FC<OptionsAutomatedPortfoli
       openOrders: activeOverview.orders || [],
       equityHistory: activeOverview.portfolioHistory || [],
       fetchedAt: activeOverview.fetchedAt,
+      now: new Date(riskNowMs),
     });
     if (!portfolioRisk.allowNewEntries) {
       actionsLog.push(`Portfolio risk gate ${portfolioRisk.status}: ${portfolioRisk.reasons.join(' ')} New option entries blocked; risk-reducing exits remain enabled.`);
@@ -528,6 +529,7 @@ export const OptionsAutomatedPortfolioManager: React.FC<OptionsAutomatedPortfoli
           ],
           equityHistory: activeOverview.portfolioHistory || [],
           fetchedAt: activeOverview.fetchedAt,
+          now: new Date(riskNowMs),
         });
         if (!proposedPortfolioRisk.allowNewEntries) {
           actionsLog.push(`Skipped ${chosen.symbol}: proposed position breaches portfolio limits — ${proposedPortfolioRisk.reasons.join(' ')}`);
