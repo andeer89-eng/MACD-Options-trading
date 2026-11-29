@@ -1,6 +1,6 @@
-# Alpaca option lifecycle activity ingestion
+# Alpaca option lifecycle activity ingestion and ledger
 
-The Alpaca Paper overview now fetches the documented option lifecycle activity types from the Trading API account-activities endpoint:
+The Alpaca Paper overview fetches these option lifecycle activity types from the Trading API account-activities endpoint:
 
 - `OPASN`: option assignment
 - `OPEXC`: option exercise
@@ -9,17 +9,29 @@ The Alpaca Paper overview now fetches the documented option lifecycle activity t
 - `OPCA`: option corporate action
 - `OPCSH`: cash deliverable for a non-standard option contract
 
-Each activity is normalized into a broker-sourced DTO containing activity ID, type, date, OCC/equity symbol, quantity, net amount, price, status, and description. The endpoint is paginated with `page_token`, de-duplicates activity IDs, and caps retrieval at 100 pages of 100 records. The overview exposes `optionLifecycleHistoryComplete` and `optionLifecycleHistoryError`; an incomplete or failed lifecycle query does not invalidate otherwise successful account, position, order, or fill data.
+The reader paginates with `page_token`, caps retrieval at 100 pages of 100 records, and reports `optionLifecycleHistoryComplete` and `optionLifecycleHistoryError`. A lifecycle history failure is isolated from otherwise successful account, position, order, and fill data.
+
+## Event identity
+
+Alpaca's option-event examples reuse the same raw activity `id` for an option event and its paired `OPTRD` row. The reader therefore deduplicates by the composite `activityId + activityType`, not by raw ID alone. The Firestore ledger stores a stable `activityKey` derived from those two fields. `OPTRD` rows use a sibling-safe document key; primary option events retain compatibility with the earlier schema-v1 records. Payload changes under an existing activity key are rejected as immutable-ledger conflicts.
+
+## Persistence and API
+
+The authenticated sync endpoint `POST /api/alpaca/option-lifecycle/sync` persists events in a separate owner-scoped Firestore collection using create-only writes and canonical SHA-256 payload digests. Repeated syncs are idempotent. A sync manifest records the source fetch time, event digest, and whether the broker history was complete.
+
+Read persisted events through `GET /api/alpaca/option-lifecycle/events` with bounded pagination. Both endpoints require a verified Firebase owner and a configured Alpaca Paper account.
 
 ## Accounting boundary
 
-This increment is a read-only broker activity snapshot in the authenticated overview response. It does not yet persist a separate local lifecycle event store and does not mutate the local share inventory, cash, or trade journal. Alpaca's Positions and Account endpoints remain authoritative for current holdings and balances.
+The lifecycle event store is an immutable evidence ledger. It does not mutate broker positions, cash, local journal lots, or broker orders. Alpaca's Positions and Account endpoints remain authoritative for current holdings and balances.
 
-For a short put assignment, Alpaca can report an `OPASN` event for the option and a paired `OPTRD` event showing the underlying shares purchased at strike. A short call assignment can similarly produce an underlying sale. Both records are retained in the response as separate source events; the paired underlying trade must not be counted again as a new synthetic fill if Alpaca's position snapshot already includes it.
+For a short put assignment, Alpaca can report an `OPASN` event for the option and a paired `OPTRD` event showing the underlying shares purchased at strike. A short call assignment can similarly produce an underlying sale. The paired `OPTRD` record is retained as broker evidence and must not be counted again as a synthetic fill when the broker position snapshot already reflects the share movement.
+
+`OPCSH` can have an empty symbol and zero quantity while carrying a cash amount; the ledger preserves that cash event without fabricating an underlying position. `OPCA` is retained as corporate-action evidence, but this increment does not yet transform contract deliverables or infer replacement positions.
 
 ## Paper Trading timing
 
-Alpaca documents that option non-trade activities on Paper may appear in the Activities endpoint at the start of the following day even though balances and positions update immediately. Therefore a missing same-day assignment/exercise activity is not proof that no settlement occurred. Reconcile the event snapshot against current broker positions and cash, and treat an incomplete history as inconclusive.
+Alpaca documents that option non-trade activities on Paper may appear in the Activities endpoint at the start of the following day even though balances and positions update immediately. A missing same-day assignment/exercise event is therefore not proof that no settlement occurred. Incomplete history remains inconclusive and must be reconciled against broker positions and cash.
 
 ## Sources
 
