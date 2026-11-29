@@ -10,6 +10,7 @@ import { ExecutionLedgerConflictError, ExecutionLedgerUnavailableError } from '.
 import { createOrderIntent, OrderIntentValidationError, type OrderIntentSource } from '../services/orderIntent.ts';
 import { replayOptionShadowRun } from '../services/optionBotShadowReplay.ts';
 import { classifyOptionLifecycleActivities } from '../services/optionLifecycleReconciliation.ts';
+import { buildOptionLifecycleSettlementPreview } from '../services/optionLifecycleSettlementPreview.ts';
 import { buildOptionLifecycleAudit } from '../services/optionLifecycleAudit.ts';
 import { replayOptionShadowRunV2 } from '../services/optionBotShadowReplayV2.ts';
 import { replayStockShadowRun } from '../services/stockBotShadowReplay.ts';
@@ -165,6 +166,15 @@ export function createAlpacaRouter(
       });
 
       const groups = classifyOptionLifecycleActivities(ledgerHistory.events as any[]);
+      const settlementPreview = buildOptionLifecycleSettlementPreview({
+        groups,
+        orders: overview.orders,
+        fills: overview.fills,
+        lifecycleHistoryComplete: ledgerHistory.complete &&
+          latestSync?.historyComplete === true && overview.optionLifecycleHistoryComplete === true,
+        orderHistoryComplete: overview.orderHistoryComplete === true,
+        fillHistoryComplete: overview.fillHistoryComplete === true,
+      });
       const count = (classification: string) => groups.filter(group => group.classification === classification).length;
       const summary = {
         groups: groups.length,
@@ -185,6 +195,11 @@ export function createAlpacaRouter(
         premiumTransfersPending: groups.filter(group =>
           group.settlementEvidence.premiumTransferStatus === 'NOT_COMPUTED_FIFO_OPTION_LOT_REQUIRED'
         ).length,
+        settlementPreviewsReady: settlementPreview.filter(item => item.status === 'PREVIEW_READY').length,
+        settlementPreviewsPending: settlementPreview.filter(item => item.status !== 'PREVIEW_READY').length,
+        settlementPremiumCashDeltaPreview: settlementPreview.reduce(
+          (sum, item) => sum + (item.premiumCashDelta ?? 0), 0,
+        ),
       };
 
       res.json({
@@ -198,6 +213,8 @@ export function createAlpacaRouter(
         nextPageToken: ledgerHistory.nextPageToken,
         summary,
         groups,
+        settlementPreview,
+        settlementPreviewReadOnly: true,
         accountingApplied: false,
         positionMutationPerformed: false,
       });
