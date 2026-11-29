@@ -7,7 +7,7 @@ Completed STOCK and OPTION shadow evaluations now persist the exact normalized d
 The snapshot package contains:
 - versioned strategy/configuration inputs, including STOCK candidate queue and active learning memory;
 - a broker risk snapshot containing only fields required by the decision/risk code;
-- the exact validated STOCK candles or OPTION OCC contract and OPRA quote inputs;
+- the raw STOCK and OPTION underlying candle responses plus validated decision candles, and OPTION OCC contract/OPRA quote inputs;
 - market-health input and evaluation timestamps needed to reproduce time-dependent gates.
 
 ## Privacy boundary
@@ -41,7 +41,7 @@ Both STOCK and OPTION now support deterministic read-only replay verification ag
 OPTION replay verification is available at `GET /api/alpaca/bot/cycles/OPTION/shadow/{runId}/replay/verify`. It re-runs the supported short-put evaluator with the captured timestamps and compares the canonical result SHA-256 with the immutable journal. HTTP 200 means exact match; HTTP 409 means the replay output differs. STOCK and OPTION deterministic replay verification are both available. Neither path submits or cancels broker orders.
 
 
-STOCK deterministic replay verification is available at `GET /api/alpaca/bot/cycles/STOCK/shadow/{runId}/replay/verify` for strategy version SERVER_STOCK_SHADOW_V2. OPTION verification is available at the corresponding OPTION path for strategy version SERVER_OPTION_SHADOW_V3. Both endpoints are owner-authenticated, read-only, and compare canonical result digests; HTTP 200 means MATCH and HTTP 409 means MISMATCH.
+STOCK deterministic replay verification is available at `GET /api/alpaca/bot/cycles/STOCK/shadow/{runId}/replay/verify` for strategy version SERVER_STOCK_SHADOW_V2. OPTION verification is available at the corresponding OPTION path for strategy versions SERVER_OPTION_SHADOW_V2 and SERVER_OPTION_SHADOW_V3. V2 replay uses the preserved legacy evaluator; V3 revalidates the raw underlying candle snapshot. Both endpoints are owner-authenticated, read-only, and compare canonical result digests; HTTP 200 means MATCH and HTTP 409 means MISMATCH.
 
 
 OPTION strategy V2 also includes profit-target/expiry exit proposals and both proposed-portfolio and single-trade short-put risk gates. Exit proposals remain informational; they do not cancel orders or close positions.
