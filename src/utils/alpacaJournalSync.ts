@@ -257,6 +257,9 @@ interface LotState {
   lifecycleEffectiveUnderlyingPrice?: number;
   lifecycleUnderlyingShareDelta?: number;
   lifecycleSettlementKind?: 'UNDERLYING_DELIVERY' | 'CASH_SETTLEMENT' | 'WORTHLESS_EXPIRY';
+  lifecycleSettlementCashDelta?: number;
+  lifecycleOptionExitPrice?: number;
+  lifecycleOptionRealizedPnlPreview?: number;
 }
 
 interface AlpacaExecutionEvent {
@@ -275,6 +278,9 @@ interface AlpacaExecutionEvent {
   lifecycleEffectiveUnderlyingPrice?: number;
   lifecycleUnderlyingShareDelta?: number;
   lifecycleSettlementKind?: 'UNDERLYING_DELIVERY' | 'CASH_SETTLEMENT' | 'WORTHLESS_EXPIRY';
+  lifecycleSettlementCashDelta?: number;
+  lifecycleOptionExitPrice?: number;
+  lifecycleOptionRealizedPnlPreview?: number;
 }
 
 function isUsableLifecycleSettlementPreview(
@@ -512,6 +518,9 @@ function buildAlpacaExecutionEvents(
         lifecycleEffectiveUnderlyingPrice: preview.effectiveUnderlyingPrice ?? undefined,
         lifecycleUnderlyingShareDelta: preview.underlyingShareDelta,
         lifecycleSettlementKind: preview.settlementKind,
+        lifecycleSettlementCashDelta: preview.settlementCashDelta ?? undefined,
+        lifecycleOptionExitPrice: preview.optionExitPrice ?? undefined,
+        lifecycleOptionRealizedPnlPreview: preview.optionRealizedPnlPreview ?? undefined,
         timestamp,
       };
 
@@ -595,6 +604,10 @@ function pairAlpacaOrdersFifo(
         previous.lifecyclePremiumAmount = execution.lifecyclePremiumAmount;
         previous.lifecycleEffectiveUnderlyingPrice = execution.lifecycleEffectiveUnderlyingPrice;
         previous.lifecycleUnderlyingShareDelta = execution.lifecycleUnderlyingShareDelta;
+        previous.lifecycleSettlementKind = execution.lifecycleSettlementKind;
+        previous.lifecycleSettlementCashDelta = execution.lifecycleSettlementCashDelta;
+        previous.lifecycleOptionExitPrice = execution.lifecycleOptionExitPrice;
+        previous.lifecycleOptionRealizedPnlPreview = execution.lifecycleOptionRealizedPnlPreview;
       } else {
         completedByOrderPair.set(closedId, {
           id: closedId,
@@ -617,6 +630,10 @@ function pairAlpacaOrdersFifo(
           lifecyclePremiumAmount: execution.lifecyclePremiumAmount,
           lifecycleEffectiveUnderlyingPrice: execution.lifecycleEffectiveUnderlyingPrice,
           lifecycleUnderlyingShareDelta: execution.lifecycleUnderlyingShareDelta,
+          lifecycleSettlementKind: execution.lifecycleSettlementKind,
+          lifecycleSettlementCashDelta: execution.lifecycleSettlementCashDelta,
+          lifecycleOptionExitPrice: execution.lifecycleOptionExitPrice,
+          lifecycleOptionRealizedPnlPreview: execution.lifecycleOptionRealizedPnlPreview,
         });
       }
 
@@ -643,6 +660,10 @@ function pairAlpacaOrdersFifo(
         lifecyclePremiumAmount: execution.lifecyclePremiumAmount,
         lifecycleEffectiveUnderlyingPrice: execution.lifecycleEffectiveUnderlyingPrice,
         lifecycleUnderlyingShareDelta: execution.lifecycleUnderlyingShareDelta,
+        lifecycleSettlementKind: execution.lifecycleSettlementKind,
+        lifecycleSettlementCashDelta: execution.lifecycleSettlementCashDelta,
+        lifecycleOptionExitPrice: execution.lifecycleOptionExitPrice,
+        lifecycleOptionRealizedPnlPreview: execution.lifecycleOptionRealizedPnlPreview,
       });
     }
 
@@ -858,7 +879,11 @@ export function mapAlpacaOrdersToJournalEntries(
             : [`alpaca-close:${lot.closeOrderId}`]
           : []),
         ...(lot.closeSource === 'LIFECYCLE' && lot.closeLifecycleActivityId
-          ? ['OPTION_LIFECYCLE_SETTLED', `option-lifecycle-settlement:${lot.closeLifecycleActivityId}`]
+          ? lot.lifecycleSettlementKind === 'CASH_SETTLEMENT'
+            ? ['OPTION_LIFECYCLE_CASH_SETTLED', `option-lifecycle-cash-settlement:${lot.closeLifecycleActivityId}`]
+            : lot.lifecycleSettlementKind === 'WORTHLESS_EXPIRY'
+              ? ['OPTION_LIFECYCLE_EXPIRED_WORTHLESS', `option-lifecycle-expiry:${lot.closeLifecycleActivityId}`]
+              : ['OPTION_LIFECYCLE_SETTLED', `option-lifecycle-settlement:${lot.closeLifecycleActivityId}`]
           : []),
         ...(lot.openSource === 'LIFECYCLE' && lot.openLifecycleActivityId
           ? ['OPTION_LIFECYCLE_UNDERLYING_DELIVERY', `option-lifecycle-underlying:${lot.openLifecycleActivityId}`]
@@ -910,7 +935,11 @@ export function mapAlpacaOrdersToJournalEntries(
       : '';
     const lifecycleCloseNote = lot.closeSource === 'LIFECYCLE' && lot.closeLifecycleActivityId
       ? lot.isOption
-        ? `[OPTION LIFECYCLE SETTLED: ${lot.closeLifecycleActivityId}] Assignment/exercise transferred this option lot's opening premium into ${lot.lifecycleUnderlyingSymbol || 'the underlying'} share basis/proceeds. The option lot is closed at its own opening premium with zero standalone P&L to prevent double-counting. Fees are excluded.`
+        ? lot.lifecycleSettlementKind === 'CASH_SETTLEMENT'
+          ? `[OPTION LIFECYCLE CASH SETTLED: ${lot.closeLifecycleActivityId}] Broker cash deliverable ${(lot.lifecycleSettlementCashDelta ?? 0) >= 0 ? 'credited' : 'debited'} ${Math.abs(lot.lifecycleSettlementCashDelta ?? 0).toFixed(2)}; option lot closed at ${(lot.lifecycleOptionExitPrice ?? lot.exitPrice ?? 0).toFixed(4)} per contract share. Previewed realized P&L ${(lot.lifecycleOptionRealizedPnlPreview ?? lot.realizedPnL ?? 0).toFixed(2)}. Fees excluded.`
+          : lot.lifecycleSettlementKind === 'WORTHLESS_EXPIRY'
+            ? `[OPTION LIFECYCLE EXPIRED WORTHLESS: ${lot.closeLifecycleActivityId}] Broker OPEXP confirms out-of-the-money expiry; option lot closed at zero and the opening premium is realized as ${(lot.lifecycleOptionRealizedPnlPreview ?? lot.realizedPnL ?? 0) >= 0 ? 'income' : 'loss'} of ${Math.abs(lot.lifecycleOptionRealizedPnlPreview ?? lot.realizedPnL ?? 0).toFixed(2)}. Fees excluded.`
+            : `[OPTION LIFECYCLE SETTLED: ${lot.closeLifecycleActivityId}] Assignment/exercise transferred this option lot's opening premium into ${lot.lifecycleUnderlyingSymbol || 'the underlying'} share basis/proceeds. The option lot is closed at its own opening premium with zero standalone P&L to prevent double-counting. Fees are excluded.`
         : `[OPTION LIFECYCLE UNDERLYING SETTLEMENT: ${lot.closeLifecycleActivityId}] Underlying share FIFO was settled at the premium-adjusted execution price of ${(lot.lifecycleEffectiveUnderlyingPrice ?? lot.exitPrice ?? 0).toFixed(4)} per share. Fees are excluded.`
       : '';
     const lifecycleOpenNote = lot.openSource === 'LIFECYCLE' && lot.openLifecycleActivityId
