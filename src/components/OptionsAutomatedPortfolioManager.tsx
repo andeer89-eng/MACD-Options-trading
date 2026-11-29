@@ -218,7 +218,7 @@ export const OptionsAutomatedPortfolioManager: React.FC<OptionsAutomatedPortfoli
             { signal }
           );
           if (!resp.ok || !resp.data) {
-            return { symbol, error: resp.error || 'UNDERLYING_MARKET_DATA_UNAVAILABLE', rawCandles: [], candidate: null };
+            return { symbol, error: resp.error || 'UNDERLYING_MARKET_DATA_UNAVAILABLE', providerError: true, rawCandles: [], candidate: null };
           }
           const bars = Array.isArray(resp.data?.candles) ? resp.data.candles : [];
           const normalizedCandles: Candle[] = bars.map((b: any, idx: number) => ({
@@ -231,11 +231,11 @@ export const OptionsAutomatedPortfolioManager: React.FC<OptionsAutomatedPortfoli
             volume: Number(b.volume ?? 0),
           }));
           if (normalizedCandles.length < 5) {
-            return { symbol, error: 'INSUFFICIENT_UNDERLYING_CANDLES', rawCandles: normalizedCandles, candidate: null };
+            return { symbol, error: 'INSUFFICIENT_UNDERLYING_CANDLES', providerError: false, rawCandles: normalizedCandles, candidate: null };
           }
           const latestClose = Number(normalizedCandles[normalizedCandles.length - 1]?.close);
           if (!Number.isFinite(latestClose) || latestClose <= 0) {
-            return { symbol, error: 'INVALID_UNDERLYING_PRICE', rawCandles: normalizedCandles, candidate: null };
+            return { symbol, error: 'INVALID_UNDERLYING_PRICE', providerError: false, rawCandles: normalizedCandles, candidate: null };
           }
           return {
             symbol,
@@ -256,6 +256,7 @@ export const OptionsAutomatedPortfolioManager: React.FC<OptionsAutomatedPortfoli
           return {
             symbol,
             error: error instanceof Error ? error.message.slice(0, 200) : 'UNDERLYING_MARKET_DATA_ERROR',
+            providerError: true,
             rawCandles: [],
             candidate: null,
           };
@@ -267,7 +268,7 @@ export const OptionsAutomatedPortfolioManager: React.FC<OptionsAutomatedPortfoli
       underlyingInputs: settled.map((item) => ({
         symbol: item.symbol,
         status: item.error ? 'ERROR' : 'READY',
-        providerError: Boolean(item.error),
+        providerError: Boolean(item.providerError),
         ...(item.error ? { error: item.error } : {}),
         rawCandles: item.rawCandles,
       })),
