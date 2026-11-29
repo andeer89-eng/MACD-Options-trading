@@ -543,7 +543,7 @@ describe('Persistent Firestore execution ledger', () => {
         status: 'executed', description: 'Option Assignment',
       },
       {
-        id: 'activity-underlying-trade-1', activity_type: 'OPTRD', date: '2026-11-20',
+        id: 'activity-assignment-1', activity_type: 'OPTRD', date: '2026-11-20',
         symbol: 'SPY', qty: 100, net_amount: -56_000, price: 560,
         status: 'executed', description: 'Underlying shares delivered after assignment',
       },
