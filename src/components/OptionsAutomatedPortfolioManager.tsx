@@ -452,20 +452,12 @@ export const OptionsAutomatedPortfolioManager: React.FC<OptionsAutomatedPortfoli
           maxStrike: anchoredMaxStrike,
           limit: 12,
         });
-        if (!chainRes.ok || chainRes.contracts.length === 0) continue;
-        const parityChain: Record<string, any> = {
-          underlying: cand.symbol,
-          contracts: chainRes.contracts.map((contract) => ({
-            symbol: String(contract.symbol || ''),
-            underlying_symbol: String(contract.underlying_symbol || ''),
-            type: String(contract.type || ''),
-            expiration_date: String(contract.expiration_date || ''),
-            strike_price: Number(contract.strike_price),
-            tradable: Boolean(contract.tradable),
-          })),
-          snapshots: [],
-        };
-        parityOptionChains.push(parityChain);
+        if (!chainRes.ok) {
+          parityScanErrors.push({ underlying: cand.symbol, error: chainRes.error || 'OPTIONS_DATA_ERROR' });
+          continue;
+        }
+        if (chainRes.contracts.length === 0) continue;
+        parityContracts.push(...chainRes.contracts);
 
         const tradable = chainRes.contracts
           .filter((c) => c.tradable && !pendingSymbols.has(c.symbol.toUpperCase()))
@@ -474,22 +466,14 @@ export const OptionsAutomatedPortfolioManager: React.FC<OptionsAutomatedPortfoli
 
         const snapshotRes = await fetchAlpacaOptionSnapshots(tradable.slice(0, 100).map((c) => c.symbol), 'opra');
         if (!snapshotRes.ok) {
+          parityScanErrors.push({ underlying: cand.symbol, error: snapshotRes.error || 'OPTIONS_DATA_ERROR' });
           actionsLog.push(`Skipped ${cand.symbol}: OPRA option quotes unavailable — ${snapshotRes.error || 'feed error'}`);
           continue;
         }
-        parityChain.snapshots = snapshotRes.snapshots.map((snapshot) => ({
-          symbol: String(snapshot.symbol || ''),
-          isUsable: Boolean(snapshot.isUsable),
-          bidPrice: snapshot.bidPrice === null ? null : Number(snapshot.bidPrice),
-          askPrice: snapshot.askPrice === null ? null : Number(snapshot.askPrice),
-          spreadPercent: snapshot.spreadPercent === null ? null : Number(snapshot.spreadPercent),
-          delta: snapshot.delta === null ? null : Number(snapshot.delta),
-          bidSize: snapshot.bidSize === null ? null : Number(snapshot.bidSize),
-          askSize: snapshot.askSize === null ? null : Number(snapshot.askSize),
-          impliedVolatility: snapshot.impliedVolatility === null ? null : Number(snapshot.impliedVolatility),
-          quoteTimestamp: snapshot.quoteTimestamp || null,
-          quoteAgeMs: snapshot.quoteAgeMs === null ? null : Number(snapshot.quoteAgeMs),
-        }));
+        paritySnapshots.push(...snapshotRes.snapshots);
+        if (snapshotRes.fetchedAt && snapshotRes.fetchedAt > paritySnapshotsFetchedAt) {
+          paritySnapshotsFetchedAt = snapshotRes.fetchedAt;
+        }
         const snapshotsBySymbol = new Map(snapshotRes.snapshots.map((snapshot) => [snapshot.symbol, snapshot]));
         const deltaPolicy = resolveOptionsTargetDeltaPolicy(
           latestAccount.targetDelta,
