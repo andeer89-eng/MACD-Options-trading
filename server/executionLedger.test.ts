@@ -586,6 +586,7 @@ describe('Persistent Firestore execution ledger', () => {
     assert.equal(listed.nextPageToken, null);
     assert.deepEqual(new Set(listed.events.map(event => event.activityType)), new Set(['OPASN', 'OPTRD', 'OPCA', 'OPCSH']));
     assert.equal(listed.events.filter(event => event.activityType === 'OPCA').length, 2);
+    assert.ok(listed.events.filter(event => event.activityType === 'OPCA').every(event => event.activitySubType === 'SPLIT.FSPLIT'));
     assert.equal(listed.events[0].ownerId, 'owner-a');
     assert.equal(listed.events[0].source, 'ALPACA_PAPER_ACCOUNT_ACTIVITY');
     assert.equal((await ledger.listOptionLifecycleActivities('owner-b')).events.length, 0);
