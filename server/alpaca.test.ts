@@ -1268,7 +1268,12 @@ describe('Alpaca Paper Trading Enforcement & Proxy Routes', () => {
       assert.equal(reconciliation.summary.expirationsWithoutDelivery, 1);
       assert.equal(reconciliation.summary.corporateActionReplacements, 1);
       assert.equal(reconciliation.summary.cashSettlements, 1);
-      assert.equal(reconciliation.summary.requiresFollowUp, 2);
+      // Assignment, exercise, expiry, corporate action and cash settlement all
+      // retain an accounting review marker until their economic effects are posted.
+      assert.equal(reconciliation.summary.requiresFollowUp, 5);
+      assert.equal(reconciliation.summary.brokerLegsMatched, 2);
+      assert.equal(reconciliation.summary.brokerLegsNeedingReview, 0);
+      assert.equal(reconciliation.summary.premiumTransfersPending, 2);
       assert.equal(reconciliation.audit.coverage.syncManifestPresent, true);
       assert.equal(reconciliation.audit.coverage.historyComplete, true);
       assert.equal(reconciliation.audit.coverage.integrityVerified, true);
