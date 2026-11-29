@@ -56,10 +56,76 @@ export function createAlpacaRouter(
     }
   });
 
-  router.get('/api/alpaca/overview', async (_req: Request, res: Response) => {
+  router.get('/api/alpaca/overview', async (req: Request, res: Response) => {
     try {
       const overview = await alpaca.getOverview();
-      res.json(overview);
+      const ownerId = (req as Request & { alpacaUid?: string }).alpacaUid || '';
+      if (!ownerId || !executionLedger ||
+          typeof executionLedger.listAllOptionLifecycleActivities !== 'function' ||
+          typeof executionLedger.listOptionLifecycleSyncRuns !== 'function') {
+        res.json({
+          ...overview,
+          optionLifecycleSettlementPreview: [],
+          optionLifecycleSettlementPreviewIntegrityVerified: false,
+          optionLifecycleSettlementPreviewHistoryComplete: false,
+        });
+        return;
+      }
+
+      try {
+        const [ledgerHistory, syncHistory] = await Promise.all([
+          executionLedger.listAllOptionLifecycleActivities(ownerId, { maxPages: 100, maxRecords: 50_000 }),
+          executionLedger.listOptionLifecycleSyncRuns(ownerId, { limit: 1 }),
+        ]);
+        const latestSync = syncHistory.syncRuns[0] || null;
+        const audit = buildOptionLifecycleAudit({
+          ownerId,
+          events: ledgerHistory.events as any[],
+          syncManifest: latestSync as any,
+          brokerPositions: (overview.positions || []).map((position: any) => ({
+            symbol: position.symbol,
+            qty: position.qty,
+            side: position.side,
+            asset_class: position.asset_class,
+          })),
+          asOf: new Date(overview.fetchedAt),
+          historyTruncated: !ledgerHistory.complete,
+          currentBrokerHistoryComplete: overview.optionLifecycleHistoryComplete === true,
+          currentBrokerHistoryError: overview.optionLifecycleHistoryError,
+        });
+        const groups = classifyOptionLifecycleActivities(ledgerHistory.events as any[]);
+        const settlementHistoryVerified = Boolean(
+          ledgerHistory.complete &&
+          latestSync?.historyComplete === true &&
+          overview.optionLifecycleHistoryComplete === true &&
+          audit.coverage.integrityVerified &&
+          audit.coverage.reconciliationComplete
+        );
+        const settlementPreview = buildOptionLifecycleSettlementPreview({
+          groups,
+          orders: overview.orders || [],
+          fills: overview.fills || [],
+          lifecycleHistoryComplete: settlementHistoryVerified,
+          orderHistoryComplete: overview.orderHistoryComplete === true,
+          fillHistoryComplete: overview.fillHistoryComplete === true,
+        });
+        res.json({
+          ...overview,
+          optionLifecycleSettlementPreview: settlementPreview,
+          optionLifecycleSettlementPreviewIntegrityVerified: audit.coverage.integrityVerified,
+          optionLifecycleSettlementPreviewHistoryComplete: settlementHistoryVerified,
+        });
+      } catch (settlementError) {
+        res.json({
+          ...overview,
+          optionLifecycleSettlementPreview: [],
+          optionLifecycleSettlementPreviewIntegrityVerified: false,
+          optionLifecycleSettlementPreviewHistoryComplete: false,
+          optionLifecycleSettlementPreviewError: settlementError instanceof Error
+            ? settlementError.message
+            : 'OPTION lifecycle audit is unavailable for journal settlement.',
+        });
+      }
     } catch (err) {
       handleAlpacaError(res, err);
     }
