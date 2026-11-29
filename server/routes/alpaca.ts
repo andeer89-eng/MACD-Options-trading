@@ -9,6 +9,7 @@ import { getBotOrderBlockReason, getBotOptionCapabilityViolation } from '../serv
 import { ExecutionLedgerConflictError, ExecutionLedgerUnavailableError } from '../services/executionLedger.ts';
 import { createOrderIntent, OrderIntentValidationError, type OrderIntentSource } from '../services/orderIntent.ts';
 import { replayOptionShadowRun } from '../services/optionBotShadowReplay.ts';
+import { replayOptionShadowRunV2 } from '../services/optionBotShadowReplayV2.ts';
 import { replayStockShadowRun } from '../services/stockBotShadowReplay.ts';
 type ExecutionLedger = ReturnType<typeof createExecutionLedger>;
 type StockBotShadowRunner = (ownerId: string, portfolio: any) => Promise<any>;
@@ -240,19 +241,22 @@ export function createAlpacaRouter(
         return;
       }
       const supportedVersions = botId === 'OPTION'
-        ? ['SERVER_OPTION_SHADOW_V2']
+        ? ['SERVER_OPTION_SHADOW_V2', 'SERVER_OPTION_SHADOW_V3']
         : ['SERVER_STOCK_SHADOW_V2', 'SERVER_STOCK_SHADOW_V3'];
-      if (!supportedVersions.includes(String(replay.inputSnapshot.strategyVersion))) {
+      const recordedVersion = String(replay.inputSnapshot.strategyVersion || '');
+      if (!supportedVersions.includes(recordedVersion)) {
         res.status(422).json({
           error: 'This historical shadow run uses an unsupported replay strategy version.',
           supportedVersions,
-          recordedVersion: replay.inputSnapshot.strategyVersion,
+          recordedVersion,
           mode: 'PAPER',
         });
         return;
       }
       const verification = botId === 'OPTION'
-        ? await replayOptionShadowRun(replay.record as any, replay.inputSnapshot as any)
+        ? recordedVersion === 'SERVER_OPTION_SHADOW_V2'
+          ? await replayOptionShadowRunV2(replay.record as any, replay.inputSnapshot as any)
+          : await replayOptionShadowRun(replay.record as any, replay.inputSnapshot as any)
         : await replayStockShadowRun(replay.record as any, replay.inputSnapshot as any);
       res.status(verification.matched ? 200 : 409).json({
         mode: 'PAPER',
