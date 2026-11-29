@@ -1014,6 +1014,7 @@ describe('Alpaca Paper Trading Enforcement & Proxy Routes', () => {
             isAutoPilotActive: true,
             activeMemory: {
               calibratedMaxDelta: 0.10,
+              calibratedProfitTakePct: 75,
               learningIterations: 8,
               lastUpdated: '2026-11-28T11:00:00.000Z',
             },
@@ -1032,6 +1033,7 @@ describe('Alpaca Paper Trading Enforcement & Proxy Routes', () => {
       assert.equal(body.cycle.value.result.assetClass, 'OPTION');
       assert.equal(body.cycle.value.result.receivedPortfolio.targetDelta, 0.14);
       assert.equal(body.cycle.value.result.receivedPortfolio.activeMemory.calibratedMaxDelta, 0.10);
+      assert.equal(body.cycle.value.result.receivedPortfolio.activeMemory.calibratedProfitTakePct, 75);
       assert.equal(body.cycle.value.result.receivedPortfolio.isAutoPilotActive, false);
       assert.equal(body.cycle.value.result.execution.ordersSubmitted, 0);
       assert.equal(body.cycle.value.result.execution.brokerSideEffects, false);

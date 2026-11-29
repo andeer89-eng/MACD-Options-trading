@@ -81,7 +81,7 @@ import {
 } from '../utils/entryMarketContext';
 import type { RegimePerformanceStat } from '../utils/activeLearningEngine';
 import { acquirePortfolioCycleLock, evaluatePortfolioRisk, evaluateShortPutOrderRisk } from '../utils/portfolioRiskEngine';
-import { resolveOptionsTargetDeltaPolicy } from '../utils/optionsDeltaPolicy';
+import { resolveOptionsProfitTakePolicy, resolveOptionsTargetDeltaPolicy } from '../utils/optionsDeltaPolicy';
 
 interface OptionsAutomatedPortfolioManagerProps {
   onSelectSymbolForChart: (sym: string) => void;
@@ -167,10 +167,14 @@ export const OptionsAutomatedPortfolioManager: React.FC<OptionsAutomatedPortfoli
       };
     }
 
+    const liveProfitTakePolicy = resolveOptionsProfitTakePolicy(
+      account.profitTakePercent,
+      account.activeMemory?.calibratedProfitTakePct,
+    );
     const livePositions = alpacaPositionsToOptionsPositions(
       overview.optionPositions || [],
       overview.orders || [],
-      account.profitTakePercent
+      liveProfitTakePolicy.effectiveProfitTakePercent
     );
     const liveHistory = alpacaOrdersToOptionsHistory(overview.orders || []);
     const liveLogs = alpacaOrdersToOptionsSessionLogs(overview.orders || []);
@@ -273,10 +277,23 @@ export const OptionsAutomatedPortfolioManager: React.FC<OptionsAutomatedPortfoli
     }
 
     const actionsLog: string[] = [];
+    const profitTakePolicy = resolveOptionsProfitTakePolicy(
+      latestAccount.profitTakePercent,
+      latestAccount.activeMemory?.calibratedProfitTakePct,
+    );
+    const profitTakePercent = profitTakePolicy.effectiveProfitTakePercent;
+    if (
+      profitTakePolicy.calibratedProfitTakePct !== null &&
+      profitTakePolicy.effectiveProfitTakePercent < profitTakePolicy.configuredProfitTakePercent
+    ) {
+      actionsLog.push(
+        `Active Memory capped profit-take threshold from ${profitTakePolicy.configuredProfitTakePercent.toFixed(1)}% to ${profitTakePolicy.effectiveProfitTakePercent.toFixed(1)}%.`
+      );
+    }
     const currentOpenPositions = alpacaPositionsToOptionsPositions(
       activeOverview.optionPositions || [],
       activeOverview.orders || [],
-      latestAccount.profitTakePercent
+      profitTakePercent
     );
     const portfolioRisk = evaluatePortfolioRisk({
       account: activeOverview.account,
@@ -294,7 +311,7 @@ export const OptionsAutomatedPortfolioManager: React.FC<OptionsAutomatedPortfoli
 
     // 1. Evaluate open Alpaca OCC option positions for TP / expiration exits (Deterministic: #1 Cancel -> #2 Close)
     for (const pos of currentOpenPositions) {
-      if (pos.unrealizedPnLPercent >= latestAccount.profitTakePercent || pos.dteDaysRemaining <= 0) {
+      if (pos.unrealizedPnLPercent >= profitTakePercent || pos.dteDaysRemaining <= 0) {
         const cancelRes = await cancelWorkingOrdersForContract({
           symbol: pos.contract,
           openOrders: activeOverview.orders || [],
@@ -733,6 +750,7 @@ export const OptionsAutomatedPortfolioManager: React.FC<OptionsAutomatedPortfoli
         tradingWarzStrictFilter: Boolean(account.tradingWarzStrictFilter),
         activeMemory: {
           calibratedMaxDelta: Number(account.activeMemory.calibratedMaxDelta),
+          calibratedProfitTakePct: Number(account.activeMemory.calibratedProfitTakePct),
           learningIterations: Number(account.activeMemory.learningIterations || 0),
           lastUpdated: String(account.activeMemory.lastUpdated || ''),
         },
