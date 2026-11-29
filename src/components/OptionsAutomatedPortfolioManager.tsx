@@ -669,7 +669,12 @@ export const OptionsAutomatedPortfolioManager: React.FC<OptionsAutomatedPortfoli
           decisionNowMs,
         },
       },
-      marketHealth: activeHealth || null,
+      marketHealth: activeHealth?.current ? {
+        current: {
+          safetyStatus: String(activeHealth.current.safetyStatus || ''),
+          allowNewEntries: Boolean(activeHealth.current.allowNewEntries),
+        },
+      } : null,
     };
     try {
       // JSON round-trip removes undefined values and guarantees the exact payload
