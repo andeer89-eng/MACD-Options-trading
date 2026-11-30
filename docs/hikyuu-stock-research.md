@@ -37,9 +37,11 @@ python -m unittest discover -s tools/hikyuu -p 'test_*.py' -v
 
 Input JSON shape: `{"symbol":"SPY","bars":[{"timestampMs":1700000000000,"open":...,"high":...,"low":...,"close":...,"volume":...}]}`.
 
-The bridge writes UTC timestamps in Hikyuu CSV column order. Configure the
-Hikyuu importer with the correct US exchange calendar and timezone; do not
-interpret UTC wall-clock time as the New York exchange session.
+The input contract uses UTC epoch milliseconds. The bridge converts these to
+`America/New_York` exchange-local wall-clock values (including EST/EDT transitions)
+before writing Hikyuu's conventional CSV datetime column. Configure the Hikyuu
+importer with the US exchange calendar; do not reinterpret the output wall-clock
+values as UTC.
 
 ## Current limitations
 

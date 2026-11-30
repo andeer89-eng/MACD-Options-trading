@@ -16,16 +16,20 @@ class HikyuuBridgeTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "NON_MONOTONIC"):
             normalize_bars([self.bars[0], self.bars[0]])
 
-    def test_exports_utc_csv_with_hikyuu_column_order(self):
+    def test_rejects_boolean_fractional_and_non_finite_timestamps(self):
+        for timestamp in (True, 1.5, float("nan"), float("inf")):
+            with self.subTest(timestamp=timestamp):
+                with self.assertRaisesRegex(ValueError, "INVALID_BAR_FIELDS"):
+                    normalize_bars([{**self.bars[0], "timestampMs": timestamp}, self.bars[1]])
+
+    def test_exports_exchange_local_csv_with_dst_aware_conversion(self):
         with tempfile.TemporaryDirectory() as tmp:
             source, output = Path(tmp) / "in.json", Path(tmp) / "out.csv"
             source.write_text(json.dumps({"symbol": "SPY", "bars": self.bars}), encoding="utf-8")
             result = export_csv(source, output)
             self.assertEqual(result["bars"], 2)
+            self.assertEqual(result["timezone"], "America/New_York")
             lines = output.read_text(encoding="utf-8").splitlines()
             self.assertEqual(lines[0], "datetime,open,high,low,close,amount,volume")
-            self.assertTrue(lines[1].startswith("20231114221320,"))
-
-
-if __name__ == "__main__":
-    unittest.main()
+            # 2023-11-14 22:13:20 UTC = 17:13:20 EST.
+            self.assertTrue(lines[1].startswith("20231114171320,"))
