@@ -133,7 +133,7 @@ def run_hikyuu_walkforward(payload: dict, config: dict | None = None) -> dict:
         from hikyuu import (
             CLOSE, Datetime, EMA, MM_FixedCount, Query, SE_PerformanceOptimal,
             SG_Cross, SP_FixedPercent, Stock, StockManager, SYS_Simple,
-            SYS_WalkForward, TC_Fixed, crtTM,
+            SYS_WalkForward, CostRecord, TradeCostBase, crtTM,
         )
     except ImportError as exc:
         raise RuntimeError("HIKYUU_NOT_INSTALLED: install the pinned research requirements") from exc
@@ -183,12 +183,31 @@ def run_hikyuu_walkforward(payload: dict, config: dict | None = None) -> dict:
 
         first_local = datetime.fromtimestamp(bars[0][0] / 1000, tz=US_EQUITY_TZ)
         account_date = Datetime(int(first_local.strftime("%Y%m%d%H%M")))
-        trade_cost = TC_Fixed(
+        class FixedUsEquityTradeCost(TradeCostBase):
+            """Commission-only US-equity proxy; no tax or venue fees."""
+
+            def __init__(self, rate: float, minimum: float):
+                super().__init__("HIKYUU_US_EQUITY_FIXED_COMMISSION")
+                self.rate = rate
+                self.minimum = minimum
+
+            def _cost(self, price: float, number: float):
+                turnover = max(0.0, float(price) * float(number))
+                commission = max(turnover * self.rate, self.minimum) if turnover > 0 else 0.0
+                return CostRecord(commission, 0.0, 0.0, 0.0, commission)
+
+            def get_buy_cost(self, date, stock, price, num):
+                return self._cost(price, num)
+
+            def get_sell_cost(self, date, stock, price, num):
+                return self._cost(price, num)
+
+            def _clone(self):
+                return FixedUsEquityTradeCost(self.rate, self.minimum)
+
+        trade_cost = FixedUsEquityTradeCost(
             settings["commissionRate"],
             settings["minimumCommission"],
-            0.0,  # US stamp tax is not modelled by this generic commission-only adapter.
-            0.0,
-            0.0,
         )
         tm = crtTM(
             account_date,
