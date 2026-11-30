@@ -405,6 +405,14 @@ export function runBacktest(
               time: curCandle.timestamp,
             });
           }
+          // TP1 activates a new breakeven stop. Re-test the same candle against
+          // that stop; OHLC does not reveal the intrabar path, so this policy
+          // conservatively assumes the post-TP1 reversal touched breakeven.
+          if (!closed && curCandle.low <= activeTrade.currentStopLoss) {
+            closed = true;
+            exitPrice = activeTrade.currentStopLoss;
+            exitReason = 'BREAKEVEN';
+          }
         } else if (curCandle.high >= activeTrade.tp2) {
           closed = true;
           exitPrice = activeTrade.tp2;
@@ -436,6 +444,12 @@ export function runBacktest(
               price: activeTrade.tp1,
               time: curCandle.timestamp,
             });
+          }
+          // Mirror the same conservative intrabar rule for a short position.
+          if (!closed && curCandle.high >= activeTrade.currentStopLoss) {
+            closed = true;
+            exitPrice = activeTrade.currentStopLoss;
+            exitReason = 'BREAKEVEN';
           }
         } else if (curCandle.low <= activeTrade.tp2) {
           closed = true;
@@ -946,6 +960,11 @@ function runTosStrategyBacktest(
               time: cur.timestamp,
             });
           }
+          if (!closed && cur.low <= activeTrade.currentStopLoss) {
+            closed = true;
+            exitPrice = activeTrade.currentStopLoss;
+            exitReason = 'BREAKEVEN';
+          }
         } else if (cur.high >= activeTrade.tp2) {
           closed = true;
           exitPrice = activeTrade.tp2;
@@ -976,6 +995,11 @@ function runTosStrategyBacktest(
               price: activeTrade.tp1,
               time: cur.timestamp,
             });
+          }
+          if (!closed && cur.high >= activeTrade.currentStopLoss) {
+            closed = true;
+            exitPrice = activeTrade.currentStopLoss;
+            exitReason = 'BREAKEVEN';
           }
         } else if (cur.low <= activeTrade.tp2) {
           closed = true;
