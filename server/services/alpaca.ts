@@ -1210,6 +1210,7 @@ export function createAlpacaService(options: AlpacaServiceOptions = {}) {
         side: reservation.side,
         qty: reservation.qty,
         status: reservation.status === 'UNKNOWN' ? 'held' : 'new',
+        limit_price: null,
         estimated_exposure_usd: reservation.exposureUsd,
       });
     }
