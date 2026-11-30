@@ -131,7 +131,7 @@ describe('Automated execution reconciliation worker', () => {
           filled_at: '2026-11-30T12:01:00.000Z',
         },
         fills: [
-          { id: 'fill-reserved-1', order_id: 'broker-reserved-1', side: 'buy', qty: '2', price: '200', transaction_time: '2026-11-30T12:01:00.000Z' },
+          { id: 'fill-reserved-1', order_id: 'broker-reserved-1', symbol: 'AAPL', side: 'buy', qty: '2', price: '200', transaction_time: '2026-11-30T12:01:00.000Z' },
         ],
         fillHistoryComplete: true,
       }),
@@ -143,6 +143,8 @@ describe('Automated execution reconciliation worker', () => {
           id: 'broker-reserved-1',
           client_order_id: reservation.clientOrderId,
           symbol: 'AAPL',
+          side: 'buy',
+          qty: 2,
           status: 'filled',
           filled_qty: 2,
         }],
@@ -157,6 +159,133 @@ describe('Automated execution reconciliation worker', () => {
       accountId: 'paper-account-reservation-1',
       clientOrderId: reservation.clientOrderId,
     }]);
+  });
+
+  it('releases a replaced order reservation only after zero-fill position parity is confirmed', async () => {
+    const resolvedReservations: any[] = [];
+    const reservation = {
+      clientOrderId: 'replaced-order-reservation',
+      symbol: 'AAPL',
+      assetClass: 'us_equity',
+      side: 'buy' as const,
+      qty: 2,
+      exposureUsd: 400,
+      baselinePositionQty: 0,
+      status: 'SUBMITTED' as const,
+    };
+    const ledger = {
+      listTrackedOrders: async () => [],
+      append: async (event: any) => event,
+      readEvents: async () => [],
+      acquireReconciliationLease: async () => true,
+      renewReconciliationLease: async () => true,
+      releaseReconciliationLease: async () => {},
+      recordReconciliationRun: async () => {},
+      upsertOperationalAlert: async () => {},
+      resolveOperationalAlert: async () => {},
+      listAccountRiskReservations: async () => [reservation],
+      resolveAccountRiskReservation: async (input: any) => { resolvedReservations.push(input); return true; },
+    };
+    const alpaca = {
+      getExecutionSnapshot: async () => ({
+        order: {
+          id: 'broker-replaced-order',
+          client_order_id: reservation.clientOrderId,
+          symbol: 'AAPL',
+          side: 'buy',
+          qty: '2',
+          filled_qty: '0',
+          status: 'replaced',
+          submitted_at: '2026-11-30T12:00:00.000Z',
+        },
+        fills: [],
+        fillHistoryComplete: true,
+      }),
+      getOverview: async () => ({
+        account: { id: 'paper-account-replaced' },
+        orderHistoryComplete: true,
+        fillHistoryComplete: true,
+        orders: [{
+          id: 'broker-replaced-order',
+          client_order_id: reservation.clientOrderId,
+          symbol: 'AAPL',
+          side: 'buy',
+          qty: 2,
+          status: 'replaced',
+          filled_qty: 0,
+        }],
+        positions: [],
+      }),
+    };
+    const worker = createExecutionReconciliationWorker({ alpaca: alpaca as any, ledger: ledger as any });
+    const result = await worker.runOnce();
+    assert.equal(result.failed, 0);
+    assert.deepEqual(resolvedReservations, [{
+      accountId: 'paper-account-replaced',
+      clientOrderId: reservation.clientOrderId,
+    }]);
+  });
+
+  it('retains a risk reservation when client_order_id resolves to a different broker order payload', async () => {
+    const resolvedReservations: any[] = [];
+    const reservation = {
+      clientOrderId: 'original-intent-001',
+      symbol: 'AAPL',
+      assetClass: 'us_equity',
+      side: 'buy' as const,
+      qty: 2,
+      exposureUsd: 400,
+      baselinePositionQty: 0,
+      status: 'UNKNOWN' as const,
+    };
+    const ledger = {
+      listTrackedOrders: async () => [],
+      append: async (event: any) => event,
+      readEvents: async () => [],
+      acquireReconciliationLease: async () => true,
+      renewReconciliationLease: async () => true,
+      releaseReconciliationLease: async () => {},
+      recordReconciliationRun: async () => {},
+      upsertOperationalAlert: async () => {},
+      resolveOperationalAlert: async () => {},
+      listAccountRiskReservations: async () => [reservation],
+      resolveAccountRiskReservation: async (input: any) => { resolvedReservations.push(input); return true; },
+    };
+    const alpaca = {
+      getExecutionSnapshot: async () => ({
+        order: {
+          id: 'broker-other-order',
+          client_order_id: reservation.clientOrderId,
+          symbol: 'MSFT',
+          side: 'buy',
+          qty: '2',
+          filled_qty: '0',
+          status: 'canceled',
+          submitted_at: '2026-11-30T12:00:00.000Z',
+        },
+        fills: [],
+        fillHistoryComplete: true,
+      }),
+      getOverview: async () => ({
+        account: { id: 'paper-account-other-payload' },
+        orderHistoryComplete: true,
+        fillHistoryComplete: true,
+        orders: [{
+          id: 'broker-other-order',
+          client_order_id: reservation.clientOrderId,
+          symbol: 'MSFT',
+          side: 'buy',
+          qty: 2,
+          status: 'canceled',
+          filled_qty: 0,
+        }],
+        positions: [],
+      }),
+    };
+    const worker = createExecutionReconciliationWorker({ alpaca: alpaca as any, ledger: ledger as any });
+    const result = await worker.runOnce();
+    assert.equal(result.failed, 0);
+    assert.deepEqual(resolvedReservations, []);
   });
 
   it('retains a risk reservation when the terminal broker order is not yet reflected in positions', async () => {
@@ -200,7 +329,7 @@ describe('Automated execution reconciliation worker', () => {
           filled_at: '2026-11-30T12:01:00.000Z',
         },
         fills: [
-          { id: 'fill-reserved-stale', order_id: 'broker-reserved-stale', side: 'buy', qty: '2', price: '400', transaction_time: '2026-11-30T12:01:00.000Z' },
+          { id: 'fill-reserved-stale', order_id: 'broker-reserved-stale', symbol: 'MSFT', side: 'buy', qty: '2', price: '400', transaction_time: '2026-11-30T12:01:00.000Z' },
         ],
         fillHistoryComplete: true,
       }),
@@ -212,6 +341,8 @@ describe('Automated execution reconciliation worker', () => {
           id: 'broker-reserved-stale',
           client_order_id: reservation.clientOrderId,
           symbol: 'MSFT',
+          side: 'buy',
+          qty: 2,
           status: 'filled',
           filled_qty: 2,
         }],

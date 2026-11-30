@@ -50,12 +50,22 @@ export function createExecutionReconciliationWorker(options: {
       );
       if (!brokerOrder) continue;
       const status = String(brokerOrder.status || '').toLowerCase();
-      if (!['filled', 'canceled', 'cancelled', 'rejected', 'expired'].includes(status)) continue;
+      if (!TERMINAL_STATUSES.has(status)) continue;
 
       const snapshot = await options.alpaca.getExecutionSnapshot(reservation.clientOrderId);
       if (!snapshot.order || !snapshot.fillHistoryComplete ||
           String(snapshot.order.client_order_id || '') !== reservation.clientOrderId ||
-          String(snapshot.order.id || '') !== String(brokerOrder.id || '')) continue;
+          String(snapshot.order.id || '') !== String(brokerOrder.id || '') ||
+          String(snapshot.order.symbol || '').toUpperCase() !== String(reservation.symbol || '').toUpperCase() ||
+          String(snapshot.order.side || '').toLowerCase() !== String(reservation.side || '').toLowerCase() ||
+          Math.abs(Number(snapshot.order.qty) - Number(reservation.qty)) > 0.000001 ||
+          String(brokerOrder.symbol || '').toUpperCase() !== String(reservation.symbol || '').toUpperCase() ||
+          String(brokerOrder.side || '').toLowerCase() !== String(reservation.side || '').toLowerCase() ||
+          Math.abs(Number(brokerOrder.qty) - Number(reservation.qty)) > 0.000001) continue;
+      if (snapshot.fills.some(fill =>
+        String(fill.order_id || '') !== String(snapshot.order?.id || '') ||
+        String(fill.symbol || '').toUpperCase() !== String(reservation.symbol || '').toUpperCase()
+      )) continue;
       const filledQty = Number(snapshot.order.filled_qty || 0);
       const activityQty = snapshot.fills.reduce((sum, fill) => sum + Number(fill.qty || 0), 0);
       if (!Number.isFinite(filledQty) || filledQty < 0 ||
