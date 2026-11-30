@@ -103,6 +103,8 @@ function validateEngineOutput(value: unknown, symbol: string): {
       !source || source.provider !== 'alpaca' || source.mode !== 'PAPER' ||
       source.timeframe !== '1Day' || source.feed !== 'iex' || source.adjustment !== 'all' ||
       source.timezone !== 'UTC' || source.complete !== true ||
+      typeof source.start !== 'string' || typeof source.end !== 'string' ||
+      typeof source.fetchedAt !== 'string' ||
       !Array.isArray(output.indicatorRows)) {
     throw new Error('HIKYUU_PARITY_INVALID_ENGINE_PROVENANCE');
   }
@@ -134,6 +136,8 @@ export function compareHikyuuIndicators(input: {
     throw new Error('HIKYUU_PARITY_INVALID_WARMUP');
   }
   const engine = validateEngineOutput(input.engineOutput, symbol);
+  const outputBars = (input.engineOutput as Record<string, unknown>).bars;
+  if (outputBars !== bars.length) throw new Error('HIKYUU_PARITY_DATASET_BAR_COUNT_MISMATCH');
 
   const candles: Candle[] = bars.map((bar: HikyuuBar) => ({
     timestamp: bar.timestampMs,
