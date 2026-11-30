@@ -28,6 +28,25 @@ training segment. A fold's test segment is strictly later and disjoint. Keep a
 final untouched holdout and use identical corporate-action-adjusted data,
 sessions, commissions, spread, and slippage assumptions for both engines.
 
+## Alpaca historical-data adapter
+
+The authenticated read-only endpoint
+`GET /api/alpaca/research/hikyuu/bars` exports daily US-equity bars from Alpaca
+for the Hikyuu research pipeline. Example query parameters:
+
+- `symbol=SPY`
+- `start=2025-01-01T00:00:00Z`
+- `end=2026-01-01T00:00:00Z`
+- `limit=10000` (maximum per page; at most ten pages are followed)
+
+The adapter requests the IEX feed, daily bars, ascending order, and
+`adjustment=all` (splits and dividends). Returned timestamps are UTC epoch
+milliseconds in the bridge contract. The response includes `complete`; do not
+use a truncated result when it is false. IEX is not the consolidated SIP feed,
+so the selected feed and the account's data entitlements must be recorded in
+every comparison. The endpoint requires the app's Firebase-authenticated
+session and never exposes broker credentials to the client.
+
 ## Running the data bridge
 
 ```bash
