@@ -121,9 +121,10 @@ python -m tools.hikyuu.run_walkforward input.json walkforward.json
 
 The default is 252 training bars and 63 OOS bars per rolling selection window,
 with three EMA crossover candidates (5/20, 8/26 and 12/40). A window ranks
-candidate systems using only its trailing training period by terminal account
-equity (cash plus marked long shares minus the estimated commission); the
-selected system then trades the following test period. `SE_PerformanceOptimal` evaluates the account's average annual return inside each trailing training window; the selection never sees the subsequent OOS test bars. Hikyuu's window starts advance by the
+candidate systems using only its trailing training period; the selected system
+then trades the following test period. `SE_PerformanceOptimal` ranks candidates
+by account average annual return over the training window. The selection never
+sees the subsequent OOS test bars. Hikyuu's window starts advance by the
 test length, and only test-window NAV/trades are reported as OOS. The report
 includes each selected candidate, date span, OOS equity curve, annualized return,
 Sharpe, maximum drawdown, and the trade records.
@@ -139,6 +140,14 @@ alongside commission-adjusted NAV/metrics. Configure these assumptions in the
 optional `walkForward` object in the input JSON. US regulatory/exchange fees,
 stamp taxes, borrow costs, dividends and tax are not modelled. The runner is long-only and uses a fixed share count per entry;
 it is not a portfolio risk or position-sizing replacement for the Stock Bot.
+
+Hikyuu's selector requires a registered market record even when all bars are
+external. The runner creates a temporary SQLite metadata store with a minimal
+SH bootstrap record (no SH securities or bars) and a US MarketInfo record whose
+calendar index code is the imported external symbol (for example `USSPY`).
+The selector is bound to the US market; its calendar therefore resolves from
+the same imported US daily bars used by the candidates. The temporary metadata
+database is removed when the process exits.
 
 The first OOS observation starts after the initial training window. With the
 default 252/63 settings, at least 315 daily bars are needed for the first full
