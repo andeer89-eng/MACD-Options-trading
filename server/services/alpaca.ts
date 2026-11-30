@@ -1074,7 +1074,7 @@ export function createAlpacaService(options: AlpacaServiceOptions = {}) {
       return quote.askPrice;
     };
 
-    // Every working equity order contributes remaining notional to gross exposure.    // Every working equity order contributes remaining notional to gross exposure.
+    // Every working equity order contributes remaining notional to gross exposure.
     // If no order price is known, use the held position mark or a fresh IEX trade;
     // inability to price a working order fails closed rather than understating exposure.
     const openOrders = await Promise.all(rawWorkingOrders.map(async (o) => {
@@ -1102,7 +1102,7 @@ export function createAlpacaService(options: AlpacaServiceOptions = {}) {
         estimatedExposureUsd = premiumCap * 100 * remainingQty;
       }
       return {
-        symbol, asset_class: assetClass, side, qty: remainingQty,      return {
+      return {
         symbol, asset_class: assetClass, side, qty: remainingQty,
         status: String(o?.status || ''), limit_price: limitPrice,
         ...(estimatedExposureUsd !== undefined ? { estimated_exposure_usd: estimatedExposureUsd } : {}),
