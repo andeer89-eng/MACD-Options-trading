@@ -353,7 +353,37 @@ def run_hikyuu_walkforward(payload: dict, config: dict | None = None) -> dict:
         walkforward.run(kdata, True, False)
         print("HIKYUU_WF_STAGE:after_run", flush=True)
 
-        # The training choices were frozen before the native OOS execution.
+        # Recover each native selector decision at the first bar of its
+        # corresponding OOS window. The selector only evaluated preceding bars.
+        selection_windows = []
+        train_start = 0
+        while train_start + settings["trainLen"] < len(hku_dates):
+            test_start = train_start + settings["trainLen"]
+            test_end = min(test_start + settings["testLen"], len(hku_dates))
+            selected = selector.get_selected(hku_dates[test_start])
+            selected_candidate_id = None
+            selected_training_score = None
+            if selected:
+                selected_candidate_id = str(selected[0].sys.name)
+                raw_score = getattr(selected[0], "weight", None)
+                try:
+                    score_value = float(raw_score)
+                    if math.isfinite(score_value):
+                        selected_training_score = score_value
+                except (TypeError, ValueError, OverflowError):
+                    selected_training_score = None
+
+            selection_windows.append({
+                "trainingStart": _to_iso(hku_dates[train_start]),
+                "trainingEndExclusive": _to_iso(hku_dates[test_start]),
+                "outOfSampleStart": _to_iso(hku_dates[test_start]),
+                "outOfSampleEndInclusive": _to_iso(hku_dates[test_end - 1]),
+                "selectedCandidateId": selected_candidate_id,
+                "selectedTrainingScore": selected_training_score,
+                "trainingBars": settings["trainLen"],
+                "outOfSampleBars": test_end - test_start,
+            })
+            train_start += settings["testLen"]
         print(f"HIKYUU_WF_STAGE:selection_readback_done:{len(selection_windows)}", flush=True)
         first_oos_index = settings["trainLen"]
         oos_dates = hku_dates[first_oos_index:]
