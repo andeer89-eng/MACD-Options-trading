@@ -111,7 +111,7 @@ research records can identify the exact input dataset.
 ## Native Hikyuu rolling walk-forward
 
 Use `tools.hikyuu.run_walkforward` for Hikyuu's built-in `SYS_WalkForward`
-with Hikyuu's `crtSEOptimal` custom evaluator on a bounded grid of EMA crossover candidates.
+with a custom Python `SelectorBase` bridge on a bounded grid of EMA crossover candidates.
 The runner accepts the same complete Alpaca Paper/IEX/adjustment=all JSON
 response as the indicator runner:
 
@@ -123,9 +123,7 @@ The default is 252 training bars and 63 OOS bars per rolling selection window,
 with three EMA crossover candidates (5/20, 8/26 and 12/40). A window ranks
 candidate systems using only its trailing training period by terminal account
 equity (cash plus marked long shares minus the estimated commission); the
-selected system then trades the following test period. The callback is provided
-to Hikyuu's documented `crtSEOptimal` interface and runs under the GIL, so
-candidate evaluations are serialized rather than using the built-in C++ selector's fully parallel evaluator. Hikyuu's window starts advance by the
+selected system then trades the following test period. Each candidate is backtested by Hikyuu on an isolated native `KData` training slice. A custom `SelectorBase` supplies the frozen candidate choice to the native OOS driver; no `OptimalSelectorBase` selector factory is used because the installed Hikyuu 3.0.0 wheel crashes when constructing those factories. Hikyuu's window starts advance by the
 test length, and only test-window NAV/trades are reported as OOS. The report
 includes each selected candidate, date span, OOS equity curve, annualized return,
 Sharpe, maximum drawdown, and the trade records.
