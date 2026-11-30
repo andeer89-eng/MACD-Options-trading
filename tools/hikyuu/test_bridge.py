@@ -2,7 +2,7 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
-from bridge import export_csv, normalize_bars, validate_research_payload
+from bridge import export_csv, normalize_bars, validate_research_payload, research_dataset_digest
 
 
 class HikyuuBridgeTests(unittest.TestCase):
