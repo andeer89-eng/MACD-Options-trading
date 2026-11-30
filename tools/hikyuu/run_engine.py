@@ -9,6 +9,7 @@ import argparse
 import hashlib
 import importlib.metadata
 import json
+import math
 from datetime import datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -33,7 +34,7 @@ def _indicator_frame(indicator, prefix: str) -> pd.DataFrame:
 def run_hikyuu(payload: dict) -> dict:
     """Load daily bars into a temporary Hikyuu Stock and return indicator series."""
     try:
-        from hikyuu import CLOSE, EMA, MACD, Query, Stock, StockManager
+        from hikyuu import ATR, CLOSE, EMA, MACD, Query, RSI, Stock, StockManager
     except ImportError as exc:
         raise RuntimeError("HIKYUU_NOT_INSTALLED: install the pinned research requirements") from exc
 
@@ -64,17 +65,27 @@ def run_hikyuu(payload: dict) -> dict:
             _indicator_frame(EMA(close, 12), "ema12"),
             _indicator_frame(EMA(close, 26), "ema26"),
             _indicator_frame(MACD(close), "macd"),
+            _indicator_frame(RSI(close, 14), "rsi14"),
+            # Hikyuu ATR uses simple averaging of TR (TDX convention), not Wilder smoothing.
+            _indicator_frame(ATR(kdata, 14), "atr_sma14"),
         ]
         merged = indicators[0]
         for item in indicators[1:]:
             merged = merged.merge(item, on="datetime", how="inner", validate="one_to_one")
-        merged = merged.replace({float("inf"): None, float("-inf"): None})
-        merged = merged.where(pd.notna(merged), None)
+        merged = merged.astype(object).where(pd.notna(merged), None)
         rows = merged.to_dict(orient="records")
         for row in rows:
             value = row.get("datetime")
             if hasattr(value, "isoformat"):
                 row["datetime"] = value.isoformat()
+            for key, numeric in tuple(row.items()):
+                if key == "datetime" or numeric is None:
+                    continue
+                try:
+                    if not math.isfinite(float(numeric)):
+                        row[key] = None
+                except (TypeError, ValueError, OverflowError):
+                    pass
             row["symbol"] = symbol
 
         source = {
