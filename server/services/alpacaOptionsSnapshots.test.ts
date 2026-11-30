@@ -36,6 +36,7 @@ function createSubmitOrderFixture(input: {
   optionAsk?: number;
   quoteTimestamp?: string;
   postFailure?: boolean;
+  workingOrders?: any[];
 } = {}) {
   const now = Date.now();
   const portfolioHistory = Array.from({ length: 40 }, (_, index) => ({
@@ -75,7 +76,7 @@ function createSubmitOrderFixture(input: {
         }), { status: 200 });
       }
       if (url.endsWith('/v2/positions')) return new Response('[]', { status: 200 });
-      if (url.includes('/v2/orders?status=open')) return new Response('[]', { status: 200 });
+      if (url.includes('/v2/orders?status=open')) return new Response(JSON.stringify(input.workingOrders || []), { status: 200 });
       if (url.startsWith('https://data.alpaca.markets/v1beta1/options/snapshots?')) {
         counts.optionSnapshotRequests++;
         const ask = input.optionAsk ?? 5;
@@ -343,6 +344,56 @@ test('unresolved account risk reservations are included before approving another
       /gross exposure/i.test(error.message),
   );
   assert.equal(proposedReservationCreated, false, 'risk must be evaluated before reserving this new order');
+  assert.equal(fixture.counts.brokerPosts, 0);
+});
+
+test('broker order payload mismatch does not net away the original risk reservation', async () => {
+  const fixture = createSubmitOrderFixture({
+    optionAsk: 5,
+    workingOrders: [{
+      id: 'broker-other-payload',
+      client_order_id: 'old-unknown-order-0001',
+      symbol: 'MSFT',
+      asset_class: 'us_equity',
+      side: 'buy',
+      qty: '1000',
+      filled_qty: '0',
+      status: 'new',
+      limit_price: '100',
+    }],
+  });
+  await assert.rejects(
+    () => fixture.service.submitOrder({
+      symbol: 'AAPL261218C00180000',
+      side: 'buy',
+      qty: 1,
+      type: 'market',
+      time_in_force: 'day',
+      client_order_id: 'new-order-under-payload-mismatch-001',
+    }, {
+      onAcquireAccountRiskLease: async () => ({ fencingToken: 31 }),
+      onVerifyAccountRiskLease: async () => true,
+      onReleaseAccountRiskLease: async () => true,
+      onListAccountRiskReservations: async () => [{
+        clientOrderId: 'old-unknown-order-0001',
+        symbol: 'AAPL',
+        assetClass: 'us_equity',
+        side: 'buy',
+        qty: 1_000,
+        exposureUsd: 100_000,
+        baselinePositionQty: 0,
+        status: 'UNKNOWN',
+      }],
+      onReserveAccountRiskReservation: async () => {
+        throw new Error('new order must not reserve after the risk gate rejects');
+      },
+      onSetAccountRiskReservationStatus: async () => true,
+      onRemoveAccountRiskReservation: async () => true,
+    }),
+    (error: unknown) => error instanceof AlpacaApiError &&
+      error.status === 409 &&
+      /gross exposure/i.test(error.message),
+  );
   assert.equal(fixture.counts.brokerPosts, 0);
 });
 
