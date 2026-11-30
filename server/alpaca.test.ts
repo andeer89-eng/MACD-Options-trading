@@ -88,7 +88,7 @@ describe('Alpaca historical equity research data', () => {
     let requestedUrl = '';
     const service = createAlpacaService({
       env,
-      now: () => Date.UTC(2026, 1, 2),
+      now: () => Date.parse('2026-02-03T15:00:00Z'),
       fetchImpl: async (input) => {
         requestedUrl = String(input);
         return new Response(JSON.stringify({
@@ -160,7 +160,7 @@ describe('Alpaca historical equity research data', () => {
       service.getHistoricalEquityBars({
         symbol: 'SPY',
         start: '2026-01-01T00:00:00Z',
-        end: '2026-02-02T00:00:00Z',
+        end: '2026-02-02T15:00:00Z',
       }),
       /before the current New York calendar day/,
     );
