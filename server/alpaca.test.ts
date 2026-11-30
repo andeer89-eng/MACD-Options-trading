@@ -320,6 +320,8 @@ describe('Alpaca Paper Trading Enforcement & Proxy Routes', () => {
       const optionLifecycleEvents = new Map<string, any[]>();
       const optionLifecycleSyncRuns = new Map<string, any[]>();
       const cycleLeaseTokens = new Map<string, number>();
+      const accountRiskLeases = new Map<string, any>();
+      const accountRiskLeaseTokens = new Map<string, number>();
       let tradingControl = {
         ownerId: TEST_FIREBASE_UID,
         stockBotEnabled: false,
@@ -376,6 +378,31 @@ describe('Alpaca Paper Trading Enforcement & Proxy Routes', () => {
         getBotShadowReplayInputs: async (ownerId: string, botId: 'STOCK' | 'OPTION', runId: string) => {
           const row = (shadowRuns.get(ownerId + ':' + botId) || []).find((item: any) => item.record.runId === runId);
           return row?.inputSnapshot ? { record: row.record, inputSnapshot: row.inputSnapshot } : null;
+        },
+        acquireAccountRiskLease: async (input: any) => {
+          const key = String(input.accountId);
+          const current = accountRiskLeases.get(key);
+          if (current && current.expiresAt > Date.now()) return null;
+          const fencingToken = (accountRiskLeaseTokens.get(key) || 0) + 1;
+          accountRiskLeaseTokens.set(key, fencingToken);
+          const lease = { ...input, fencingToken, expiresAt: Date.now() + input.leaseMs };
+          accountRiskLeases.set(key, lease);
+          return lease;
+        },
+        isAccountRiskLeaseValid: async (input: any) => {
+          const current = accountRiskLeases.get(String(input.accountId));
+          return Boolean(current &&
+            current.clientOrderId === input.clientOrderId &&
+            current.fencingToken === input.fencingToken &&
+            current.expiresAt > Date.now());
+        },
+        releaseAccountRiskLease: async (input: any) => {
+          const key = String(input.accountId);
+          const current = accountRiskLeases.get(key);
+          if (!current || current.clientOrderId !== input.clientOrderId ||
+              current.fencingToken !== input.fencingToken) return false;
+          accountRiskLeases.delete(key);
+          return true;
         },
         acquireTradingCycleLease: async (input: any) => {
           const key = input.ownerId + ':' + input.botId;
