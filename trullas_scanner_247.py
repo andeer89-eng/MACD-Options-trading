@@ -1198,6 +1198,11 @@ def main():
     parser.add_argument("--telegram-token", default=os.getenv("TELEGRAM_BOT_TOKEN"), help="Telegram bot token")
     parser.add_argument("--telegram-chat-id", default=os.getenv("TELEGRAM_CHAT_ID"), help="Telegram chat ID")
     parser.add_argument("--discord-webhook", default=os.getenv("DISCORD_WEBHOOK_URL"), help="Discord Webhook URL")
+    parser.add_argument(
+        "--seen-signals-file",
+        default=os.getenv("TRULLAS_SCANNER_STATE_FILE"),
+        help="Persistent signal deduplication state file (defaults to ~/.local/state/trullas_scanner/seen_signals.json)",
+    )
     
     args = parser.parse_args()
     
@@ -1223,14 +1228,30 @@ def main():
         log(f"Starting 24/7 autonomous monitoring every {args.interval} seconds. Press Ctrl+C to stop.", "INFO")
         try:
             while True:
-                run_scan_cycle(active_tickers, args.timeframe, args.telegram_token, args.telegram_chat_id, args.discord_webhook, min_atr_pct=args.min_atr_pct)
+                run_scan_cycle(
+                    active_tickers,
+                    args.timeframe,
+                    args.telegram_token,
+                    args.telegram_chat_id,
+                    args.discord_webhook,
+                    min_atr_pct=args.min_atr_pct,
+                    seen_signals_path=args.seen_signals_file,
+                )
                 log(f"Sleeping for {args.interval}s until next cycle...", "INFO")
                 time.sleep(args.interval)
         except KeyboardInterrupt:
             log("Scanner stopped by user.", "WARN")
             sys.exit(0)
     else:
-        run_scan_cycle(active_tickers, args.timeframe, args.telegram_token, args.telegram_chat_id, args.discord_webhook, min_atr_pct=args.min_atr_pct)
+        run_scan_cycle(
+            active_tickers,
+            args.timeframe,
+            args.telegram_token,
+            args.telegram_chat_id,
+            args.discord_webhook,
+            min_atr_pct=args.min_atr_pct,
+            seen_signals_path=args.seen_signals_file,
+        )
 
 if __name__ == "__main__":
     main()
