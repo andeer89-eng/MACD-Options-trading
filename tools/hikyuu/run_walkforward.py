@@ -127,14 +127,15 @@ def _metrics(nav: list[float]) -> dict:
     }
 
 
-def _initialize_selector_market_metadata(manager) -> None:
-    """Load a minimal SH MarketInfo row needed by Hikyuu 3.0.2 selector defaults.
+def _initialize_selector_market_metadata(manager, symbol: str, bars: list) -> None:
+    """Register metadata-only SH bootstrap plus a US calendar backed by US{symbol}.
 
-    Hikyuu 3.0.2 initializes OptimalSelectorBase with market='SH' and validates
-    that market during construction. This isolated SQLite base-info driver
-    registers metadata only; no SH bars or securities are imported. Immediately
-    after selector construction the caller switches market='' so Hikyuu uses
-    the US external stocks' merged KData calendar.
+    Hikyuu 3.0.2 constructs OptimalSelectorBase with market='SH' and validates
+    that market during construction. The temporary SQLite store registers the
+    required SH metadata only (no SH securities/bars) and a US MarketInfo row
+    whose index code is the external symbol. After construction, the selector
+    uses market='US'; StockManager resolves its trading calendar through the
+    external US{symbol} stock loaded from the Alpaca bars.
     """
     import atexit
     import shutil
@@ -190,6 +191,22 @@ def _initialize_selector_market_metadata(manager) -> None:
             CREATE TABLE HistoryFinanceField (id INTEGER PRIMARY KEY, name VARCHAR(100));
             """
         )
+        us_last_date = datetime.fromtimestamp(
+            bars[-1][0] / 1000, tz=US_EQUITY_TZ
+        ).strftime("%Y%m%d")
+        connection.execute(
+            """
+            INSERT INTO market (
+                marketid, market, name, description, code, lastDate,
+                openTime1, closeTime1, openTime2, closeTime2
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                2, "US", "United States Equities",
+                "Research calendar backed by external Alpaca daily bars",
+                symbol, int(us_last_date), 930, 1600, 0, 0,
+            ),
+        )
         connection.commit()
 
     base_info = Parameter()
@@ -219,7 +236,10 @@ def _initialize_selector_market_metadata(manager) -> None:
         StrategyContext(["all"]),
     )
     if manager.get_market_info("SH").market != "SH":
-        raise RuntimeError("HIKYUU_WF_SELECTOR_MARKET_METADATA_NOT_INITIALIZED")
+        raise RuntimeError("HIKYUU_WF_SELECTOR_BOOTSTRAP_METADATA_NOT_INITIALIZED")
+    us_market = manager.get_market_info("US")
+    if us_market.market != "US" or us_market.code != symbol:
+        raise RuntimeError("HIKYUU_WF_US_MARKET_METADATA_NOT_INITIALIZED")
 
 
 def run_hikyuu_walkforward(payload: dict, config: dict | None = None) -> dict:
@@ -270,7 +290,7 @@ def run_hikyuu_walkforward(payload: dict, config: dict | None = None) -> dict:
 
     print("HIKYUU_WF_STAGE:before_external_stock", flush=True)
     manager = StockManager.instance()
-    _initialize_selector_market_metadata(manager)
+    _initialize_selector_market_metadata(manager, symbol, bars)
     stock = Stock("US", symbol, symbol)
     stock.set_kdata_from_df(frame)
     manager.add_stock(stock)
@@ -312,7 +332,7 @@ def run_hikyuu_walkforward(payload: dict, config: dict | None = None) -> dict:
         # 3.0.0 wheel had a native crash in these selector constructors; keep
         # the runtime pin and smoke test coupled to this supported API.
         selector = SE_PerformanceOptimal("Account Avg Annual Return %", 0)
-        selector.set_param("market", "")  # use the merged US external-stock calendar
+        selector.set_param("market", "US")  # calendar index is the external US{symbol} stock
         selector.set_param("trace", False)
         print("HIKYUU_WF_STAGE:selector_constructed", flush=True)
         print("HIKYUU_WF_STAGE:before_walkforward_constructor", flush=True)
@@ -417,6 +437,8 @@ def run_hikyuu_walkforward(payload: dict, config: dict | None = None) -> dict:
             "selection": {
                 "selector": "SE_PerformanceOptimal",
                 "rankingMetric": "Account Avg Annual Return %",
+                "selectorMarket": "US",
+                "selectorCalendarIndex": f"US{symbol}",
                 "candidateGrid": settings["candidates"],
                 "selectedCandidateIds": selected_ids,
                 "windows": selection_windows,
@@ -436,6 +458,9 @@ def run_hikyuu_walkforward(payload: dict, config: dict | None = None) -> dict:
                 "nativeTradeCostModel": "TC_Zero",
                 "commissionAccounting": "POST_TRADE_NAV_ADJUSTMENT",
                 "commissionAffectsOrderFeasibility": False,
+                "selectorMarket": "US",
+                "selectorCalendarIndex": f"US{symbol}",
+                "selectorMarketMetadata": "Temporary metadata-only SQLite record; US calendar resolves to imported external symbol bars",
                 "slippagePct": settings["slippagePct"],
                 "stampTaxRate": 0.0,
                 "otherExchangeFees": 0.0,
