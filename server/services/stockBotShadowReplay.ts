@@ -4,7 +4,12 @@ import { DEFAULT_SETTINGS, clampSettingsBounds } from '../../src/utils/masterPla
 import { evaluatePortfolioRisk } from '../../src/utils/portfolioRiskEngine.ts';
 import { buildShadowBrokerSnapshot } from './shadowReplaySnapshot.ts';
 import { digestShadowInput, createShadowInputManifest } from './shadowInputManifest.ts';
-import { selectClosedValidDailyCandles } from './stockBotShadowStrategy.ts';
+import {
+  evaluateShadowStockSymbol,
+  selectClosedValidDailyCandles,
+  sortShadowMarketItems,
+  type ShadowConfluenceProfileSummary,
+} from './stockBotShadowStrategy.ts';
 
 type StockShadowRecord = {
   startedAt: string;
@@ -74,6 +79,9 @@ export async function replayStockShadowRun(
     errorBySymbol.set(error.symbol, error.error);
   }
 
+  const recordScan = record.result?.scan as Record<string, unknown> | undefined;
+  const includeConfluenceProfiles = Array.isArray(recordScan?.confluenceProfiles);
+
   const marketItems: Array<{
     symbol: string;
     sector: string;
@@ -82,7 +90,10 @@ export async function replayStockShadowRun(
     atrPercent: number;
     setups: any[];
     fetchedAtMs: number;
+    confluenceScore?: number;
   }> = [];
+  const confluenceProfiles: ShadowConfluenceProfileSummary[] = [];
+
   for (const item of symbolResults as any[]) {
     if (item.status === 'ERROR') {
       if (!errorBySymbol.has(item.symbol) || errorBySymbol.get(item.symbol) !== item.error) {
@@ -131,25 +142,42 @@ export async function replayStockShadowRun(
         Number(candles[candles.length - 1].timestamp) !== Number(item.lastTimestamp)) {
       throw new Error('STOCK replay candle snapshot failed its validation metadata.');
     }
-    const indicators = calculateIndicators(candles);
-    const setups = filterActiveDivergences(
-      detectDivergences(String(item.symbol), '1d', indicators),
-      candles,
-    );
-    const volatility = getLatestVolatilityMetrics(candles, 14);
-    marketItems.push({
-      symbol: String(item.symbol),
-      sector: String(item.sector || 'ETFs & Index'),
-      currentPrice: Number(candles[candles.length - 1].close),
-      atr: volatility.atr,
-      atrPercent: volatility.atrPercent,
-      setups,
-      fetchedAtMs: Number(item.fetchedAtMs),
-    });
+
+    if (includeConfluenceProfiles) {
+      const evaluatedSymbol = evaluateShadowStockSymbol({
+        symbol: String(item.symbol),
+        sector: String(item.sector || 'ETFs & Index'),
+        candles,
+        fetchedAtMs: Number(item.fetchedAtMs),
+      });
+      marketItems.push(evaluatedSymbol.marketItem);
+      confluenceProfiles.push(evaluatedSymbol.confluenceProfile);
+    } else {
+      const indicators = calculateIndicators(candles);
+      const setups = filterActiveDivergences(
+        detectDivergences(String(item.symbol), '1d', indicators),
+        candles,
+      );
+      const volatility = getLatestVolatilityMetrics(candles, 14);
+      marketItems.push({
+        symbol: String(item.symbol),
+        sector: String(item.sector || 'ETFs & Index'),
+        currentPrice: Number(candles[candles.length - 1].close),
+        atr: volatility.atr,
+        atrPercent: volatility.atrPercent,
+        setups,
+        fetchedAtMs: Number(item.fetchedAtMs),
+      });
+    }
   }
   if (errorBySymbol.size !== symbolResults.filter((item: any) => item.status === 'ERROR').length) {
     throw new Error('STOCK replay scan error set is incomplete.');
   }
+
+  const orderedMarketItems = includeConfluenceProfiles ? sortShadowMarketItems(marketItems) : marketItems;
+  const orderedConfluenceProfiles = includeConfluenceProfiles
+    ? [...confluenceProfiles].sort((a, b) => (b.overallScore ?? 0) - (a.overallScore ?? 0) || a.symbol.localeCompare(b.symbol))
+    : undefined;
 
   const settings = clampSettingsBounds({
     ...DEFAULT_SETTINGS,
@@ -168,7 +196,7 @@ export async function replayStockShadowRun(
   });
   const candidates = selectAlpacaEquityCandidates(
     broker as AlpacaOverviewDTO,
-    marketItems,
+    orderedMarketItems,
     settings,
     maxOpenPositions,
     {
@@ -214,6 +242,7 @@ export async function replayStockShadowRun(
       requestedSymbols: symbols.length,
       evaluatedSymbols: marketItems.length,
       errors: scanErrors,
+      ...(orderedConfluenceProfiles ? { confluenceProfiles: orderedConfluenceProfiles } : {}),
     },
     decisions: {
       ordersToPlace,

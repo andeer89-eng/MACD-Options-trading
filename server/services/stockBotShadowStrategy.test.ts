@@ -157,6 +157,39 @@ test('stock shadow strategy rejects malformed OHLC and non-monotonic candle data
   assert.deepEqual(replay.result, journalResult);
 });
 
+test('STOCK shadow strategy records Confluence 360° and ML4T 1D causal profiles with exact replay parity', async () => {
+  const base = Date.parse('2026-11-28T12:00:00.000Z');
+  const times = [base, base + 1_000, base + 2_000, base + 3_000, base + 4_000, base + 5_000, base + 6_000, base + 7_000];
+  let clockIndex = 0;
+  const strategy = createStockBotShadowStrategy({
+    getOverview: async () => overview(),
+    fetchCandles: async () => candles,
+    getMarketHealth: async () => null,
+    now: () => times[clockIndex++],
+  });
+  const evaluated = await strategy.evaluate({ symbols: ['NVDA', 'AAPL'] });
+  assert.equal(evaluated.status, 'EVALUATED');
+  assert.equal(Array.isArray(evaluated.scan.confluenceProfiles), true);
+  assert.equal(evaluated.scan.confluenceProfiles.length, 2);
+  const firstProfile = evaluated.scan.confluenceProfiles[0];
+  assert.equal(typeof firstProfile.overallScore, 'number');
+  assert.equal(typeof firstProfile.ml4tScore, 'number');
+  assert.equal(firstProfile.ml4tTotalEvaluated, 8);
+  assert.equal(typeof firstProfile.ml4tEdgeDeltaPts, 'number');
+
+  const replayInputs = evaluated.replayInputs!;
+  const { replayInputs: _replayInputs, ...journalResult } = evaluated;
+  const record = {
+    startedAt: evaluated.startedAt,
+    resultDigest: digestShadowInput(journalResult),
+    result: journalResult,
+  };
+  const replay = await replayStockShadowRun(record, replayInputs as any);
+  assert.equal(replay.matched, true);
+  assert.deepEqual(replay.result, journalResult);
+});
+
+
 
 test('stock input manifest fingerprints queue and active-memory inputs omitted by the legacy config digest', async () => {
   const strategy = createStockBotShadowStrategy({

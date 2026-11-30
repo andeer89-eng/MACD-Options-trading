@@ -18,6 +18,7 @@ import { createAlpacaRouter } from './server/routes/alpaca.ts';
 import { createWatchlistTriggerRouter } from './server/routes/watchlist.ts';
 import { createWatchlistEvaluationRouter } from './server/routes/watchlistEvaluation.ts';
 import { createPredictionCalibrationRouter } from './server/routes/predictionCalibration.ts';
+import { createCommitteeRouter, type CommitteeAdapters } from './server/routes/committee.ts';
 import { createExecutionLedger } from './server/services/executionLedger.ts';
 import { createExecutionReconciliationWorker } from './server/services/executionReconciliationWorker.ts';
 import { createStockBotShadowStrategy } from './server/services/stockBotShadowStrategy.ts';
@@ -53,6 +54,8 @@ export interface CreateAppOptions extends MarketDataServiceOptions {
   predictionJournalOverride?: PredictionJournalAdapter;
   stockBotShadowStrategyOverride?: { evaluate: (portfolio: any, options?: { signal?: AbortSignal }) => Promise<any> };
   optionBotShadowStrategyOverride?: { evaluate: (portfolio: any, options?: { signal?: AbortSignal }) => Promise<any> };
+  committeeApiKeyOverride?: string;
+  committeeAdaptersFactoryOverride?: () => CommitteeAdapters;
 }
 
 export async function createApp(options: CreateAppOptions = {}): Promise<{ app: Express; startBackgroundWorkers: () => void }> {
@@ -73,6 +76,11 @@ export async function createApp(options: CreateAppOptions = {}): Promise<{ app: 
   app.use(createHealthRouter(marketData));
   app.use(createPythonRouter());
   app.use(createStreamRouter(marketData, { pulseIntervalMs: options.streamPulseIntervalMs }));
+  app.use(createCommitteeRouter({
+    marketData,
+    apiKeyOverride: options.committeeApiKeyOverride,
+    adaptersFactoryOverride: options.committeeAdaptersFactoryOverride,
+  }));
   const allowedAlpacaUids = options.alpacaAllowedUidsOverride ??
     (process.env.ALPACA_ALLOWED_UIDS || '').split(',').map((uid) => uid.trim()).filter(Boolean);
   const firebaseProjectId = options.firebaseProjectIdOverride || process.env.FIREBASE_PROJECT_ID || firebaseConfig.projectId;

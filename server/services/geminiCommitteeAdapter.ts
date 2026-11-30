@@ -1,0 +1,353 @@
+import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
+import type { MultiAssetEvidencePack, StockEvidenceInput } from './multiAssetEvidencePack.ts';
+import type { CommitteeAgent, CommitteeRole } from './multiAgentCommittee.ts';
+import type { IndependentJudge } from './independentJudge.ts';
+
+export const DEFAULT_COMMITTEE_GEMINI_MODEL = 'gemini-4-hydrogen';
+
+export class GeminiCommitteeUnavailableError extends Error {
+  readonly statusCode: number;
+  readonly code: string;
+
+  constructor(message: string, statusCode = 503, code = 'GEMINI_UNAVAILABLE') {
+    super(message);
+    this.name = 'GeminiCommitteeUnavailableError';
+    this.statusCode = statusCode;
+    this.code = code;
+  }
+}
+
+export interface GenAiGenerateContentClient {
+  models: {
+    generateContent(params: {
+      model: string;
+      contents: string;
+      config?: Record<string, unknown>;
+    }): Promise<{ text?: string }>;
+  };
+}
+
+export interface GeminiCommitteeAdapterOptions {
+  apiKey?: string;
+  model?: string;
+  clientOverride?: GenAiGenerateContentClient;
+}
+
+const ROLE_DIRECTIVES: Record<CommitteeRole, string> = {
+  STRATEGIST:
+    'You are the Lead Investment Strategist. Synthesize primary multi-angle directional thesis, horizon, key catalysts, and explicit thesis-invalidation triggers. Research only — never construct orders.',
+  BULL:
+    'You are the Bullish Advocate. Present the strongest evidence-backed case for upside continuation, referencing exact metrics, technical setups, ML4T 1D causal factors, and catalysts from the evidence pack.',
+  BEAR:
+    'You are the Bearish Challenger. Hunt for disconfirming evidence, macro headwinds, fragility, divergence/mean-reversion risks, stale or missing fundamentals, and downside invalidation.',
+  RISK:
+    'You are the Independent Risk Controller. Evaluate portfolio risk budget, volatility/ATR, drawdown constraints, liquidity, and data freshness. Output riskControls with vetoNewRisk, maxRiskMultiplier (0..1), and crisp reasons. Never weaken deterministic risk controls.',
+};
+
+function summarizeEvidencePackForPrompt(pack: MultiAssetEvidencePack): Record<string, unknown> {
+  if (pack.assetClass !== 'STOCK') {
+    return {
+      packId: pack.packId,
+      canonicalSha256: pack.canonicalSha256,
+      assetClass: pack.assetClass,
+      symbol: pack.symbol,
+      asOf: new Date(pack.asOf).toISOString(),
+      risk: pack.risk,
+      sources: pack.sources.map((s, idx) => ({ ref: `source:${idx}`, ...s })),
+      evidence: pack.evidence,
+    };
+  }
+  const stock = pack.evidence as StockEvidenceInput;
+  const candles = stock.market.candles || [];
+  const recentCandles = candles.slice(-20);
+  const firstBar = candles[0];
+  const lastBar = candles[candles.length - 1];
+  return {
+    packId: pack.packId,
+    canonicalSha256: pack.canonicalSha256,
+    assetClass: pack.assetClass,
+    symbol: pack.symbol,
+    asOf: new Date(pack.asOf).toISOString(),
+    risk: pack.risk,
+    indexedSources: pack.sources.map((s, idx) => ({
+      ref: `source:${idx}`,
+      kind: s.kind,
+      provider: s.provider,
+      retrievedAt: new Date(s.retrievedAt).toISOString(),
+      uri: s.uri ?? null,
+    })),
+    marketSummary: {
+      provider: stock.market.provider,
+      timeframe: stock.market.timeframe,
+      totalBars: candles.length,
+      firstDate: firstBar?.dateStr ?? null,
+      lastDate: lastBar?.dateStr ?? null,
+      lastClose: lastBar?.close ?? null,
+      recent20Bars: recentCandles,
+    },
+    technicalAndMl4t: stock.technical ?? null,
+    fundamentals: stock.fundamentals ?? null,
+  };
+}
+
+function buildRoleSchema(role: CommitteeRole) {
+  const baseProperties: Record<string, unknown> = {
+    summary: { type: Type.STRING, description: 'Concise evidence-grounded thesis (max 4 sentences).' },
+    stance: { type: Type.STRING, enum: ['BULLISH', 'BEARISH', 'NEUTRAL'] },
+    confidence: { type: Type.NUMBER, description: 'Calibrated confidence in [0, 1].' },
+    sourceRefs: {
+      type: Type.ARRAY,
+      items: { type: Type.STRING },
+      description: 'Non-empty array of valid source:N citations from indexedSources.',
+    },
+    risks: {
+      type: Type.ARRAY,
+      items: { type: Type.STRING },
+      description: 'Non-empty list of material risks or counter-evidence.',
+    },
+  };
+
+  if (role === 'RISK') {
+    baseProperties.vetoNewRisk = {
+      type: Type.BOOLEAN,
+      description: 'True only if evidence or deterministic risk warrants vetoing new entries.',
+    };
+    baseProperties.maxRiskMultiplier = {
+      type: Type.NUMBER,
+      description: 'Maximum suggested risk multiplier in [0, 1]. If vetoNewRisk is true, set 0.',
+    };
+    baseProperties.riskReasons = {
+      type: Type.ARRAY,
+      items: { type: Type.STRING },
+      description: 'Non-empty list of risk control justifications.',
+    };
+  }
+
+  return {
+    type: Type.OBJECT,
+    properties: baseProperties,
+    required:
+      role === 'RISK'
+        ? ['summary', 'stance', 'confidence', 'sourceRefs', 'risks', 'vetoNewRisk', 'maxRiskMultiplier', 'riskReasons']
+        : ['summary', 'stance', 'confidence', 'sourceRefs', 'risks'],
+  };
+}
+
+const JUDGE_SCHEMA = {
+  type: Type.OBJECT,
+  properties: {
+    disposition: { type: Type.STRING, enum: ['APPROVE', 'REDUCE', 'REJECT'] },
+    summary: { type: Type.STRING },
+    confidence: { type: Type.NUMBER },
+    sourceRefs: { type: Type.ARRAY, items: { type: Type.STRING } },
+    evidenceCompleteness: { type: Type.STRING, enum: ['COMPLETE', 'PARTIAL', 'INSUFFICIENT'] },
+    riskMultiplier: { type: Type.NUMBER },
+    reasons: { type: Type.ARRAY, items: { type: Type.STRING } },
+    thesisInvalidationReviewed: { type: Type.BOOLEAN },
+    fundamentalsReviewed: { type: Type.BOOLEAN },
+  },
+  required: [
+    'disposition',
+    'summary',
+    'confidence',
+    'sourceRefs',
+    'evidenceCompleteness',
+    'riskMultiplier',
+    'reasons',
+    'thesisInvalidationReviewed',
+    'fundamentalsReviewed',
+  ],
+};
+
+function parseJsonResponse(rawText: string | undefined): Record<string, unknown> {
+  if (typeof rawText !== 'string' || !rawText.trim()) {
+    throw new Error('Empty response text from Gemini.');
+  }
+  const parsed = JSON.parse(rawText);
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new Error('Gemini returned non-object JSON payload.');
+  }
+  return parsed as Record<string, unknown>;
+}
+
+export function formatGeminiUpstreamError(err: unknown): Error {
+  const raw = err instanceof Error ? err.message : String(err);
+  const trimmed = raw.trim();
+  if (trimmed.startsWith('{')) {
+    try {
+      const parsed = JSON.parse(trimmed) as { error?: { code?: number; status?: string; message?: string } };
+      const inner = parsed?.error;
+      if (inner && typeof inner.message === 'string') {
+        const cleanMsg = inner.message.split('\n')[0].trim();
+        const codeTag = inner.code ? `HTTP ${inner.code}` : '';
+        const statusTag = inner.status ? ` (${inner.status})` : '';
+        if (inner.code === 429 || inner.status === 'RESOURCE_EXHAUSTED') {
+          return new Error(
+            `${codeTag}${statusTag}: Quota Gemini API depășită pentru modelul curent. Verificați planul/limita cheii în Settings > Secrets sau încercați ulterior. (${cleanMsg})`,
+          );
+        }
+        return new Error(`${codeTag}${statusTag}: ${cleanMsg}`.trim());
+      }
+    } catch {
+      // Fallback to raw message if not JSON
+    }
+  }
+  return err instanceof Error ? err : new Error(trimmed || 'Gemini upstream error');
+}
+
+export function createGeminiCommitteeAdapters(options: GeminiCommitteeAdapterOptions = {}) {
+  const model = options.model?.trim() || DEFAULT_COMMITTEE_GEMINI_MODEL;
+  const apiKey = (options.apiKey ?? process.env.GEMINI_API_KEY ?? '').trim();
+
+  let client: GenAiGenerateContentClient | null = options.clientOverride ?? null;
+  if (!client) {
+    if (!apiKey) {
+      throw new GeminiCommitteeUnavailableError(
+        'GEMINI_API_KEY nu este configurat pe server.',
+        503,
+        'GEMINI_API_KEY_MISSING',
+      );
+    }
+    client = new GoogleGenAI({
+      apiKey,
+      httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+    }) as unknown as GenAiGenerateContentClient;
+  }
+
+  let lastUpstreamError: Error | null = null;
+
+  const runAgent: CommitteeAgent = async (role, pack, context) => {
+    const summaryPack = summarizeEvidencePackForPrompt(pack);
+    const systemInstruction = [
+      'You are one independent analyst inside an institutional AI Investment Committee (RESEARCH ONLY — never authorize or construct broker orders).',
+      ROLE_DIRECTIVES[role],
+      `Strict rules:`,
+      `- Cite ONLY source references from: ${context.allowedSourceRefs.join(', ')}. Never invent source refs.`,
+      `- Never fabricate prices, filings, options Greeks, or backtest numbers outside the evidence pack.`,
+      `- If deterministic risk blocks new entries (allowNewEntries=false or status=HALTED/DATA_INVALID), respect it and set lower confidence or RISK veto.`,
+    ].join('\n');
+
+    const prompt = [
+      `Evaluate ${pack.symbol} (${pack.assetClass}) for role=${role}.`,
+      `Evidence Pack JSON:`,
+      JSON.stringify(summaryPack),
+    ].join('\n\n');
+
+    try {
+      const response = await client!.models.generateContent({
+        model,
+        contents: prompt,
+        config: {
+          systemInstruction,
+          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+          responseMimeType: 'application/json',
+          responseSchema: buildRoleSchema(role),
+        },
+      });
+      const parsed = parseJsonResponse(response.text);
+      return {
+        role,
+        assetClass: pack.assetClass,
+        packSha256: pack.canonicalSha256,
+        generatedAt: context.generatedAt,
+        finding: {
+          summary: parsed.summary,
+          stance: parsed.stance,
+          confidence: parsed.confidence,
+          sourceRefs: parsed.sourceRefs,
+          risks: parsed.risks,
+        },
+        ...(role === 'RISK'
+          ? {
+              riskControls: {
+                vetoNewRisk: parsed.vetoNewRisk,
+                maxRiskMultiplier: parsed.maxRiskMultiplier,
+                reasons: parsed.riskReasons,
+              },
+            }
+          : {}),
+      };
+    } catch (err) {
+      const normalized = formatGeminiUpstreamError(err);
+      lastUpstreamError = normalized;
+      throw normalized;
+    }
+  };
+
+  const judge: IndependentJudge = async (pack, committee, context) => {
+    const bull = committee.assessments.find((a) => a.role === 'BULL');
+    const bear = committee.assessments.find((a) => a.role === 'BEAR');
+    const bullBearConflict = Boolean(
+      bull &&
+        bear &&
+        bull.finding.stance !== 'NEUTRAL' &&
+        bear.finding.stance !== 'NEUTRAL' &&
+        bull.finding.stance !== bear.finding.stance,
+    );
+    const summaryPack = summarizeEvidencePackForPrompt(pack);
+
+    const systemInstruction = [
+      'You are the Independent Judge auditing a 4-agent AI Investment Committee.',
+      `Checklist: ${context.reviewChecklist.join('; ')}.`,
+      `Rules:`,
+      `- Cite ONLY source references from: ${context.allowedSourceRefs.join(', ')}.`,
+      `- riskMultiplier must be >= 0 and <= ${context.riskMultiplierCeiling}.`,
+      `- If disposition is REDUCE, riskMultiplier MUST be strictly less than ${context.riskMultiplierCeiling}.`,
+      `- If disposition is REJECT, set riskMultiplier to 0.`,
+      `- Verify whether fundamentals are present and reviewed (fundamentalsReviewed=true if fundamentals supplied and checked, or false if unavailable/unchecked).`,
+      `- Research only — executionEligible is strictly false.`,
+    ].join('\n');
+
+    const prompt = [
+      `Independently adjudicate ${pack.symbol} (${pack.assetClass}). Bull/Bear conflict detected: ${bullBearConflict}.`,
+      `Committee Assessments:`,
+      JSON.stringify(committee.assessments),
+      `Evidence Pack JSON:`,
+      JSON.stringify(summaryPack),
+    ].join('\n\n');
+
+    try {
+      const response = await client!.models.generateContent({
+        model,
+        contents: prompt,
+        config: {
+          systemInstruction,
+          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+          responseMimeType: 'application/json',
+          responseSchema: JUDGE_SCHEMA,
+        },
+      });
+      const parsed = parseJsonResponse(response.text);
+      return {
+        packId: pack.packId,
+        packSha256: pack.canonicalSha256,
+        assetClass: pack.assetClass,
+        committeeGeneratedAt: committee.generatedAt,
+        generatedAt: context.generatedAt,
+        disposition: parsed.disposition,
+        summary: parsed.summary,
+        confidence: parsed.confidence,
+        sourceRefs: parsed.sourceRefs,
+        conflictDetected: bullBearConflict,
+        evidenceCompleteness: parsed.evidenceCompleteness,
+        riskMultiplier: parsed.riskMultiplier,
+        reasons: parsed.reasons,
+        stockReview: {
+          thesisInvalidationReviewed: Boolean(parsed.thesisInvalidationReviewed),
+          fundamentalsReviewed: Boolean(parsed.fundamentalsReviewed),
+        },
+      };
+    } catch (err) {
+      const normalized = formatGeminiUpstreamError(err);
+      lastUpstreamError = normalized;
+      throw normalized;
+    }
+  };
+
+  return {
+    model,
+    runAgent,
+    judge,
+    getLastUpstreamError: () => lastUpstreamError,
+  };
+}

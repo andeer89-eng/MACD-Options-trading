@@ -46,6 +46,7 @@ import {
   auditUnifiedScoringConsistency,
   BatchScoringAuditReport,
 } from '../utils/scoringAuditEngine';
+import { ResearchCommitteePanel } from './ResearchCommitteePanel';
 
 function getCurrencyPrefix(currency?: string, symbol?: string): string {
   if (currency === 'SEK' || symbol?.endsWith('.ST')) return 'SEK ';
@@ -1018,7 +1019,7 @@ export const ConfluenceMatrixView: React.FC<ConfluenceMatrixViewProps> = ({
 
       {/* 360° Deep-Dive Evidence & Confluence Autopsy Modal */}
       {selectedCandidate && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm overflow-y-auto">
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/85 overflow-y-auto">
           <div
             className="bg-zinc-900 border border-zinc-700 rounded-2xl w-full max-w-4xl max-h-[92vh] flex flex-col overflow-hidden shadow-2xl relative animate-in fade-in zoom-in-95 duration-150"
             onClick={(e) => e.stopPropagation()}
@@ -1213,6 +1214,11 @@ export const ConfluenceMatrixView: React.FC<ConfluenceMatrixViewProps> = ({
                   </div>
                 </div>
               )}
+
+              <ResearchCommitteePanel
+                symbol={selectedCandidate.symbol}
+                direction={selectedCandidate.direction}
+              />
 
               {/* Summary Rationale */}
               <div className="bg-zinc-950 p-4 rounded-xl border border-zinc-800 space-y-2">
