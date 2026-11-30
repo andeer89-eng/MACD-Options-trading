@@ -74,7 +74,11 @@ function buildParityFixture(count = 45) {
       adjustment: 'all',
       timezone: 'UTC',
       complete: true,
+      start: '2026-01-01T00:00:00Z',
+      end: '2026-03-10T00:00:00Z',
+      fetchedAt: '2026-03-10T12:00:00Z',
     },
+    bars: bars.length,
     indicatorRows,
   };
   return { bars, engineOutput };
@@ -139,7 +143,10 @@ describe('Hikyuu indicator parity diagnostics', () => {
       symbol: 'SPY', bars: fixture.bars, engineOutput: { ...engine, source: { ...engine.source, feed: 'sip' } },
     }), /INVALID_ENGINE_PROVENANCE/);
     assert.throws(() => compareHikyuuIndicators({
-      symbol: 'SPY', bars: fixture.bars, engineOutput: engine,
-    }), /INVALID_ENGINE_PROVENANCE/);
+      symbol: 'SPY', bars: fixture.bars, engineOutput: null,
+    }), /INVALID_ENGINE_OUTPUT/);
+    assert.throws(() => compareHikyuuIndicators({
+      symbol: 'SPY', bars: fixture.bars, engineOutput: { ...engine, bars: 39 },
+    }), /BAR_COUNT_MISMATCH/);
   });
 });
