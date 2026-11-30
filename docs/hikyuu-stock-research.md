@@ -107,6 +107,29 @@ marked non-comparable because Hikyuu uses SMA(True Range), while Stock Bot uses
 Wilder smoothing. The report carries the Hikyuu dataset digest so downstream
 research records can identify the exact input dataset.
 
+
+## Authenticated parity verification endpoint
+
+Once the offline Hikyuu runner has produced `indicators.json`, submit that
+complete object to `POST /api/alpaca/research/hikyuu/parity` with the app's
+Firebase bearer token:
+
+```json
+{
+  "engineOutput": { "...": "contents of indicators.json" },
+  "warmupBars": 35
+}
+```
+
+The endpoint re-fetches the exact symbol/range from the authenticated server-side
+Alpaca data adapter (maximum 5,000 bars for the parity request), requires the
+complete IEX / `adjustment=all` response, and recomputes the canonical
+cross-language SHA-256 digest before calculating the report. It returns HTTP
+409 with `HIKYUU_DATASET_CHANGED` if the original bars are no longer available
+or any bar/provenance value differs. It never trusts a client-supplied OHLCV
+array as the comparison reference and does not create trading signals, orders,
+or positions. The report remains diagnostic and cannot promote a strategy.
+ 
 ## Validation status
 
 The runner targets the published Hikyuu 3.0.0 core package (3.0.2 is the separate optional plugin package). A dedicated native integration workflow installs Hikyuu on Ubuntu 24.04 / Python 3.12 and exercises the external-Stock API against synthetic daily bars. This verifies the actual native API path, not historical Alpaca data entitlements or indicator parity with the TypeScript Stock Bot. A separate data-parity run is still required before research results are treated as validated. No Hikyuu result is eligible
