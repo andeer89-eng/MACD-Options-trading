@@ -22,14 +22,14 @@ const report = compareHikyuuIndicators({
   symbol: fixture.symbol,
   bars: fixture.bars,
   engineOutput: fixture.engineOutput,
-  warmupBars: 35,
+  warmupBars: 100,
 });
 
-if (report.inputBars !== 80 || report.matchedRows !== 80 || report.missingRows !== 0) {
+if (report.inputBars !== 160 || report.matchedRows !== 160 || report.missingRows !== 0) {
   throw new Error('HIKYUU_NATIVE_PARITY_DATE_ALIGNMENT_FAILED');
 }
 for (const [name, metric] of Object.entries(report.metrics)) {
-  if (metric.observations < 30 || metric.meanAbsoluteError === null ||
+  if (metric.observations < 50 || metric.meanAbsoluteError === null ||
       metric.rootMeanSquaredError === null || metric.maxAbsoluteError === null) {
     throw new Error(`HIKYUU_NATIVE_PARITY_METRIC_MISSING: ${name}`);
   }
