@@ -734,6 +734,9 @@ export function createExecutionLedger(options: ExecutionLedgerOptions) {
           update: {
             name: databaseRoot + path,
             fields: fields({
+              // Acquiring the short-lived lock must never overwrite durable
+              // reservations left by earlier broker submissions.
+              ...current,
               accountKey: createHash('sha256').update(String(input.accountId).trim()).digest('hex'),
               clientOrderId,
               fencingToken,
