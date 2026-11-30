@@ -1188,15 +1188,31 @@ export function createAlpacaService(options: AlpacaServiceOptions = {}) {
         ...(estimatedExposureUsd !== undefined ? { estimated_exposure_usd: estimatedExposureUsd } : {}),
       };
     }));
-    const brokerWorkingClientOrderIds = new Set(
-      rawWorkingOrders.map(order => String(order?.client_order_id || '').trim()).filter(Boolean),
-    );
     const activeRiskReservations = leaseHooksConfigured && lifecycle.onListAccountRiskReservations
       ? await lifecycle.onListAccountRiskReservations(riskAccountId)
       : [];
     for (const reservation of activeRiskReservations) {
-      if (reservation.clientOrderId === clientOrderId ||
-          brokerWorkingClientOrderIds.has(reservation.clientOrderId)) continue;
+      if (reservation.clientOrderId === clientOrderId) continue;
+      const brokerOrder = rawWorkingOrders.find(order =>
+        String(order?.client_order_id || '').trim() === reservation.clientOrderId
+      );
+      if (brokerOrder) {
+        const filledQty = Math.max(0, toNum(brokerOrder.filled_qty));
+        const signedFillQty = String(brokerOrder.side || reservation.side) === 'buy'
+          ? filledQty : -filledQty;
+        const held = positions.find(position => position.symbol === reservation.symbol);
+        const brokerPositionQty = held
+          ? (String(held.side) === 'short' ? -Math.abs(Number(held.qty)) : Math.abs(Number(held.qty)))
+          : 0;
+        const expectedPositionQty = Number(reservation.baselinePositionQty) + signedFillQty;
+        // Broker order visibility alone is not enough: only stop counting the
+        // reservation after the filled portion is reflected in the position.
+        // If position propagation lags, retain the full reservation (conservative
+        // temporary double count) alongside the broker's remaining open quantity.
+        if (Number.isFinite(brokerPositionQty) &&
+            Number.isFinite(expectedPositionQty) &&
+            Math.abs(brokerPositionQty - expectedPositionQty) <= 0.000001) continue;
+      }
       openOrders.push({
         symbol: reservation.symbol,
         asset_class: reservation.assetClass,
