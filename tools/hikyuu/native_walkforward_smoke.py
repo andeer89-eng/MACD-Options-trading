@@ -1,6 +1,7 @@
 """Native integration test for Hikyuu SYS_WalkForward on synthetic US bars."""
 from __future__ import annotations
 
+import faulthandler
 import json
 import math
 import unittest
@@ -70,8 +71,11 @@ def build_walkforward_payload():
 
 class HikyuuNativeWalkForwardTests(unittest.TestCase):
     def test_sys_walkforward_selects_on_train_and_reports_rolling_oos(self):
+        faulthandler.enable()
         payload = build_walkforward_payload()
+        print("HIKYUU_WF_TEST:starting", flush=True)
         result = run_hikyuu_walkforward(payload)
+        print("HIKYUU_WF_TEST:runner_returned", flush=True)
 
         self.assertEqual(result["engine"], "hikyuu")
         self.assertEqual(result["engineVersion"], "3.0.0")
