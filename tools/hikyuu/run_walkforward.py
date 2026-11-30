@@ -127,11 +127,106 @@ def _metrics(nav: list[float]) -> dict:
     }
 
 
+def _initialize_selector_market_metadata(manager) -> None:
+    """Load a minimal SH MarketInfo row needed by Hikyuu 3.0.2 selector defaults.
+
+    Hikyuu 3.0.2 initializes OptimalSelectorBase with market='SH' and validates
+    that market during construction. This isolated SQLite base-info driver
+    registers metadata only; no SH bars or securities are imported. Immediately
+    after selector construction the caller switches market='' so Hikyuu uses
+    the US external stocks' merged KData calendar.
+    """
+    import atexit
+    import shutil
+    import sqlite3
+    import tempfile
+
+    temp_dir = Path(tempfile.mkdtemp(prefix="hikyuu-walkforward-meta-"))
+    atexit.register(shutil.rmtree, temp_dir, ignore_errors=True)
+    database = temp_dir / "base-info.sqlite"
+
+    with sqlite3.connect(database) as connection:
+        connection.executescript(
+            """
+            CREATE TABLE market (
+                marketid INTEGER PRIMARY KEY,
+                market VARCHAR(10),
+                name VARCHAR(60),
+                description VARCHAR(100),
+                code VARCHAR(20),
+                lastDate INTEGER,
+                openTime1 INTEGER,
+                closeTime1 INTEGER,
+                openTime2 INTEGER,
+                closeTime2 INTEGER
+            );
+            INSERT INTO market (
+                marketid, market, name, description, code, lastDate,
+                openTime1, closeTime1, openTime2, closeTime2
+            ) VALUES (
+                1, 'SH', 'Shanghai Stock Exchange', 'Selector metadata only',
+                '000001', 19901219, 930, 1130, 1300, 1500
+            );
+
+            CREATE TABLE StockTypeInfo (
+                tickValue NUMERIC, precision INTEGER, id INTEGER PRIMARY KEY,
+                type INTEGER, description VARCHAR(100), tick NUMERIC,
+                minTradeNumber INTEGER, maxTradeNumber INTEGER
+            );
+            CREATE TABLE Stock (
+                stockid INTEGER PRIMARY KEY, marketid INTEGER, code VARCHAR(20),
+                name VARCHAR(60), type INTEGER, valid INTEGER,
+                startDate INTEGER, endDate INTEGER
+            );
+            CREATE TABLE stkWeight (
+                id INTEGER PRIMARY KEY, stockid INTEGER, date INTEGER,
+                countAsGift INTEGER, countForSell INTEGER, priceForSell INTEGER,
+                bonus INTEGER, countOfIncreasement INTEGER, totalCount INTEGER,
+                freeCount INTEGER
+            );
+            CREATE TABLE holiday (id INTEGER PRIMARY KEY, date INTEGER);
+            CREATE TABLE ZhBond10 (date INTEGER PRIMARY KEY, value NUMERIC);
+            CREATE TABLE HistoryFinanceField (id INTEGER PRIMARY KEY, name VARCHAR(100));
+            """
+        )
+        connection.commit()
+
+    base_info = Parameter()
+    base_info.set("type", "sqlite3")
+    base_info.set("db", str(database))
+
+    # These built-in drivers need no external data. The block driver is a
+    # no-op file reader; DoNothing is specifically intended for external KData.
+    block = Parameter()
+    block.set("type", "qianlong")
+    kdata = Parameter()
+    kdata.set("type", "DoNothing")
+    preload = Parameter()
+    hikyuu = Parameter()
+    hikyuu.set("tmpdir", str(temp_dir))
+    hikyuu.set("datadir", str(temp_dir))
+    hikyuu.set("load_history_finance", False)
+    hikyuu.set("load_stock_weight", False)
+    hikyuu.set("use_shm_server", False)
+
+    manager.init(
+        base_info,
+        block,
+        kdata,
+        preload,
+        hikyuu,
+        StrategyContext(["all"]),
+    )
+    if manager.get_market_info("SH").market != "SH":
+        raise RuntimeError("HIKYUU_WF_SELECTOR_MARKET_METADATA_NOT_INITIALIZED")
+
+
 def run_hikyuu_walkforward(payload: dict, config: dict | None = None) -> dict:
     """Execute Hikyuu SYS_WalkForward and return only the rolling OOS ledger."""
     try:
         from hikyuu import (
-            CLOSE, Datetime, EMA, MM_FixedCount, Query, SE_PerformanceOptimal,
+            CLOSE, Datetime, EMA, MM_FixedCount, Parameter, Query, SE_PerformanceOptimal,
+            StrategyContext,
             SG_Cross, SP_FixedPercent, Stock, StockManager, SYS_Simple,
             SYS_WalkForward, TC_Zero, crtTM,
         )
@@ -174,6 +269,7 @@ def run_hikyuu_walkforward(payload: dict, config: dict | None = None) -> dict:
 
     print("HIKYUU_WF_STAGE:before_external_stock", flush=True)
     manager = StockManager.instance()
+    _initialize_selector_market_metadata(manager)
     stock = Stock("US", symbol, symbol)
     stock.set_kdata_from_df(frame)
     manager.add_stock(stock)
@@ -215,6 +311,7 @@ def run_hikyuu_walkforward(payload: dict, config: dict | None = None) -> dict:
         # 3.0.0 wheel had a native crash in these selector constructors; keep
         # the runtime pin and smoke test coupled to this supported API.
         selector = SE_PerformanceOptimal("Account Avg Annual Return %", 0)
+        selector.set_param("market", "")  # use the merged US external-stock calendar
         selector.set_param("trace", False)
         print("HIKYUU_WF_STAGE:selector_constructed", flush=True)
         print("HIKYUU_WF_STAGE:before_walkforward_constructor", flush=True)
