@@ -30,6 +30,69 @@ export function createExecutionReconciliationWorker(options: {
   let lastRun: (ReconciliationRunResult & { startedAt: string; completedAt: string; status: string }) | null = null;
   const leaseMs = Math.max(120_000, options.leaseMs ?? intervalMs * 4);
 
+  async function resolveConfirmedAccountRiskReservations(): Promise<void> {
+    if (typeof options.alpaca.getOverview !== 'function' ||
+        typeof options.ledger.listAccountRiskReservations !== 'function' ||
+        typeof options.ledger.resolveAccountRiskReservation !== 'function') return;
+
+    const overview = await options.alpaca.getOverview();
+    const accountId = String(overview.account?.id || '').trim();
+    if (!accountId || !overview.orderHistoryComplete || !overview.fillHistoryComplete ||
+        !Array.isArray(overview.orders) || !Array.isArray(overview.positions)) return;
+
+    const reservations = await options.ledger.listAccountRiskReservations(accountId);
+    for (const reservation of reservations) {
+      // A reservation survives the POST and is only released by this worker
+      // after the broker order is terminal, complete fill history is proven,
+      // and the live position equals the pre-submit baseline plus those fills.
+      const brokerOrder = overview.orders.find(order =>
+        String(order.client_order_id || '') === reservation.clientOrderId
+      );
+      if (!brokerOrder) continue;
+      const status = String(brokerOrder.status || '').toLowerCase();
+      if (!['filled', 'canceled', 'cancelled', 'rejected', 'expired'].includes(status)) continue;
+
+      const snapshot = await options.alpaca.getExecutionSnapshot(reservation.clientOrderId);
+      if (!snapshot.order || !snapshot.fillHistoryComplete ||
+          String(snapshot.order.client_order_id || '') !== reservation.clientOrderId ||
+          String(snapshot.order.id || '') !== String(brokerOrder.id || '')) continue;
+      const filledQty = Number(snapshot.order.filled_qty || 0);
+      const activityQty = snapshot.fills.reduce((sum, fill) => sum + Number(fill.qty || 0), 0);
+      if (!Number.isFinite(filledQty) || filledQty < 0 ||
+          Math.abs(activityQty - filledQty) > 0.000001 ||
+          Math.abs(Number(brokerOrder.filled_qty || 0) - filledQty) > 0.000001) continue;
+
+      const signedFillQty = snapshot.fills.reduce((sum, fill) => {
+        const side = String(fill.side || snapshot.order?.side || '').toLowerCase();
+        const qty = Number(fill.qty);
+        if (!Number.isFinite(qty) || qty <= 0) return Number.NaN;
+        if (side === 'buy' || side === 'buy_to_cover') return sum + qty;
+        if (side === 'sell' || side === 'sell_short') return sum - qty;
+        return Number.NaN;
+      }, 0);
+      if (!Number.isFinite(signedFillQty)) continue;
+
+      const symbol = String(reservation.symbol || '').toUpperCase();
+      const brokerPositionQty = overview.positions
+        .filter(position => String(position.symbol || '').toUpperCase() === symbol)
+        .reduce((sum, position) => {
+          const qty = Math.abs(Number(position.qty));
+          if (!Number.isFinite(qty)) return Number.NaN;
+          return sum + (String(position.side || '').toLowerCase() === 'short' ? -qty : qty);
+        }, 0);
+      if (!Number.isFinite(brokerPositionQty)) continue;
+
+      const expectedPositionQty = Number(reservation.baselinePositionQty) + signedFillQty;
+      if (!Number.isFinite(expectedPositionQty) ||
+          Math.abs(brokerPositionQty - expectedPositionQty) > 0.000001) continue;
+
+      await options.ledger.resolveAccountRiskReservation({
+        accountId,
+        clientOrderId: reservation.clientOrderId,
+      });
+    }
+  }
+
   async function reconcileOrder(clientOrderId: string): Promise<void> {
     const snapshot = await options.alpaca.getExecutionSnapshot(clientOrderId);
     if (!snapshot.order) throw new Error('Broker order not found by client_order_id.');
@@ -163,6 +226,19 @@ export function createExecutionReconciliationWorker(options: {
               'Order reconciliation completed successfully.'
             ).catch(() => undefined);
           }
+        }
+      }
+      // Only remove account-level risk reservations after terminal broker state,
+      // complete fill history, and the post-trade position delta all agree.
+      if (!leaseLost) {
+        try {
+          await resolveConfirmedAccountRiskReservations();
+        } catch (error) {
+          result.failed++;
+          result.errors.push({
+            clientOrderId: '__risk_reservations__',
+            error: error instanceof Error ? error.message : 'Account risk reservations could not be reconciled.',
+          });
         }
       }
       return result;
