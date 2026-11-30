@@ -23,7 +23,8 @@ def normalize_bars(raw):
     for item in raw:
         try:
             raw_ts = item["timestampMs"]
-            if isinstance(raw_ts, bool) or not isinstance(raw_ts, (int, float)) or not math.isfinite(raw_ts) or not raw_ts.is_integer() if isinstance(raw_ts, float) else False:
+            if (isinstance(raw_ts, bool) or not isinstance(raw_ts, (int, float)) or
+                    not math.isfinite(float(raw_ts)) or int(raw_ts) != raw_ts):
                 raise ValueError
             ts = int(raw_ts)
             values = [float(item[k]) for k in ("open", "high", "low", "close", "volume")]
