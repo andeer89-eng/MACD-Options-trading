@@ -140,6 +140,7 @@ def _initialize_selector_market_metadata(manager) -> None:
     import shutil
     import sqlite3
     import tempfile
+    from hikyuu import Parameter, StrategyContext
 
     temp_dir = Path(tempfile.mkdtemp(prefix="hikyuu-walkforward-meta-"))
     atexit.register(shutil.rmtree, temp_dir, ignore_errors=True)
