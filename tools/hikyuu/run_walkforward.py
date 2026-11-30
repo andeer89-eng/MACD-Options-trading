@@ -133,7 +133,7 @@ def run_hikyuu_walkforward(payload: dict, config: dict | None = None) -> dict:
         from hikyuu import (
             CLOSE, Datetime, EMA, MM_FixedCount, Query, SE_PerformanceOptimal,
             SG_Cross, SP_FixedPercent, Stock, StockManager, SYS_Simple,
-            SYS_WalkForward, CostRecord, TradeCostBase, crtTM,
+            SYS_WalkForward, TC_Zero, crtTM,
         )
     except ImportError as exc:
         raise RuntimeError("HIKYUU_NOT_INSTALLED: install the pinned research requirements") from exc
@@ -183,38 +183,17 @@ def run_hikyuu_walkforward(payload: dict, config: dict | None = None) -> dict:
 
         first_local = datetime.fromtimestamp(bars[0][0] / 1000, tz=US_EQUITY_TZ)
         account_date = Datetime(int(first_local.strftime("%Y%m%d%H%M")))
-        class FixedUsEquityTradeCost(TradeCostBase):
-            """Commission-only US-equity proxy; no tax or venue fees."""
-
-            def __init__(self, rate: float, minimum: float):
-                super().__init__("HIKYUU_US_EQUITY_FIXED_COMMISSION")
-                self.rate = rate
-                self.minimum = minimum
-
-            def _cost(self, price: float, number: float):
-                turnover = max(0.0, float(price) * float(number))
-                commission = max(turnover * self.rate, self.minimum) if turnover > 0 else 0.0
-                return CostRecord(commission, 0.0, 0.0, 0.0, commission)
-
-            def get_buy_cost(self, date, stock, price, num):
-                return self._cost(price, num)
-
-            def get_sell_cost(self, date, stock, price, num):
-                return self._cost(price, num)
-
-            def _clone(self):
-                return FixedUsEquityTradeCost(self.rate, self.minimum)
-
-        trade_cost = FixedUsEquityTradeCost(
-            settings["commissionRate"],
-            settings["minimumCommission"],
-        )
+        # Use Hikyuu's native zero-cost manager in its parallel candidate
+        # evaluations. Commission is estimated per realized OOS fill and
+        # deducted from the OOS NAV below; this avoids Python callbacks from
+        # Hikyuu's native parallel worker threads.
         tm = crtTM(
             account_date,
             settings["initialBalance"],
-            trade_cost,
+            TC_Zero(),
             "HIKYUU_STOCK_RESEARCH_WALK_FORWARD",
         )
+
 
         candidate_systems = []
         for candidate in settings["candidates"]:
@@ -271,23 +250,56 @@ def run_hikyuu_walkforward(payload: dict, config: dict | None = None) -> dict:
         if any(not math.isfinite(value) or value <= 0 for value in nav_values):
             raise RuntimeError("HIKYUU_WF_INVALID_NAV_VALUE")
 
-        equity_curve = [
-            {"date": _to_iso(oos_dates[i]), "netAssetValue": round(nav_values[i], 8)}
-            for i in range(len(nav_values))
-        ]
-
         trade_records = []
+        commission_by_date = {}
         for trade in walkforward.get_trade_record_list():
             business = getattr(trade, "business", None)
             business_name = getattr(business, "name", str(business)).split(".")[-1].upper()
+            trade_datetime = getattr(trade, "datetime", "")
+            trade_date = _market_date_key(trade_datetime)
+            price = _safe_record_number(trade, "price")
+            shares = _safe_record_number(trade, "number")
+            notional = abs(price * shares) if price is not None and shares is not None else 0.0
+            commission = (
+                max(notional * settings["commissionRate"], settings["minimumCommission"])
+                if notional > 0 else 0.0
+            )
+            commission_by_date[trade_date] = commission_by_date.get(trade_date, 0.0) + commission
             trade_records.append({
-                "datetime": _to_iso(getattr(trade, "datetime", "")),
+                "datetime": _to_iso(trade_datetime),
                 "business": business_name,
-                "price": _safe_record_number(trade, "price"),
-                "shares": _safe_record_number(trade, "number"),
+                "price": price,
+                "shares": shares,
                 "cash": _safe_record_number(trade, "cash"),
-                "cost": _safe_record_number(trade, "cost"),
+                "hikyuuCost": _safe_record_number(trade, "cost"),
+                "commissionEstimate": round(commission, 8),
+                "estimatedTurnover": round(notional, 8),
             })
+
+        # The simulator's fills include native percentage slippage. Commission
+        # is then deducted from the daily OOS equity curve by its realized
+        # trade date, using the configured per-trade minimum.
+        net_nav_values = []
+        cumulative_commission = 0.0
+        for index, value in enumerate(nav_values):
+            cumulative_commission += commission_by_date.get(_market_date_key(oos_dates[index]), 0.0)
+            net_value = value - cumulative_commission
+            if not math.isfinite(net_value) or net_value <= 0:
+                raise RuntimeError("HIKYUU_WF_NET_NAV_NON_POSITIVE_AFTER_COST_ADJUSTMENT")
+            net_nav_values.append(net_value)
+
+        equity_curve = [
+            {
+                "date": _to_iso(oos_dates[i]),
+                "grossNetAssetValue": round(nav_values[i], 8),
+                "netAssetValue": round(net_nav_values[i], 8),
+                "cumulativeCommissionEstimate": round(sum(
+                    amount for date, amount in commission_by_date.items()
+                    if date <= _market_date_key(oos_dates[i])
+                ), 8),
+            }
+            for i in range(len(net_nav_values))
+        ]
 
         buy_count = sum(1 for trade in trade_records if trade["business"].endswith("BUY"))
         sell_count = sum(1 for trade in trade_records if trade["business"].endswith("SELL"))
@@ -326,6 +338,9 @@ def run_hikyuu_walkforward(payload: dict, config: dict | None = None) -> dict:
                 "sharesPerEntry": settings["sharesPerEntry"],
                 "commissionRate": settings["commissionRate"],
                 "minimumCommission": settings["minimumCommission"],
+                "nativeTradeCostModel": "TC_Zero",
+                "commissionAccounting": "POST_TRADE_NAV_ADJUSTMENT",
+                "commissionAffectsOrderFeasibility": False,
                 "slippagePct": settings["slippagePct"],
                 "stampTaxRate": 0.0,
                 "otherExchangeFees": 0.0,
@@ -339,20 +354,32 @@ def run_hikyuu_walkforward(payload: dict, config: dict | None = None) -> dict:
                 "tradeRecordCount": len(trade_records),
                 "buyRecordCount": buy_count,
                 "sellRecordCount": sell_count,
-                "metrics": _metrics(nav_values),
+                "metrics": _metrics(net_nav_values),
+                "grossMetrics": _metrics(nav_values),
                 "equityCurve": equity_curve,
                 "trades": trade_records,
             },
             "limitations": [
                 "This is Hikyuu's native rolling train/test SYS_WalkForward selector; candidate selection uses only each trailing training window.",
                 "Candidate systems are long-only EMA crossover baselines, not a port of the Stock Bot's Trullas/TTM/EMA-pullback entry logic.",
-                "The generic TC_Fixed model applies only the configured commission rate and minimum commission. US regulatory/exchange fees, borrow costs, dividends and tax are not modelled.",
+                "Hikyuu executes through native TC_Zero to keep parallel selector workers free of Python callbacks. Estimated commissions (rate plus per-trade minimum) are deducted from the realized OOS NAV by fill date after the native run; they do not affect native order-feasibility checks. US regulatory/exchange fees, borrow costs, dividends and tax are not modelled.",
                 "The Alpaca data adapter supplies no dollar turnover; Hikyuu amount remains a zero placeholder and amount-based indicators are excluded.",
                 "Results are offline research diagnostics. They do not generate executable Stock Bot signals or orders.",
             ],
         }
     finally:
         manager.remove_stock(stock.market_code)
+
+
+def _market_date_key(value) -> str:
+    """Normalize Hikyuu Datetime/string to its New York daily date key."""
+    raw = str(value).strip()
+    token = raw.split()[0] if raw else ""
+    if len(token) == 8 and token.isdigit():
+        return f"{token[:4]}-{token[4:6]}-{token[6:8]}"
+    if len(token) >= 10 and token[4] == "-" and token[7] == "-":
+        return token[:10]
+    raise ValueError("HIKYUU_WF_INVALID_TRADE_DATE")
 
 
 def _safe_record_number(record, field: str):
