@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import unittest
 import json
+import math
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
@@ -21,7 +22,7 @@ def build_payload():
         if day.weekday() < 5:
             close = 100.0 + index * 0.15 + ((index % 7) - 3) * 0.08
             open_price = close - 0.12
-            true_range_wick = 0.65 + (index % 11) * 0.055 + abs(__import__("math").sin(index / 4)) * 0.23
+            true_range_wick = 0.65 + (index % 11) * 0.055 + abs(math.sin(index / 4)) * 0.23
             bars.append({
                 "timestampMs": int(day.timestamp() * 1000),
                 "open": open_price,
@@ -42,7 +43,7 @@ def build_payload():
         "adjustment": "all",
         "timezone": "UTC",
         "start": "2026-01-01T00:00:00Z",
-        "end": "2026-04-30T00:00:00Z",
+        "end": "2026-09-01T00:00:00Z",
         "fetchedAt": datetime.now(timezone.utc).isoformat(),
         "bars": bars,
     }
