@@ -1033,37 +1033,24 @@ export function createAlpacaService(options: AlpacaServiceOptions = {}) {
     if (!riskAccountId) {
       throw new AlpacaApiError(503, 'Alpaca account identity is unavailable; account-level risk serialization cannot be established.');
     }
-    const leaseHooksConfigured = Boolean(
-      lifecycle.onAcquireAccountRiskLease ||
-      lifecycle.onVerifyAccountRiskLease ||
-      lifecycle.onReleaseAccountRiskLease
-    );
-    const riskReservationHooksConfigured = Boolean(
-      lifecycle.onListAccountRiskReservations ||
-      lifecycle.onReserveAccountRiskReservation ||
-      lifecycle.onSetAccountRiskReservationStatus ||
-      lifecycle.onRemoveAccountRiskReservation
-    );
-    let accountRiskLease: { fencingToken: number } | null = null;
+    // Durable account-level serialization is mandatory at the service
+    // boundary, not merely a route convention. Direct callers and future
+    // adapters must not be able to submit around the Firestore reservation.
+    if (!lifecycle.onAcquireAccountRiskLease ||
+        !lifecycle.onVerifyAccountRiskLease ||
+        !lifecycle.onReleaseAccountRiskLease ||
+        !lifecycle.onListAccountRiskReservations ||
+        !lifecycle.onReserveAccountRiskReservation ||
+        !lifecycle.onSetAccountRiskReservationStatus ||
+        !lifecycle.onRemoveAccountRiskReservation) {
+      throw new AlpacaApiError(503, 'Persistent account-level risk serialization and durable reservation are required for every Alpaca order.');
+    }
+    const accountRiskLease = await lifecycle.onAcquireAccountRiskLease(riskAccountId);
+    if (!accountRiskLease) {
+      throw new AlpacaApiError(409, 'Another order is currently evaluating or submitting risk for this Alpaca account. Retry after that order is reconciled.');
+    }
     let accountRiskReservationCreated = false;
     let brokerSubmissionAttempted = false;
-    if (leaseHooksConfigured) {
-      if (!lifecycle.onAcquireAccountRiskLease ||
-          !lifecycle.onVerifyAccountRiskLease ||
-          !lifecycle.onReleaseAccountRiskLease ||
-          !lifecycle.onListAccountRiskReservations ||
-          !lifecycle.onReserveAccountRiskReservation ||
-          !lifecycle.onSetAccountRiskReservationStatus ||
-          !lifecycle.onRemoveAccountRiskReservation) {
-        throw new AlpacaApiError(503, 'Account-level risk lease and durable reservation hooks are incomplete; order submission is disabled.');
-      }
-      accountRiskLease = await lifecycle.onAcquireAccountRiskLease(riskAccountId);
-      if (!accountRiskLease) {
-        throw new AlpacaApiError(409, 'Another order is currently evaluating or submitting risk for this Alpaca account. Retry after that order is reconciled.');
-      }
-    } else if (riskReservationHooksConfigured) {
-      throw new AlpacaApiError(503, 'Account risk reservation hooks require the account-level lease.');
-    }
 
     try {
       // The browser risk gate is advisory. Rebuild a fresh broker snapshot
@@ -1188,9 +1175,7 @@ export function createAlpacaService(options: AlpacaServiceOptions = {}) {
         ...(estimatedExposureUsd !== undefined ? { estimated_exposure_usd: estimatedExposureUsd } : {}),
       };
     }));
-    const activeRiskReservations = leaseHooksConfigured && lifecycle.onListAccountRiskReservations
-      ? await lifecycle.onListAccountRiskReservations(riskAccountId)
-      : [];
+    const activeRiskReservations = await lifecycle.onListAccountRiskReservations(riskAccountId);
     for (const reservation of activeRiskReservations) {
       if (reservation.clientOrderId === clientOrderId) continue;
       const brokerOrder = rawWorkingOrders.find(order =>
@@ -1311,8 +1296,7 @@ export function createAlpacaService(options: AlpacaServiceOptions = {}) {
 
     // Persist approval and reserve the full incremental risk before any broker side effect.
     await lifecycle.onRiskApproved?.();
-    if (accountRiskLease && lifecycle.onReserveAccountRiskReservation &&
-        !isRiskReducing && proposedRiskExposureUsd > 0) {
+    if (!isRiskReducing && proposedRiskExposureUsd > 0) {
       const heldForReservation = positions.find(position => position.symbol === validated.payload.symbol);
       const baselinePositionQty = heldForReservation
         ? (String(heldForReservation.side) === 'short'
@@ -1339,8 +1323,7 @@ export function createAlpacaService(options: AlpacaServiceOptions = {}) {
 
     // Re-check the fencing token after all Firestore writes and immediately
     // before POST. An expired/superseded lease can never submit a stale risk decision.
-    if (accountRiskLease && lifecycle.onVerifyAccountRiskLease &&
-        !(await lifecycle.onVerifyAccountRiskLease(riskAccountId, accountRiskLease.fencingToken))) {
+    if (!(await lifecycle.onVerifyAccountRiskLease(riskAccountId, accountRiskLease.fencingToken))) {
       throw new AlpacaApiError(409, 'Account-level risk lease expired or was superseded before broker submission.');
     }
 
