@@ -172,10 +172,12 @@ def run_hikyuu_walkforward(payload: dict, config: dict | None = None) -> dict:
     }
     dataset_digest = research_dataset_digest(symbol, source, bars)
 
+    print("HIKYUU_WF_STAGE:before_external_stock", flush=True)
     manager = StockManager.instance()
     stock = Stock("US", symbol, symbol)
     stock.set_kdata_from_df(frame)
     manager.add_stock(stock)
+    print("HIKYUU_WF_STAGE:external_stock_loaded", flush=True)
     try:
         kdata = stock.get_kdata(Query(-len(bars)))
         if len(kdata) != len(bars):
@@ -195,6 +197,7 @@ def run_hikyuu_walkforward(payload: dict, config: dict | None = None) -> dict:
         )
 
 
+        print(f"HIKYUU_WF_STAGE:kdata_ready:{len(kdata)}", flush=True)
         candidate_systems = []
         for candidate in settings["candidates"]:
             fast = EMA(CLOSE(), n=candidate["fast"])
@@ -207,6 +210,7 @@ def run_hikyuu_walkforward(payload: dict, config: dict | None = None) -> dict:
             system.name = candidate["id"]
             candidate_systems.append(system)
 
+        print(f"HIKYUU_WF_STAGE:candidates_ready:{len(candidate_systems)}", flush=True)
         selector = SE_PerformanceOptimal("Account Avg Annual Return %", 0)
         selector.set_param("trace", False)
         walkforward = SYS_WalkForward(
@@ -218,10 +222,13 @@ def run_hikyuu_walkforward(payload: dict, config: dict | None = None) -> dict:
         )
         walkforward.set_param("clean_hold_when_select_changed", True)
         walkforward.set_param("trace", False)
+        print("HIKYUU_WF_STAGE:before_run", flush=True)
         walkforward.run(kdata, True, False)
+        print("HIKYUU_WF_STAGE:after_run", flush=True)
 
         # Hikyuu's OptimalSelector uses [train_start, train_end) and runs the
         # selected candidate on the following [train_end, train_end+test_len).
+        print("HIKYUU_WF_STAGE:before_selection_readback", flush=True)
         selection_windows = []
         train_start = 0
         while train_start + settings["trainLen"] < len(bars):
@@ -242,14 +249,18 @@ def run_hikyuu_walkforward(payload: dict, config: dict | None = None) -> dict:
             })
             train_start += settings["testLen"]
 
+        print(f"HIKYUU_WF_STAGE:selection_readback_done:{len(selection_windows)}", flush=True)
         first_oos_index = settings["trainLen"]
         oos_dates = hku_dates[first_oos_index:]
+        print(f"HIKYUU_WF_STAGE:before_nav:{len(oos_dates)}", flush=True)
         nav_values = [float(value) for value in tm.get_funds_curve(oos_dates)]
+        print(f"HIKYUU_WF_STAGE:after_nav:{len(nav_values)}", flush=True)
         if len(nav_values) != len(oos_dates):
             raise RuntimeError("HIKYUU_WF_NAV_LENGTH_MISMATCH")
         if any(not math.isfinite(value) or value <= 0 for value in nav_values):
             raise RuntimeError("HIKYUU_WF_INVALID_NAV_VALUE")
 
+        print("HIKYUU_WF_STAGE:before_trade_records", flush=True)
         trade_records = []
         commission_by_date = {}
         for trade in walkforward.get_trade_record_list():
@@ -301,6 +312,7 @@ def run_hikyuu_walkforward(payload: dict, config: dict | None = None) -> dict:
             for i in range(len(net_nav_values))
         ]
 
+        print(f"HIKYUU_WF_STAGE:after_trade_records:{len(trade_records)}", flush=True)
         buy_count = sum(1 for trade in trade_records if trade["business"].endswith("BUY"))
         sell_count = sum(1 for trade in trade_records if trade["business"].endswith("SELL"))
         selected_ids = sorted({
