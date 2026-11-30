@@ -4,7 +4,10 @@ import {
   parseOccOptionSymbol,
   mapAlpacaOrdersToJournalEntries,
   alpacaOrdersToOptionsHistory,
+  alpacaOrdersToOptionsSessionLogs,
   selectAlpacaEquityCandidates,
+  type AlpacaOrderDTO,
+  type AlpacaFillDTO,
   alpacaPositionsToAutomatedPositions,
   alpacaPositionsToOptionsPositions,
   type AlpacaOverviewDTO,
@@ -142,6 +145,72 @@ describe('alpacaJournalSync pure logic & FIFO journal ledger mapping', () => {
     assert.equal(first.entryDate, '2026-11-28');
     assert.deepEqual(replay, first);
     assert.notEqual(later.dteDaysRemaining, first.dteDaysRemaining);
+  });
+
+  it('marks Alpaca option position Greeks and underlying spot unavailable without OPRA evidence', () => {
+    const position: AlpacaOverviewDTO['optionPositions'][number] = {
+      asset_id: 'option-no-greeks',
+      symbol: 'AAPL261218C00180000',
+      asset_class: 'us_option',
+      qty: 1,
+      side: 'long',
+      avg_entry_price: 5,
+      current_price: 4,
+      market_value: 400,
+      cost_basis: 500,
+      unrealized_pl: 100,
+      unrealized_plpc: 0.2,
+      change_today: 0,
+    };
+    const [mapped] = alpacaPositionsToOptionsPositions(
+      [position],
+      [],
+      75,
+      Date.parse('2026-11-30T12:00:00.000Z'),
+    );
+    assert.equal(mapped.greeksAvailable, false);
+    assert.equal(mapped.underlyingReferenceAvailable, false);
+    assert.equal(mapped.delta, 0);
+    assert.equal(mapped.dailyTheta, 0);
+    assert.equal(mapped.underlyingCurrentPrice, 0);
+    assert.equal(mapped.setupGrade, 'NEUTRAL');
+  });
+
+  it('calculates option expiration DTE at New York market close across EST and EDT', () => {
+    const basePosition = {
+      asset_id: 'option-expiry-test',
+      symbol: 'AAPL261218P00180000',
+      asset_class: 'us_option',
+      qty: -1,
+      side: 'short' as const,
+      avg_entry_price: 2.5,
+      current_price: 0.5,
+      market_value: -50,
+      cost_basis: 250,
+      unrealized_pl: 200,
+      unrealized_plpc: 80,
+      change_today: 0,
+    };
+    // 15:30 ET in winter is 20:30 UTC; the 16:00 ET close is 21:00 UTC.
+    const winterBeforeClose = alpacaPositionsToOptionsPositions(
+      [basePosition], [], 75, Date.parse('2026-12-18T20:30:00.000Z'),
+    )[0];
+    const winterAfterClose = alpacaPositionsToOptionsPositions(
+      [basePosition], [], 75, Date.parse('2026-12-18T21:30:00.000Z'),
+    )[0];
+    assert.equal(winterBeforeClose.dteDaysRemaining, 1);
+    assert.equal(winterAfterClose.dteDaysRemaining, 0);
+
+    const summerPosition = { ...basePosition, symbol: 'AAPL260717P00180000' };
+    // 15:30 ET in summer is 19:30 UTC; the 16:00 ET close is 20:00 UTC.
+    const summerBeforeClose = alpacaPositionsToOptionsPositions(
+      [summerPosition], [], 75, Date.parse('2026-07-17T19:30:00.000Z'),
+    )[0];
+    const summerAfterClose = alpacaPositionsToOptionsPositions(
+      [summerPosition], [], 75, Date.parse('2026-07-17T20:30:00.000Z'),
+    )[0];
+    assert.equal(summerBeforeClose.dteDaysRemaining, 1);
+    assert.equal(summerAfterClose.dteDaysRemaining, 0);
   });
 
   it('uses an injected as-of time for deterministic Alpaca position/session projections', () => {
@@ -395,6 +464,81 @@ describe('alpacaJournalSync pure logic & FIFO journal ledger mapping', () => {
       .sort((a, b) => a.strike - b.strike || a.profitDollars - b.profitDollars);
     assert.equal(optionsHistory.length, 2);
     assert.deepEqual(optionsHistory.map((trade) => trade.profitDollars).sort((a, b) => a - b), [50, 150]);
+  });
+
+  it('classifies option opening and closing actions from the cumulative FIFO fill position', () => {
+    const symbol = 'AAPL261218C00180000';
+    const rows: Array<{ order: AlpacaOrderDTO; fill: AlpacaFillDTO }> = [
+      ['open-long', 'buy', 1, '2026-11-01T10:00:00Z'],
+      ['close-long', 'sell', 1, '2026-11-02T10:00:00Z'],
+      ['open-short', 'sell', 2, '2026-11-03T10:00:00Z'],
+      ['cover-and-reverse', 'buy', 3, '2026-11-04T10:00:00Z'],
+    ].map(([id, side, qty, timestamp]) => {
+      const orderId = String(id);
+      const quantity = Number(qty);
+      const order: AlpacaOrderDTO = {
+        id: orderId,
+        symbol,
+        asset_class: 'us_option',
+        side: side as 'buy' | 'sell',
+        qty: quantity,
+        filled_qty: quantity,
+        filled_avg_price: 1.25,
+        type: 'limit',
+        time_in_force: 'day',
+        limit_price: 1.25,
+        stop_price: null,
+        status: 'filled',
+        submitted_at: String(timestamp),
+        filled_at: String(timestamp),
+      };
+      const fill: AlpacaFillDTO = {
+        id: `fill-${orderId}`,
+        order_id: orderId,
+        symbol,
+        side: String(side),
+        qty: quantity,
+        price: 1.25,
+        transaction_time: String(timestamp),
+      };
+      return { order, fill };
+    });
+    const logs = alpacaOrdersToOptionsSessionLogs(
+      rows.map(row => row.order),
+      rows.map(row => row.fill),
+      true,
+      true,
+    );
+    assert.deepEqual(logs.map(log => log.action), [
+      'BUY_TO_OPEN',
+      'SELL_TO_CLOSE',
+      'SELL_TO_OPEN',
+      'BUY_TO_CLOSE',
+      'BUY_TO_OPEN',
+    ]);
+    assert.deepEqual(logs.map(log => log.contracts), [1, 1, 2, 2, 1]);
+  });
+
+  it('does not infer option open/close semantics from side when broker history is incomplete', () => {
+    const order: AlpacaOrderDTO = {
+      id: 'incomplete-long-buy',
+      symbol: 'AAPL261218C00180000',
+      asset_class: 'us_option',
+      side: 'buy',
+      qty: 1,
+      filled_qty: 1,
+      filled_avg_price: 1.25,
+      type: 'market',
+      time_in_force: 'day',
+      limit_price: null,
+      stop_price: null,
+      status: 'filled',
+      submitted_at: '2026-11-01T10:00:00Z',
+      filled_at: '2026-11-01T10:00:01Z',
+    };
+    const logs = alpacaOrdersToOptionsSessionLogs([order], [], false, true);
+    assert.equal(logs.length, 1);
+    assert.equal(logs[0].action, 'UNKNOWN');
   });
 
   it('falls back to order weighted averages rather than mixing incomplete fills with full-order aggregates', () => {

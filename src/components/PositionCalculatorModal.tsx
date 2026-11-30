@@ -18,6 +18,7 @@ import {
   loadRiskSettings,
   saveRiskSettings,
   computePositionSizeFromSetup,
+  type PositionSizeResult,
 } from '../utils/riskSettings';
 
 interface PositionCalculatorModalProps {
@@ -34,7 +35,37 @@ export const PositionCalculatorModal: React.FC<PositionCalculatorModalProps> = (
 
   if (!setup) return null;
 
-  const result = computePositionSizeFromSetup(setup, settings);
+  let result: PositionSizeResult;
+  try {
+    result = computePositionSizeFromSetup(setup, settings);
+  } catch (error) {
+    // Invalid settings or an invalid stop must never crash the calculator or
+    // leave an apparently actionable position size on screen.
+    const entryPrice = Number.isFinite(setup.triggerPrice) && setup.triggerPrice > 0
+      ? setup.triggerPrice : 0;
+    const stopLossPrice = Number.isFinite(setup.stopLoss) ? setup.stopLoss : 0;
+    const reason = error instanceof Error ? error.message : 'Invalid sizing inputs.';
+    result = {
+      entryPrice,
+      stopLossPrice,
+      stopLossDistance: 0,
+      stopLossPercent: 0,
+      calculatedDollarRisk: 0,
+      recommendedShares: 0,
+      totalPositionValue: 0,
+      portfolioWeightPercent: 0,
+      isLeverageCapped: false,
+      isPositionCapApplied: false,
+      tranche1Shares: 0,
+      tranche2Shares: 0,
+      tranche3Shares: 0,
+      projectedProfitTP1: 0,
+      projectedProfitTP2: 0,
+      projectedProfitTP3: 0,
+      tradeAllowed: false,
+      noTradeReason: `NO_TRADE: ${reason}`,
+    };
+  }
 
   const handleUpdateSettings = (updated: Partial<RiskSettings>) => {
     const next = { ...settings, ...updated };
@@ -83,6 +114,16 @@ export const PositionCalculatorModal: React.FC<PositionCalculatorModalProps> = (
             <span>Risk Settings</span>
           </button>
         </div>
+
+        {!result.tradeAllowed && (
+          <div className="flex items-start gap-2 rounded-xl border border-rose-500/40 bg-rose-950/30 p-3 text-xs text-rose-200">
+            <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+            <div>
+              <div className="font-bold">NO TRADE — position size is not valid</div>
+              <div className="mt-1 text-rose-200/80">{result.noTradeReason}</div>
+            </div>
+          </div>
+        )}
 
         {/* RISK SETTINGS MODAL / EXPANDABLE CONFIG PANEL */}
         {showRiskConfig && (
@@ -202,7 +243,7 @@ export const PositionCalculatorModal: React.FC<PositionCalculatorModalProps> = (
               Recommended Position Size
             </span>
             <span className="text-xs font-bold text-emerald-400 bg-emerald-500/10 px-2 py-0.5 rounded border border-emerald-500/30">
-              {result.recommendedShares} UNITS
+              {result.tradeAllowed ? `${result.recommendedShares} UNITS` : 'NO TRADE'}
             </span>
           </div>
 
@@ -266,20 +307,20 @@ export const PositionCalculatorModal: React.FC<PositionCalculatorModalProps> = (
           </div>
           <div className="flex justify-between">
             <span className="text-zinc-400">Target 1 Profit (38.2% Fib):</span>
-            <span className="text-blue-400 font-bold">
-              +${result.projectedProfitTP1.toFixed(2)}
+            <span className={result.projectedProfitTP1 >= 0 ? "text-blue-400 font-bold" : "text-rose-400 font-bold"}>
+              {result.projectedProfitTP1 >= 0 ? '+' : '-'}${Math.abs(result.projectedProfitTP1).toFixed(2)}
             </span>
           </div>
           <div className="flex justify-between">
             <span className="text-zinc-400">Target 2 Profit (61.8% Golden Pocket):</span>
-            <span className="text-amber-400 font-bold">
-              +${result.projectedProfitTP2.toFixed(2)}
+            <span className={result.projectedProfitTP2 >= 0 ? "text-amber-400 font-bold" : "text-rose-400 font-bold"}>
+              {result.projectedProfitTP2 >= 0 ? '+' : '-'}${Math.abs(result.projectedProfitTP2).toFixed(2)}
             </span>
           </div>
           <div className="flex justify-between pt-1 border-t border-zinc-800">
             <span className="text-emerald-300 font-semibold">Target 3 Profit (100% Retest):</span>
-            <span className="text-emerald-400 font-bold">
-              +${result.projectedProfitTP3.toFixed(2)}
+            <span className={result.projectedProfitTP3 >= 0 ? "text-emerald-400 font-bold" : "text-rose-400 font-bold"}>
+              {result.projectedProfitTP3 >= 0 ? '+' : '-'}${Math.abs(result.projectedProfitTP3).toFixed(2)}
             </span>
           </div>
         </div>

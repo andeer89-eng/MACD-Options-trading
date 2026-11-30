@@ -242,6 +242,10 @@ describe('Trullàs Backtest Engine & LuxAlgo Journal-Core Integration', () => {
 
     assert.ok(result.trades.length >= 1, 'Expected at least 1 Stacked EMA Pullback trade');
     assert.ok(result.trades.some((t) => t.setupType === 'EMA_PULLBACK_LONG'));
+    assert.ok(
+      result.trades.some((t) => t.rulesFired.includes('STACKED_EMA_8_21_34_50')),
+      'The reported 8/21/34/50 stack must use the four EMA calculations, including EMA50',
+    );
     for (const trade of result.trades) {
       assert.equal(
         trade.entryPrice,
@@ -308,6 +312,11 @@ describe('Trullàs Backtest Engine & LuxAlgo Journal-Core Integration', () => {
 
     const partialThenBe = result.trades.find((t) => t.exitReason === 'BREAKEVEN');
     assert.ok(partialThenBe, 'Expected a trade that scaled 50% at TP1 and exited runner at breakeven');
+    assert.equal(
+      partialThenBe.exitIndex,
+      partialThenBe.entryIndex,
+      'The newly ratcheted breakeven stop must be checked on the same candle that reaches TP1',
+    );
     assert.equal(
       partialThenBe.entryPrice,
       candles[partialThenBe.entryIndex].open,

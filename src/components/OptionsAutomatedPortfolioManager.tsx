@@ -180,11 +180,23 @@ export const OptionsAutomatedPortfolioManager: React.FC<OptionsAutomatedPortfoli
       overview.orders || [],
       liveProfitTakePolicy.effectiveProfitTakePercent
     );
-    const liveHistory = alpacaOrdersToOptionsHistory(overview.orders || []);
-    const liveLogs = alpacaOrdersToOptionsSessionLogs(overview.orders || []);
+    const liveHistory = alpacaOrdersToOptionsHistory(
+      overview.orders || [],
+      overview.fills || [],
+      overview.fillHistoryComplete === true,
+    );
+    const liveLogs = alpacaOrdersToOptionsSessionLogs(
+      overview.orders || [],
+      overview.fills || [],
+      overview.fillHistoryComplete === true,
+      overview.orderHistoryComplete === true,
+    );
     const totalRealized = Number(liveHistory.reduce((s, r) => s + r.profitDollars, 0).toFixed(2));
     const totalUnrealized = Number(livePositions.reduce((s, p) => s + p.unrealizedPnL, 0).toFixed(2));
-    const totalDailyTheta = Number(livePositions.reduce((s, p) => s + p.dailyTheta, 0).toFixed(2));
+    const dailyThetaAvailable = livePositions.every(position => position.greeksAvailable !== false);
+    const totalDailyTheta = dailyThetaAvailable
+      ? Number(livePositions.reduce((s, p) => s + p.dailyTheta, 0).toFixed(2))
+      : 0;
 
     return {
       startingBalance: overview.account.last_equity || overview.account.equity,
@@ -193,6 +205,7 @@ export const OptionsAutomatedPortfolioManager: React.FC<OptionsAutomatedPortfoli
       totalRealizedIncome: totalRealized,
       unrealizedPnL: totalUnrealized,
       dailyThetaIncome: totalDailyTheta,
+      dailyThetaAvailable,
       positions: livePositions,
       tradeHistory: liveHistory,
       legacyHistory: [],
@@ -779,6 +792,8 @@ export const OptionsAutomatedPortfolioManager: React.FC<OptionsAutomatedPortfoli
       strikeDistancePercent: pos.strikeDistancePercent,
       delta: pos.delta,
       thetaPerDay: pos.dailyTheta,
+      greeksAvailable: pos.greeksAvailable,
+      underlyingReferenceAvailable: pos.underlyingReferenceAvailable,
       tradingWarzPattern: pos.tradingWarzPattern as any,
       goldenZoneSupportLevel: pos.goldenZoneSupportLevel,
       whyOpenedThesis: pos.whyOpenedThesis,
@@ -1362,7 +1377,7 @@ export const OptionsAutomatedPortfolioManager: React.FC<OptionsAutomatedPortfoli
           <div className="bg-zinc-950/60 border border-zinc-800 rounded-lg p-3">
             <div className="text-[11px] text-zinc-400 uppercase font-semibold">Daily Theta Burn (Θ)</div>
             <div className="text-xl font-bold text-purple-400 mt-1">
-              +${stats.dailyThetaIncome.toFixed(2)}/day
+              {stats.dailyThetaAvailable ? `+${stats.dailyThetaIncome.toFixed(2)}/day` : 'N/A — OPRA Greeks unavailable'}
             </div>
             <div className="text-[10px] text-zinc-400 mt-0.5">Active Time Decay Accrual</div>
           </div>
@@ -1723,7 +1738,7 @@ export const OptionsAutomatedPortfolioManager: React.FC<OptionsAutomatedPortfoli
                                         </span>
                                       </div>
                                       <div className="text-xs text-zinc-400 mt-0.5">
-                                        Expiration: {trade.expiration} • Strike: ${trade.strike.toLocaleString()} ({trade.strikeDistancePercent}% OTM Safety Margin)
+                                        Expiration: {trade.expiration} • Strike: ${trade.strike.toLocaleString()} ({trade.underlyingReferenceAvailable === false ? 'Underlying reference unavailable' : `${trade.strikeDistancePercent}% OTM Safety Margin`})
                                       </div>
                                     </div>
                                   </div>
@@ -1747,17 +1762,17 @@ export const OptionsAutomatedPortfolioManager: React.FC<OptionsAutomatedPortfoli
                                   <div className="bg-zinc-950/70 p-3 rounded-lg border border-zinc-800/80">
                                     <div className="text-[10px] text-zinc-500 uppercase font-semibold">Delta Sensitivity (Δ)</div>
                                     <div className="text-base font-mono font-bold text-white mt-1">
-                                      -{trade.delta.toFixed(3)}
+                                      {trade.greeksAvailable === false ? 'N/A' : `-${trade.delta.toFixed(3)}`}
                                     </div>
                                     <div className="text-[10px] text-emerald-400 mt-0.5">
-                                      ~{((1 - trade.delta) * 100).toFixed(0)}% Probability of Profit
+                                      {trade.greeksAvailable === false ? 'OPRA Greeks unavailable' : `~${((1 - trade.delta) * 100).toFixed(0)}% Probability of Profit`}
                                     </div>
                                   </div>
 
                                   <div className="bg-zinc-950/70 p-3 rounded-lg border border-zinc-800/80">
                                     <div className="text-[10px] text-zinc-500 uppercase font-semibold">Theta Decay Rate (Θ)</div>
                                     <div className="text-base font-mono font-bold text-purple-400 mt-1">
-                                      +${trade.thetaPerDay.toFixed(2)}/day
+                                      {trade.greeksAvailable === false ? 'N/A' : `+${trade.thetaPerDay.toFixed(2)}/day`}
                                     </div>
                                     <div className="text-[10px] text-zinc-400 mt-0.5">Calendar Time Harvest</div>
                                   </div>
@@ -1831,7 +1846,7 @@ export const OptionsAutomatedPortfolioManager: React.FC<OptionsAutomatedPortfoli
               <span>Active Open Options Positions ({liveOptionsAccount.positions.length})</span>
             </h3>
             <span className="text-xs text-zinc-400">
-              Total Accruing Theta: <strong className="text-purple-400">+${stats.dailyThetaIncome.toFixed(2)}/day</strong>
+              Total Accruing Theta: <strong className="text-purple-400">{stats.dailyThetaAvailable ? `+${stats.dailyThetaIncome.toFixed(2)}/day` : "N/A — fresh OPRA Greeks required"}</strong>
             </span>
           </div>
 
@@ -1904,15 +1919,15 @@ export const OptionsAutomatedPortfolioManager: React.FC<OptionsAutomatedPortfoli
                     <div className="grid grid-cols-3 gap-2 text-center text-xs bg-zinc-950/60 p-2.5 rounded-lg border border-zinc-800">
                       <div>
                         <div className="text-[10px] text-zinc-500 uppercase font-semibold">Delta</div>
-                        <div className="font-mono font-bold text-white">{pos.delta}</div>
+                        <div className="font-mono font-bold text-white">{pos.greeksAvailable === false ? 'N/A' : pos.delta.toFixed(3)}</div>
                       </div>
                       <div>
                         <div className="text-[10px] text-zinc-500 uppercase font-semibold">Daily Theta</div>
-                        <div className="font-mono font-bold text-purple-400">+${pos.dailyTheta.toFixed(2)}/day</div>
+                        <div className="font-mono font-bold text-purple-400">{pos.greeksAvailable === false ? 'N/A' : `+${pos.dailyTheta.toFixed(2)}/day`}</div>
                       </div>
                       <div>
                         <div className="text-[10px] text-zinc-500 uppercase font-semibold">Strike Distance</div>
-                        <div className="font-mono font-bold text-emerald-400">{pos.strikeDistancePercent}% OTM</div>
+                        <div className="font-mono font-bold text-emerald-400">{pos.underlyingReferenceAvailable === false ? 'N/A' : `${pos.strikeDistancePercent}% OTM`}</div>
                       </div>
                     </div>
 

@@ -1,4 +1,4 @@
-import { evaluatePortfolioRisk, evaluateShortPutOrderRisk } from '../../src/utils/portfolioRiskEngine.ts';
+import { evaluatePortfolioRisk, evaluateLongOptionOrderRisk, evaluateShortPutOrderRisk } from '../../src/utils/portfolioRiskEngine.ts';
 import { validateShortPutEntryQuote } from './optionQuotePolicy.ts';
 
 export const ALPACA_PAPER_ENDPOINT = 'https://paper-api.alpaca.markets';
@@ -171,6 +171,9 @@ export interface AlpacaOrderRequestInput {
 }
 
 export interface OrderSubmissionLifecycleHooks {
+  onAcquireAccountRiskLease?: (accountId: string) => Promise<{ fencingToken: number } | null>;
+  onVerifyAccountRiskLease?: (accountId: string, fencingToken: number) => Promise<boolean>;
+  onReleaseAccountRiskLease?: (accountId: string, fencingToken: number) => Promise<boolean>;
   onRiskApproved?: () => Promise<unknown> | unknown;
   onSubmissionPending?: () => Promise<unknown> | unknown;
 }
@@ -323,8 +326,14 @@ export function validateOrderRequest(
   if (raw.stop_price !== undefined && Number.isFinite(Number(raw.stop_price))) {
     payload.stop_price = Number(Number(raw.stop_price).toFixed(2));
   }
-  if (typeof raw.client_order_id === 'string' && raw.client_order_id.trim()) {
-    payload.client_order_id = raw.client_order_id.trim().slice(0, 48);
+  if (raw.client_order_id !== undefined) {
+    const clientOrderId = typeof raw.client_order_id === 'string' ? raw.client_order_id.trim() : '';
+    if (!/^[A-Za-z0-9_-]{1,48}$/.test(clientOrderId)) {
+      return { ok: false, error: 'client_order_id must contain 1-48 alphanumeric, dash, or underscore characters.' };
+    }
+    // Preserve the exact validated identifier. Never truncate an ID after it
+    // has been bound to an immutable order intent in the execution ledger.
+    payload.client_order_id = clientOrderId;
   }
   if (!isOption && raw.order_class === 'bracket') {
     payload.order_class = 'bracket';
@@ -983,14 +992,45 @@ export function createAlpacaService(options: AlpacaServiceOptions = {}) {
       return { order: previouslySubmitted, mode: 'PAPER' as const, isOption: validated.isOption, idempotentReplay: true };
     }
 
-    // The browser risk gate is advisory. Rebuild a fresh broker snapshot for every opening order.
-    const isShortPutSell = validated.isOption && validated.payload.side === 'sell' && /P\d{8}$/.test(validated.payload.symbol);
-    const [rawAccount, rawPositions, openOrderHistory, rawHistory] = await Promise.all([
-      alpacaRequest<any>('/v2/account'),
-      alpacaRequest<any[]>('/v2/positions'),
-      fetchAllOrders('open'),
-      alpacaRequest<any>('/v2/account/portfolio/history?period=1A&timeframe=1D&intraday_reporting=extended_hours'),
-    ]);
+    // Resolve the broker account identity first, then acquire a persistent
+    // account-scoped lease before taking the risk snapshot. Manual and bot
+    // orders share the same Firestore CAS/fencing boundary.
+    const initialAccount = await alpacaRequest<any>('/v2/account');
+    const riskAccountId = String(initialAccount?.id || '').trim();
+    if (!riskAccountId) {
+      throw new AlpacaApiError(503, 'Alpaca account identity is unavailable; account-level risk serialization cannot be established.');
+    }
+    const leaseHooksConfigured = Boolean(
+      lifecycle.onAcquireAccountRiskLease ||
+      lifecycle.onVerifyAccountRiskLease ||
+      lifecycle.onReleaseAccountRiskLease
+    );
+    let accountRiskLease: { fencingToken: number } | null = null;
+    if (leaseHooksConfigured) {
+      if (!lifecycle.onAcquireAccountRiskLease ||
+          !lifecycle.onVerifyAccountRiskLease ||
+          !lifecycle.onReleaseAccountRiskLease) {
+        throw new AlpacaApiError(503, 'Account-level risk lease hooks are incomplete; order submission is disabled.');
+      }
+      accountRiskLease = await lifecycle.onAcquireAccountRiskLease(riskAccountId);
+      if (!accountRiskLease) {
+        throw new AlpacaApiError(409, 'Another order is currently evaluating or submitting risk for this Alpaca account. Retry after that order is reconciled.');
+      }
+    }
+
+    try {
+      // The browser risk gate is advisory. Rebuild a fresh broker snapshot
+      // only after the account-level lease has been acquired.
+      const isShortPutSell = validated.isOption && validated.payload.side === 'sell' && /P\d{8}$/.test(validated.payload.symbol);
+      const [rawAccount, rawPositions, openOrderHistory, rawHistory] = await Promise.all([
+        alpacaRequest<any>('/v2/account'),
+        alpacaRequest<any[]>('/v2/positions'),
+        fetchAllOrders('open'),
+        alpacaRequest<any>('/v2/account/portfolio/history?period=1A&timeframe=1D&intraday_reporting=extended_hours'),
+      ]);
+      if (String(rawAccount?.id || '').trim() !== riskAccountId) {
+        throw new AlpacaApiError(409, 'Alpaca account identity changed while evaluating risk; order submission was blocked.');
+      }
     if (!openOrderHistory.complete) {
       throw new AlpacaApiError(503, 'Open-order risk snapshot is incomplete; new entries are disabled until the full working-order set can be verified.');
     }
@@ -1000,6 +1040,9 @@ export function createAlpacaService(options: AlpacaServiceOptions = {}) {
     const positions = (Array.isArray(rawPositions) ? rawPositions : []).map((p) => ({
       symbol: String(p?.symbol || '').toUpperCase(), asset_class: String(p?.asset_class || ''),
       qty: toNum(p?.qty), side: String(p?.side || ''), market_value: toNum(p?.market_value),
+      option_max_loss_usd: String(p?.asset_class || '') === 'us_option' && toNum(p?.qty) > 0
+        ? Math.max(Math.abs(toNum(p?.cost_basis, 0)), Math.abs(toNum(p?.market_value, 0)))
+        : 0,
       current_price: toNum(p?.current_price, 0),
     }));
     const rawWorkingOrders = Array.isArray(rawOpenOrders) ? rawOpenOrders : [];
@@ -1021,6 +1064,50 @@ export function createAlpacaService(options: AlpacaServiceOptions = {}) {
     }
     const isRiskReducing = requestsClose && validated.payload.qty <= Math.max(0, heldQty - pendingCloseQty);
     const isOpeningShortPutSell = isShortPutSell && !isRiskReducing;
+    const isOpeningShortCallSell = validated.isOption &&
+      validated.payload.side === 'sell' &&
+      /C\d{8}$/.test(validated.payload.symbol) &&
+      !isRiskReducing;
+    if (isOpeningShortCallSell) {
+      throw new AlpacaApiError(409, 'Opening short calls are disabled: covered-call collateral and adjusted-deliverable risk are not certified by the current portfolio risk model.');
+    }
+    const isOpeningLongOptionBuy = validated.isOption &&
+      validated.payload.side === 'buy' &&
+      !isRiskReducing;
+
+    // Price all opening/working long-option buys with a fresh OPRA ask when no
+    // limit cap exists. An unpriceable working option order fails closed.
+    const optionBuySymbols = new Set<string>();
+    for (const order of rawWorkingOrders) {
+      const symbol = String(order?.symbol || '').toUpperCase();
+      const isOptionOrder = String(order?.asset_class || '') === 'us_option' || isOccOptionSymbol(symbol);
+      const side = String(order?.side || '');
+      const remaining = Math.max(0, toNum(order?.qty) - toNum(order?.filled_qty));
+      const position = positions.find((item) => item.symbol === symbol);
+      const positionSide = String(position?.side || (Number(position?.qty) < 0 ? 'short' : 'long'));
+      const closesExisting = Boolean(position && remaining > 0 &&
+        ((positionSide === 'short' && side === 'buy') || (positionSide === 'long' && side === 'sell')));
+      if (isOptionOrder && side === 'buy' && remaining > 0 && !closesExisting && !toNullableNum(order?.limit_price)) {
+        optionBuySymbols.add(symbol);
+      }
+    }
+    if (isOpeningLongOptionBuy && validated.payload.limit_price === undefined) {
+      optionBuySymbols.add(validated.payload.symbol);
+    }
+    const optionAskBySymbol = new Map<string, AlpacaOptionSnapshotItem>();
+    if (optionBuySymbols.size > 0) {
+      const askSnapshot = await getOptionSnapshots({ symbols: [...optionBuySymbols], feed: 'opra' });
+      for (const quote of askSnapshot.snapshots) optionAskBySymbol.set(quote.symbol, quote);
+    }
+    const resolveLongOptionAsk = (symbol: string): number => {
+      const quote = optionAskBySymbol.get(symbol);
+      if (!quote || quote.quoteStatus !== 'FRESH' || !quote.isUsable ||
+          quote.askPrice === null || quote.askPrice <= 0 || quote.askSize <= 0) {
+        throw new AlpacaApiError(503, `A fresh, usable OPRA ask is required to price long-option exposure for ${symbol}.`);
+      }
+      return quote.askPrice;
+    };
+
     // Every working equity order contributes remaining notional to gross exposure.
     // If no order price is known, use the held position mark or a fresh IEX trade;
     // inability to price a working order fails closed rather than understating exposure.
@@ -1032,11 +1119,21 @@ export function createAlpacaService(options: AlpacaServiceOptions = {}) {
       const limitPrice = toNullableNum(o?.limit_price);
       const stopPrice = toNullableNum(o?.stop_price);
       const isEquity = assetClass === 'us_equity' || /^[A-Z][A-Z0-9.\\-]{0,9}$/.test(symbol);
+      const isOptionOrder = assetClass === 'us_option' || isOccOptionSymbol(symbol);
+      const heldPositionForOrder = positions.find((p) => p.symbol === symbol);
+      const heldSideForOrder = String(heldPositionForOrder?.side ||
+        (Number(heldPositionForOrder?.qty) < 0 ? 'short' : 'long'));
+      const closesExistingOption = Boolean(heldPositionForOrder && remainingQty > 0 &&
+        ((heldSideForOrder === 'short' && side === 'buy') ||
+         (heldSideForOrder === 'long' && side === 'sell')));
       let estimatedExposureUsd: number | undefined;
       if (isEquity && remainingQty > 0) {
         const heldMark = positions.find((p) => p.symbol === symbol)?.current_price || 0;
         const referencePrice = limitPrice ?? stopPrice ?? (heldMark > 0 ? heldMark : await fetchLatestEquityPrice(symbol));
         estimatedExposureUsd = referencePrice * remainingQty;
+      } else if (isOptionOrder && side === 'buy' && remainingQty > 0 && !closesExistingOption) {
+        const premiumCap = limitPrice ?? resolveLongOptionAsk(symbol);
+        estimatedExposureUsd = premiumCap * 100 * remainingQty;
       }
       return {
         symbol, asset_class: assetClass, side, qty: remainingQty,
@@ -1048,6 +1145,27 @@ export function createAlpacaService(options: AlpacaServiceOptions = {}) {
       symbol: validated.payload.symbol, asset_class: 'us_option', side: 'sell' as const,
       qty: validated.payload.qty, status: 'new', limit_price: validated.payload.limit_price ?? null,
     });
+    if (isOpeningLongOptionBuy) {
+      const premiumCap = validated.payload.limit_price ?? resolveLongOptionAsk(validated.payload.symbol);
+      const longOptionRisk = evaluateLongOptionOrderRisk({
+        symbol: validated.payload.symbol,
+        contracts: validated.payload.qty,
+        premiumPerShare: premiumCap,
+        equity,
+      });
+      if (!longOptionRisk.allowed) {
+        throw new AlpacaApiError(409, longOptionRisk.reason || 'Long-option maximum premium loss limit exceeded.');
+      }
+      openOrders.push({
+        symbol: validated.payload.symbol,
+        asset_class: 'us_option',
+        side: 'buy' as const,
+        qty: validated.payload.qty,
+        status: 'new',
+        limit_price: validated.payload.limit_price ?? null,
+        estimated_exposure_usd: longOptionRisk.maxLossUsd,
+      });
+    }
     if (!validated.isOption && !isRiskReducing) {
       const positionMark = positions.find((p) => p.symbol === validated.payload.symbol)?.current_price || 0;
       const orderReferencePrice = validated.payload.limit_price ?? validated.payload.stop_price ??
@@ -1099,6 +1217,12 @@ export function createAlpacaService(options: AlpacaServiceOptions = {}) {
       if (!orderRisk.allowed) throw new AlpacaApiError(409, orderRisk.reason || 'Short-put per-trade loss limit exceeded.');
     }
 
+    // Verify the fencing token immediately before the external side effect.
+    if (accountRiskLease && lifecycle.onVerifyAccountRiskLease &&
+        !(await lifecycle.onVerifyAccountRiskLease(riskAccountId, accountRiskLease.fencingToken))) {
+      throw new AlpacaApiError(409, 'Account-level risk lease expired or was superseded before broker submission.');
+    }
+
     // Persist risk approval and submission intent before the external broker side effect.
     await lifecycle.onRiskApproved?.();
     await lifecycle.onSubmissionPending?.();
@@ -1144,6 +1268,14 @@ export function createAlpacaService(options: AlpacaServiceOptions = {}) {
       isOption: validated.isOption,
       idempotentReplay: false,
     };
+    } finally {
+      if (accountRiskLease && lifecycle.onReleaseAccountRiskLease) {
+        const released = await lifecycle.onReleaseAccountRiskLease(riskAccountId, accountRiskLease.fencingToken);
+        if (!released) {
+          throw new AlpacaApiError(503, 'Account-level risk lease could not be safely released; new orders remain blocked until the lease expires.');
+        }
+      }
+    }
   }
 
   async function closePosition(

@@ -55,7 +55,7 @@ export function createOrderIntent(input: {
   const qty = Number(input.order.qty);
   const timeInForce = String(input.order.time_in_force || 'day');
   if (!/^[A-Za-z0-9_-]{1,128}$/.test(ownerId)) throw new OrderIntentValidationError('Verified owner UID is required for an order intent.');
-  if (!clientOrderId || clientOrderId.length > 128) throw new OrderIntentValidationError('A stable client_order_id is required for every order intent.');
+  if (!/^[A-Za-z0-9_-]{1,48}$/.test(clientOrderId)) throw new OrderIntentValidationError('client_order_id must contain 1-48 alphanumeric, dash, or underscore characters.');
   if (!/^[A-Z]{1,6}\d{6}[CP]\d{8}$/.test(symbol) && !/^[A-Z][A-Z0-9.\-]{0,9}$/.test(symbol)) {
     throw new OrderIntentValidationError('Order intent symbol is invalid.');
   }

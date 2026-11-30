@@ -1149,6 +1149,50 @@ export function alpacaOrdersToAutomatedLogs(orders: AlpacaOrderDTO[]): Automated
     });
 }
 
+/**
+ * Resolve the standard US equity-option market-close instant for an OCC
+ * expiration date. Intl's IANA timezone database handles EST/EDT transitions;
+ * no fixed UTC offset is assumed.
+ */
+export function getOptionExpirationMarketCloseMs(expirationDate: string): number | null {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(expirationDate);
+  if (!match) return null;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const targetLocalAsUtc = Date.UTC(year, month - 1, day, 16, 0, 0);
+  if (new Date(targetLocalAsUtc).toISOString().slice(0, 10) !== expirationDate) return null;
+
+  const formatter = new Intl.DateTimeFormat('en-US', {
+    timeZone: 'America/New_York',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    hourCycle: 'h23',
+  });
+
+  // Iteratively solve UTC = desired local wall time - timezone offset.
+  let candidateUtc = targetLocalAsUtc;
+  for (let attempt = 0; attempt < 4; attempt++) {
+    const parts = Object.fromEntries(
+      formatter.formatToParts(new Date(candidateUtc))
+        .filter(part => part.type !== 'literal')
+        .map(part => [part.type, Number(part.value)]),
+    ) as Record<string, number>;
+    const observedLocalAsUtc = Date.UTC(
+      parts.year, parts.month - 1, parts.day,
+      parts.hour, parts.minute, parts.second,
+    );
+    const correction = targetLocalAsUtc - observedLocalAsUtc;
+    candidateUtc += correction;
+    if (correction === 0) break;
+  }
+  return Number.isFinite(candidateUtc) ? candidateUtc : null;
+}
+
 export function alpacaPositionsToOptionsPositions(
   optionPositions: AlpacaPositionDTO[],
   orders: AlpacaOrderDTO[],
@@ -1158,7 +1202,7 @@ export function alpacaPositionsToOptionsPositions(
   return optionPositions.map((pos) => {
     const parsed = parseOccOptionSymbol(pos.symbol);
     const matchingOrder = orders.find((o) => o.symbol === pos.symbol && o.filled_qty > 0);
-    const expMs = parsed.expiration ? new Date(`${parsed.expiration}T20:00:00Z`).getTime() : nowMs + 7 * 86_400_000;
+    const expMs = parsed.expiration ? (getOptionExpirationMarketCloseMs(parsed.expiration) ?? nowMs) : nowMs + 7 * 86_400_000;
     const dte = Math.max(0, Math.ceil((expMs - nowMs) / 86_400_000));
     const contracts = Math.max(1, Math.abs(pos.qty));
     const entryPrem = Number(pos.avg_entry_price.toFixed(2));
@@ -1181,22 +1225,27 @@ export function alpacaPositionsToOptionsPositions(
       entryPremiumPerContract: entryPrem,
       currentPremiumPerContract: currentPrem,
       totalPremiumCollected: totalPrem,
-      underlyingPriceAtEntry: parsed.strike,
-      underlyingCurrentPrice: parsed.strike,
+      // Broker position marks do not include an underlying spot or option Greeks.
+      // Keep numeric fields neutral for legacy consumers but mark them unavailable
+      // so dashboards and aggregations cannot present placeholders as live metrics.
+      underlyingPriceAtEntry: 0,
+      underlyingCurrentPrice: 0,
       strikeDistancePercent: 0,
-      delta: isShort ? -0.12 : 0.12,
-      gamma: 0.002,
-      dailyTheta: Number((Math.abs(totalPrem) / Math.max(1, dte)).toFixed(2)),
+      delta: 0,
+      greeksAvailable: false,
+      underlyingReferenceAvailable: false,
+      gamma: 0,
+      dailyTheta: 0,
       vega: 0,
-      ivRankPercent: 20,
+      ivRankPercent: 0,
       unrealizedPnL: Number(pos.unrealized_pl.toFixed(2)),
       unrealizedPnLPercent: Number(pos.unrealized_plpc.toFixed(2)),
       profitTargetPercent: profitTakePercent,
       status: 'Open',
-      tradingWarzPattern: 'TradingWarz Golden Zone',
-      goldenZoneSupportLevel: parsed.strike,
-      setupGrade: 'A+',
-      whyOpenedThesis: `Live Alpaca Paper ${isShort ? 'Short' : 'Long'} ${parsed.formattedContract} (${contracts} contract${contracts === 1 ? '' : 's'}) filled @ $${entryPrem.toFixed(2)}.`,
+      tradingWarzPattern: 'BROKER_POSITION_UNVERIFIED_CONTEXT',
+      goldenZoneSupportLevel: 0,
+      setupGrade: 'NEUTRAL',
+      whyOpenedThesis: `Live Alpaca Paper ${isShort ? 'Short' : 'Long'} ${parsed.formattedContract} (${contracts} contract${contracts === 1 ? '' : 's'}) filled @ ${entryPrem.toFixed(2)}. Live OPRA Greeks and underlying spot reference are unavailable in this position snapshot.`,
       executionSession: 'REGULAR',
     };
   });
@@ -1242,12 +1291,16 @@ export function alpacaOrdersToOptionsHistory(
         profitPercent: pnlPct,
         status: 'Closed' as const,
         outcomeReason,
-        underlyingPriceAtEntry: parsed.strike,
+        // Execution history contains premium fills, not historical OPRA Greeks
+        // or underlying spot marks. Do not synthesize Delta/Theta from P&L.
+        underlyingPriceAtEntry: 0,
         strikeDistancePercent: 0,
-        delta: 0.12,
-        thetaPerDay: Number((Math.abs(pnl) / 7).toFixed(2)),
-        tradingWarzPattern: 'GOLDEN_ZONE_BOUNCE' as const,
-        goldenZoneSupportLevel: parsed.strike,
+        delta: 0,
+        thetaPerDay: 0,
+        greeksAvailable: false,
+        underlyingReferenceAvailable: false,
+        tradingWarzPattern: 'BROKER_EXECUTION_HISTORY' as const,
+        goldenZoneSupportLevel: 0,
         whyOpenedThesis: `Alpaca Paper closed ${parsed.formattedContract}: entry $${lot.entryPrice.toFixed(2)} -> exit $${lot.exitPrice?.toFixed(2)} (${pnl >= 0 ? '+' : ''}$${pnl.toFixed(2)}).`,
         session: 'REGULAR' as const,
       };
@@ -1255,23 +1308,93 @@ export function alpacaOrdersToOptionsHistory(
     .sort((a, b) => b.date.localeCompare(a.date));
 }
 
-export function alpacaOrdersToOptionsSessionLogs(orders: AlpacaOrderDTO[]): OptionsTradeLog[] {
-  return orders
-    .filter((o) => o.asset_class === 'us_option' || parseOccOptionSymbol(o.symbol).isOption)
-    .map((o) => {
-      const price = o.filled_avg_price ?? o.limit_price ?? 0;
-      const qty = o.filled_qty > 0 ? o.filled_qty : o.qty;
-      return {
-        id: `alpaca-opt-log-${o.id}`,
-        timestamp: (o.filled_at || o.submitted_at || new Date().toISOString()).replace('T', ' ').slice(0, 16),
-        positionId: o.id,
-        contract: o.symbol,
-        action: o.side === 'sell' ? 'SELL_TO_OPEN' : 'BUY_TO_CLOSE',
-        contracts: qty,
-        premium: Number(price.toFixed(2)),
-        reason: `Alpaca Paper ${o.side.toUpperCase()} ${qty}x ${o.symbol} (${o.type.toUpperCase()} / ${o.status.toUpperCase()})`,
-      };
+export function alpacaOrdersToOptionsSessionLogs(
+  orders: AlpacaOrderDTO[],
+  fills: AlpacaFillDTO[] = [],
+  fillHistoryComplete = false,
+  orderHistoryComplete = false,
+): OptionsTradeLog[] {
+  const optionOrders = orders.filter(
+    order => order.asset_class === 'us_option' || parseOccOptionSymbol(order.symbol).isOption
+  );
+
+  // Without both complete broker histories, the starting lot inventory is not
+  // provable. Keep realized order aggregates visible but do not guess OPEN/CLOSE.
+  if (!fillHistoryComplete || !orderHistoryComplete) {
+    return optionOrders
+      .filter(order => order.filled_qty > 0)
+      .map(order => {
+        const price = order.filled_avg_price ?? order.limit_price ?? 0;
+        return {
+          id: `alpaca-opt-log-${order.id}`,
+          timestamp: (order.filled_at || order.submitted_at).replace('T', ' ').slice(0, 16),
+          positionId: order.id,
+          contract: order.symbol,
+          action: 'UNKNOWN' as const,
+          contracts: order.filled_qty,
+          premium: Number(price.toFixed(2)),
+          reason: `Alpaca Paper fill classification unavailable: broker order/fill history is incomplete for ${order.symbol}.`,
+        };
+      })
+      .sort((a, b) => a.timestamp.localeCompare(b.timestamp));
+  }
+
+  const events = buildAlpacaExecutionEvents(orders, fills, true)
+    .filter(event => event.assetClass === 'us_option' || parseOccOptionSymbol(event.symbol).isOption);
+  const netContractsBySymbol = new Map<string, number>();
+  const logs: OptionsTradeLog[] = [];
+
+  const appendLog = (
+    event: AlpacaExecutionEvent,
+    action: OptionsTradeLog['action'],
+    quantity: number,
+    suffix: string,
+  ) => {
+    if (quantity <= 0) return;
+    logs.push({
+      id: `alpaca-opt-fill-${event.id}-${suffix}`,
+      timestamp: event.timestamp.replace('T', ' ').slice(0, 16),
+      positionId: event.orderId,
+      contract: event.symbol,
+      action,
+      contracts: Number(quantity.toFixed(6)),
+      premium: Number(event.price.toFixed(2)),
+      reason: `Alpaca Paper ${action} ${quantity}x ${event.symbol} @ ${event.price.toFixed(2)} (fill ${event.id})`,
     });
+  };
+
+  // Reconstruct contract inventory in execution-time order. A fill that crosses
+  // through zero is split into a closing leg and a new opening leg.
+  for (const event of events) {
+    const symbol = event.symbol.toUpperCase();
+    let netContracts = netContractsBySymbol.get(symbol) || 0;
+    let remaining = Math.abs(event.qty);
+    if (event.side === 'buy') {
+      if (netContracts < -0.00001) {
+        const closingQty = Math.min(remaining, Math.abs(netContracts));
+        appendLog(event, 'BUY_TO_CLOSE', closingQty, 'close-short');
+        netContracts = Number((netContracts + closingQty).toFixed(6));
+        remaining = Number((remaining - closingQty).toFixed(6));
+      }
+      if (remaining > 0.00001) {
+        appendLog(event, 'BUY_TO_OPEN', remaining, 'open-long');
+        netContracts = Number((netContracts + remaining).toFixed(6));
+      }
+    } else {
+      if (netContracts > 0.00001) {
+        const closingQty = Math.min(remaining, netContracts);
+        appendLog(event, 'SELL_TO_CLOSE', closingQty, 'close-long');
+        netContracts = Number((netContracts - closingQty).toFixed(6));
+        remaining = Number((remaining - closingQty).toFixed(6));
+      }
+      if (remaining > 0.00001) {
+        appendLog(event, 'SELL_TO_OPEN', remaining, 'open-short');
+        netContracts = Number((netContracts - remaining).toFixed(6));
+      }
+    }
+    netContractsBySymbol.set(symbol, netContracts);
+  }
+  return logs.sort((a, b) => a.timestamp.localeCompare(b.timestamp) || a.id.localeCompare(b.id));
 }
 
 export interface AlpacaEquityOrderCandidate {

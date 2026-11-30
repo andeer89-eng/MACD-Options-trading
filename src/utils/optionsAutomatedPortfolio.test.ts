@@ -411,3 +411,47 @@ test('loadOptionsPortfolio repairs persisted duplicate IDs in localStorage and f
   }
 });
 
+
+
+test('live broker metrics are explicitly unavailable when option Greeks are missing', () => {
+  const account = initDefaultOptionsPortfolio(25_000);
+  account.dailyThetaAvailable = false;
+  account.positions.push({
+    id: 'paper-option-no-greeks',
+    ticker: 'AAPL',
+    contract: 'AAPL261218C00180000',
+    boughtSold: 'Bought',
+    optionType: 'CALL',
+    strike: 180,
+    entryDate: '2026-11-30',
+    expirationDateStr: '2026-12-18',
+    expirationLabel: '18 DEC 2026',
+    dteDaysRemaining: 18,
+    contractsCount: 1,
+    entryPremiumPerContract: 5,
+    currentPremiumPerContract: 4,
+    totalPremiumCollected: 500,
+    underlyingPriceAtEntry: 0,
+    underlyingCurrentPrice: 0,
+    strikeDistancePercent: 0,
+    delta: 0,
+    greeksAvailable: false,
+    underlyingReferenceAvailable: false,
+    gamma: 0,
+    dailyTheta: 0,
+    vega: 0,
+    ivRankPercent: 0,
+    unrealizedPnL: 100,
+    unrealizedPnLPercent: 20,
+    profitTargetPercent: 75,
+    status: 'Open',
+    goldenZoneSupportLevel: 0,
+    setupGrade: 'NEUTRAL',
+    whyOpenedThesis: 'No OPRA Greeks',
+  });
+  const stats = calculateOptionsStats(account);
+  assert.equal(stats.dailyThetaAvailable, false);
+  assert.equal(stats.netDeltaExposureAvailable, false);
+  assert.equal(stats.dailyThetaIncome, 0);
+  assert.equal(stats.netDeltaExposure, 0);
+});

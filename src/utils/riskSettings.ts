@@ -56,6 +56,8 @@ export interface PositionSizeResult {
   projectedProfitTP1: number;
   projectedProfitTP2: number;
   projectedProfitTP3: number;
+  tradeAllowed: boolean;
+  noTradeReason: string | null;
 }
 
 export function computePositionSizeFromSetup(
@@ -63,31 +65,50 @@ export function computePositionSizeFromSetup(
   settings: RiskSettings
 ): PositionSizeResult {
   const isBull = setup.type.includes('BULLISH');
-  const entryPrice = setup.triggerPrice;
-  const stopLossPrice = setup.stopLoss;
+  const direction = isBull ? 1 : -1;
+  const entryPrice = Number(setup.triggerPrice);
+  const stopLossPrice = Number(setup.stopLoss);
+  const targets = [setup.targets?.tp1, setup.targets?.tp2, setup.targets?.tp3].map(Number);
+  const numericSettings = [
+    settings.accountEquity,
+    settings.fixedRiskPercent,
+    settings.maxPortfolioLeverage,
+    settings.maxPositionCapDollar,
+    settings.maxRiskDollarCap,
+  ].map(Number);
 
-  const stopLossDistance = Math.max(0.01, Math.abs(entryPrice - stopLossPrice));
+  if (!Number.isFinite(entryPrice) || entryPrice <= 0 ||
+      !Number.isFinite(stopLossPrice) ||
+      !targets.every(Number.isFinite) ||
+      !numericSettings.every(Number.isFinite) ||
+      settings.accountEquity <= 0 ||
+      settings.fixedRiskPercent < 0 ||
+      settings.maxPortfolioLeverage < 0 ||
+      settings.maxPositionCapDollar < 0 ||
+      settings.maxRiskDollarCap < 0) {
+    throw new Error('Position sizing requires finite prices, positive account equity, and non-negative risk limits.');
+  }
+  if ((isBull && stopLossPrice >= entryPrice) || (!isBull && stopLossPrice <= entryPrice)) {
+    throw new Error('Stop loss must be below entry for bullish trades and above entry for bearish trades.');
+  }
+
+  const stopLossDistance = Math.abs(entryPrice - stopLossPrice);
   const stopLossPercent = Number(((stopLossDistance / entryPrice) * 100).toFixed(2));
 
-  // 1. Calculate Risk Budget
+  // 1. Calculate risk budget. A zero budget is a NO_TRADE, never a forced share.
   const rawRiskDollar = settings.accountEquity * (settings.fixedRiskPercent / 100);
   const calculatedDollarRisk = Math.min(rawRiskDollar, settings.maxRiskDollarCap);
 
-  // 2. Shares based on Stop Loss Distance
+  // 2. Shares based on stop distance.
   const rawSharesFromRisk = Math.floor(calculatedDollarRisk / stopLossDistance);
 
-  // 3. Apply Portfolio Leverage & Max Position Cap
+  // 3. Apply leverage and absolute position caps.
   const maxAllowedPositionDollar = Math.min(
     settings.accountEquity * settings.maxPortfolioLeverage,
     settings.maxPositionCapDollar
   );
-
   const rawSharesFromCap = Math.floor(maxAllowedPositionDollar / entryPrice);
-
-  const recommendedShares = Math.max(
-    1,
-    Math.min(rawSharesFromRisk, rawSharesFromCap)
-  );
+  const recommendedShares = Math.max(0, Math.min(rawSharesFromRisk, rawSharesFromCap));
 
   const totalPositionValue = Number((recommendedShares * entryPrice).toFixed(2));
   const portfolioWeightPercent = Number(
@@ -95,21 +116,20 @@ export function computePositionSizeFromSetup(
   );
 
   const isLeverageCapped = rawSharesFromCap < rawSharesFromRisk;
-  const isPositionCapApplied = totalPositionValue >= settings.maxPositionCapDollar;
+  const isPositionCapApplied = recommendedShares > 0 &&
+    totalPositionValue >= settings.maxPositionCapDollar;
 
-  // 3-Tranche Scaling
+  // 3-Tranche scaling. Zero size remains zero across every tranche.
   const tranche1Shares = Math.floor(recommendedShares * 0.33);
   const tranche2Shares = Math.floor(recommendedShares * 0.33);
   const tranche3Shares = recommendedShares - tranche1Shares - tranche2Shares;
 
-  // Projected Profits ($)
-  const tp1 = setup.targets.tp1;
-  const tp2 = setup.targets.tp2;
-  const tp3 = setup.targets.tp3;
-
-  const projectedProfitTP1 = Number((Math.abs(tp1 - entryPrice) * recommendedShares).toFixed(2));
-  const projectedProfitTP2 = Number((Math.abs(tp2 - entryPrice) * recommendedShares).toFixed(2));
-  const projectedProfitTP3 = Number((Math.abs(tp3 - entryPrice) * recommendedShares).toFixed(2));
+  // Direction-aware target P&L: wrong-side targets remain negative, not false profits.
+  const [tp1, tp2, tp3] = targets;
+  const projectedProfitTP1 = Number((direction * (tp1 - entryPrice) * recommendedShares).toFixed(2));
+  const projectedProfitTP2 = Number((direction * (tp2 - entryPrice) * recommendedShares).toFixed(2));
+  const projectedProfitTP3 = Number((direction * (tp3 - entryPrice) * recommendedShares).toFixed(2));
+  const tradeAllowed = recommendedShares > 0;
 
   return {
     entryPrice,
@@ -128,5 +148,7 @@ export function computePositionSizeFromSetup(
     projectedProfitTP1,
     projectedProfitTP2,
     projectedProfitTP3,
+    tradeAllowed,
+    noTradeReason: tradeAllowed ? null : 'NO_TRADE: risk budget or capital constraints allow zero shares.',
   };
 }

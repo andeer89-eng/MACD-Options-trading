@@ -24,6 +24,8 @@ export interface OptionsTradeRecord {
   strikeDistancePercent: number;
   delta: number;
   thetaPerDay: number;
+  greeksAvailable?: boolean;
+  underlyingReferenceAvailable?: boolean;
   tradingWarzPattern?: string;
   goldenZoneSupportLevel: number;
   whyOpenedThesis: string;
@@ -70,6 +72,8 @@ export interface OptionsPosition {
   underlyingCurrentPrice: number;
   strikeDistancePercent: number; // % Out-of-the-money
   delta: number; // e.g. -0.11
+  greeksAvailable?: boolean;
+  underlyingReferenceAvailable?: boolean;
   gamma: number;
   dailyTheta: number; // $ earned per day via time decay
   vega: number;
@@ -91,8 +95,11 @@ export interface OptionsTradeLog {
   positionId: string;
   contract: string;
   action:
+    | 'BUY_TO_OPEN'
+    | 'SELL_TO_CLOSE'
     | 'SELL_TO_OPEN'
     | 'BUY_TO_CLOSE'
+    | 'UNKNOWN'
     | 'EXPIRED_WORTHLESS'
     | 'EXPIRED_ITM_ASSIGNED'
     | 'EXPIRED_ITM_EXERCISED'
@@ -143,6 +150,7 @@ export interface OptionsPortfolioAccount {
   totalRealizedIncome: number;
   unrealizedPnL: number;
   dailyThetaIncome: number;
+  dailyThetaAvailable?: boolean;
   positions: OptionsPosition[];
   tradeHistory: OptionsTradeRecord[];
   legacyHistory: OptionsTradeRecord[];
@@ -164,6 +172,8 @@ export interface OptionsPortfolioStats {
   totalRealizedIncome: number;
   unrealizedPnL: number;
   dailyThetaIncome: number;
+  dailyThetaAvailable: boolean;
+  netDeltaExposureAvailable: boolean;
   openPositionsCount: number;
   totalTradesCount: number;
   winningTradesCount: number;
@@ -486,10 +496,15 @@ export function calculateOptionsStats(account: OptionsPortfolioAccount): Options
   const averageWin = winningTradesCount > 0 ? Number((grossWins / winningTradesCount).toFixed(2)) : 0.00;
   const averageLoss = losingTradesCount > 0 ? Number((grossLosses / losingTradesCount).toFixed(2)) : 0.00;
 
-  const dailyThetaIncome = account.positions.reduce((sum, p) => sum + p.dailyTheta, 0);
-  const netDeltaExposure = Number(
-    account.positions.reduce((sum, p) => sum + p.delta * p.contractsCount, 0).toFixed(2)
-  );
+  const greeksAvailable = account.dailyThetaAvailable ??
+    account.positions.every(position => position.greeksAvailable !== false);
+  const dailyThetaIncome = greeksAvailable
+    ? account.positions.reduce((sum, position) => sum + position.dailyTheta, 0)
+    : 0;
+  const netDeltaExposure = greeksAvailable
+    ? Number(account.positions.reduce((sum, position) =>
+        sum + position.delta * position.contractsCount, 0).toFixed(2))
+    : 0;
 
   // Annualized rate based on 2026 harvesting velocity
   const annualizedRunRateDollars = Number((income2026 * 1.25).toFixed(2));
@@ -501,6 +516,8 @@ export function calculateOptionsStats(account: OptionsPortfolioAccount): Options
     totalRealizedIncome: Number(totalRealizedIncome.toFixed(2)),
     unrealizedPnL: Number(unrealizedPnL.toFixed(2)),
     dailyThetaIncome: Number(dailyThetaIncome.toFixed(2)),
+    dailyThetaAvailable: greeksAvailable,
+    netDeltaExposureAvailable: greeksAvailable,
     openPositionsCount: account.positions.length,
     totalTradesCount,
     winningTradesCount,

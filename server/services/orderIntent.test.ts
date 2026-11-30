@@ -58,6 +58,24 @@ test('order intent state machine permits forward/recovery transitions and blocks
   assert.equal(canTransitionOrderIntent('NONE', 'RISK_APPROVED'), false);
 });
 
+test('order intent enforces the Alpaca 48-character client order ID boundary without truncation', () => {
+  const maxLengthId = 'a'.repeat(48);
+  const intent = createOrderIntent({
+    ownerId: 'owner-1',
+    source: 'MANUAL',
+    order: { client_order_id: maxLengthId, symbol: 'AAPL', side: 'buy', qty: 1, type: 'market' },
+  });
+  assert.equal(intent.clientOrderId, maxLengthId);
+
+  for (const invalidId of ['a'.repeat(49), 'bad id', 'bad/id', '']) {
+    assert.throws(() => createOrderIntent({
+      ownerId: 'owner-1',
+      source: 'MANUAL',
+      order: { client_order_id: invalidId, symbol: 'AAPL', side: 'buy', qty: 1, type: 'market' },
+    }), OrderIntentValidationError);
+  }
+});
+
 test('order intent captures bracket exits as part of the immutable payload', () => {
   const intent = createOrderIntent({
     ownerId: 'owner-1',

@@ -798,8 +798,13 @@ export function createAlpacaRouter(
   ) => {
     let intent: ReturnType<typeof createOrderIntent> | null = null;
     try {
-      if (ledgerRequired && !executionLedger) {
-        res.status(503).json({ error: 'Persistent execution ledger is required but not configured.', mode: 'PAPER' });
+      if (!executionLedger) {
+        res.status(503).json({
+          error: ledgerRequired
+            ? 'Persistent execution ledger is required but not configured.'
+            : 'Persistent account-level risk serialization is required for every Alpaca order.',
+          mode: 'PAPER',
+        });
         return;
       }
 
@@ -833,6 +838,26 @@ export function createAlpacaRouter(
       }
 
       const lifecycle = intent && executionLedger ? {
+        onAcquireAccountRiskLease: async (accountId: string) => {
+          const lease = await executionLedger.acquireAccountRiskLease({
+            accountId,
+            clientOrderId: intent!.clientOrderId,
+            leaseMs: 120_000,
+          });
+          return lease ? { fencingToken: lease.fencingToken } : null;
+        },
+        onVerifyAccountRiskLease: (accountId: string, fencingToken: number) =>
+          executionLedger.isAccountRiskLeaseValid({
+            accountId,
+            clientOrderId: intent!.clientOrderId,
+            fencingToken,
+          }),
+        onReleaseAccountRiskLease: (accountId: string, fencingToken: number) =>
+          executionLedger.releaseAccountRiskLease({
+            accountId,
+            clientOrderId: intent!.clientOrderId,
+            fencingToken,
+          }),
         onRiskApproved: () => executionLedger.append({
           eventType: 'ORDER_RISK_APPROVED',
           clientOrderId: intent!.clientOrderId,
@@ -850,6 +875,29 @@ export function createAlpacaRouter(
       } : undefined;
 
       const result = await alpaca.submitOrder(rawOrder, lifecycle);
+      if (executionLedger && intent) {
+        const returnedClientOrderId = String(result.order?.client_order_id || '');
+        if (returnedClientOrderId !== intent.clientOrderId) {
+          await executionLedger.append({
+            eventType: 'ORDER_SUBMISSION_UNKNOWN',
+            clientOrderId: intent.clientOrderId,
+            symbol: intent.symbol,
+            occurredAt: new Date().toISOString(),
+            payload: {
+              intentState: 'UNKNOWN',
+              intentId: intent.intentId,
+              source: intent.source,
+              error: 'Broker response client_order_id did not match the persisted order intent; manual reconciliation is required.',
+            },
+          });
+          res.status(502).json({
+            error: 'Broker order identity mismatch. Submission is recorded as UNKNOWN and requires reconciliation.',
+            mode: 'PAPER',
+            clientOrderId: intent.clientOrderId,
+          });
+          return;
+        }
+      }
       if (executionLedger && intent) {
         try {
           const order = result.order;

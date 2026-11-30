@@ -19,6 +19,8 @@ export interface PortfolioRiskPosition {
   qty: number;
   side?: 'long' | 'short' | string;
   market_value: number;
+  /** Entry-premium maximum loss for a long option position, in USD. */
+  option_max_loss_usd?: number;
 }
 
 export interface PortfolioRiskOrder {
@@ -78,6 +80,18 @@ function baselineAtOrBefore(points: PortfolioEquityPoint[], cutoffMs: number): n
   return eligible.length ? finitePositive(eligible[0].equity) : null;
 }
 
+function highWaterMarkSince(
+  points: PortfolioEquityPoint[],
+  cutoffMs: number,
+  baseline: number,
+): number {
+  const inWindow = points
+    .filter((point) => Number.isFinite(point.timestamp) && point.timestamp * 1000 >= cutoffMs)
+    .map((point) => finitePositive(point.equity))
+    .filter((equity): equity is number => equity !== null);
+  return Math.max(baseline, ...inWindow);
+}
+
 function parseShortPutCollateral(position: PortfolioRiskPosition): number {
   const symbol = String(position.symbol || '').toUpperCase();
   const match = symbol.match(/^[A-Z]{1,6}(\d{6})P(\d{8})$/);
@@ -123,13 +137,24 @@ export function evaluatePortfolioRisk(params: {
   }
 
   const history = Array.isArray(params.equityHistory) ? params.equityHistory : [];
-  const weekBaseline = baselineAtOrBefore(history, now.getTime() - 7 * 86_400_000);
-  const monthBaseline = baselineAtOrBefore(history, now.getTime() - 30 * 86_400_000);
-  const weeklyDrawdownPct = weekBaseline && equity > 0
-    ? Number((Math.max(0, (weekBaseline - equity) / weekBaseline) * 100).toFixed(2))
+  const weekCutoffMs = now.getTime() - 7 * 86_400_000;
+  const monthCutoffMs = now.getTime() - 30 * 86_400_000;
+  const weekBaseline = baselineAtOrBefore(history, weekCutoffMs);
+  const monthBaseline = baselineAtOrBefore(history, monthCutoffMs);
+  // Loss limits are peak-to-trough drawdowns within each rolling window.
+  // The baseline keeps the opening equity anchor; every in-window observation
+  // can raise the high-water mark used to measure the current retracement.
+  const weeklyHighWaterMark = weekBaseline === null
+    ? null
+    : highWaterMarkSince(history, weekCutoffMs, weekBaseline);
+  const monthlyHighWaterMark = monthBaseline === null
+    ? null
+    : highWaterMarkSince(history, monthCutoffMs, monthBaseline);
+  const weeklyDrawdownPct = weeklyHighWaterMark !== null && equity > 0
+    ? Number((Math.max(0, (weeklyHighWaterMark - equity) / weeklyHighWaterMark) * 100).toFixed(2))
     : null;
-  const monthlyDrawdownPct = monthBaseline && equity > 0
-    ? Number((Math.max(0, (monthBaseline - equity) / monthBaseline) * 100).toFixed(2))
+  const monthlyDrawdownPct = monthlyHighWaterMark !== null && equity > 0
+    ? Number((Math.max(0, (monthlyHighWaterMark - equity) / monthlyHighWaterMark) * 100).toFixed(2))
     : null;
 
   if (weeklyDrawdownPct === null) reasons.push('Weekly equity baseline unavailable; fail-closed for new entries.');
@@ -140,14 +165,45 @@ export function evaluatePortfolioRisk(params: {
   const positions = Array.isArray(params.positions) ? params.positions : [];
   const openOrders = (Array.isArray(params.openOrders) ? params.openOrders : [])
     .filter((o) => ['new', 'accepted', 'pending_new', 'partially_filled', 'held', 'pending_replace'].includes(String(o.status).toLowerCase()));
-  const positionExposure = positions.reduce((sum, p) => sum + Math.abs(Number(p.market_value) || 0), 0);
-  const pendingExposure = openOrders.reduce((sum, o) => {
-    const symbol = String(o.symbol || '').toUpperCase();
-    const isOption = o.asset_class === 'us_option' || /^[A-Z]{1,6}\d{6}[CP]\d{8}$/.test(symbol);
-    if (!isOption) return sum + Math.max(0, Number(o.estimated_exposure_usd) || 0);
-    const m = symbol.match(/^[A-Z]{1,6}(\d{6})P(\d{8})$/);
-    if (o.side !== 'sell' || !m) return sum;
-    return sum + (Number(m[2]) / 1000) * 100 * Math.max(0, Number(o.qty) || 0);
+
+  // A naked short call has theoretically unbounded loss. The current risk
+  // model does not certify covered-call deliverables, so any such broker
+  // exposure blocks new risk until it is closed or separately modeled.
+  for (const position of positions) {
+    const symbol = String(position.symbol || '').toUpperCase();
+    const isShort = position.side === 'short' || Number(position.qty) < 0;
+    if (isShort && /^[A-Z]{1,6}\d{6}C\d{8}$/.test(symbol)) {
+      reasons.push(`Unmodeled short-call position ${symbol}; new entries are disabled until it is closed or covered-call risk is certified.`);
+    }
+  }
+  for (const order of openOrders) {
+    const symbol = String(order.symbol || '').toUpperCase();
+    if (order.side === 'sell' && /^[A-Z]{1,6}\d{6}C\d{8}$/.test(symbol)) {
+      reasons.push(`Unmodeled short-call working order ${symbol}; new entries are disabled.`);
+    }
+  }
+
+  const positionExposure = positions.reduce((sum, p) => {
+    const symbol = String(p.symbol || '').toUpperCase();
+    const isLongOption = (p.asset_class === 'us_option' || /^[A-Z]{1,6}\d{6}[CP]\d{8}$/.test(symbol)) &&
+      (p.side === 'long' || Number(p.qty) > 0);
+    const markExposure = Math.abs(Number(p.market_value) || 0);
+    const maxLossExposure = isLongOption ? Math.max(0, Number(p.option_max_loss_usd) || 0) : 0;
+    return sum + Math.max(markExposure, maxLossExposure);
+  }, 0);
+
+  const pendingExposure = openOrders.reduce((sum, order) => {
+    const symbol = String(order.symbol || '').toUpperCase();
+    const isOption = order.asset_class === 'us_option' || /^[A-Z]{1,6}\d{6}[CP]\d{8}$/.test(symbol);
+    if (!isOption) return sum + Math.max(0, Number(order.estimated_exposure_usd) || 0);
+    if (order.side === 'buy') {
+      // Long option max loss is the full premium paid, not a directional delta
+      // approximation. The service supplies a fresh OPRA ask or limit-price cap.
+      return sum + Math.max(0, Number(order.estimated_exposure_usd) || 0);
+    }
+    const put = symbol.match(/^[A-Z]{1,6}(\d{6})P(\d{8})$/);
+    if (!put) return sum;
+    return sum + (Number(put[2]) / 1000) * 100 * Math.max(0, Number(order.qty) || 0);
   }, 0);
   const shortPutCollateralUsd = positions.reduce((sum, p) => sum + parseShortPutCollateral(p), 0) +
     openOrders.reduce((sum, o) => {
@@ -186,6 +242,34 @@ export function evaluatePortfolioRisk(params: {
     shortPutCollateralPct: Number(shortPutCollateralPct.toFixed(2)),
     reasons,
     evaluatedAt: now.toISOString(),
+  };
+}
+
+export function evaluateLongOptionOrderRisk(params: {
+  symbol: string;
+  contracts: number;
+  premiumPerShare: number;
+  equity: number;
+  maxSingleOptionLossPct?: number;
+}): { allowed: boolean; maxLossUsd: number; maxLossPct: number; reason?: string } {
+  const isOption = /^[A-Z]{1,6}\d{6}[CP]\d{8}$/.test(String(params.symbol || '').toUpperCase());
+  const contracts = Number(params.contracts);
+  const premium = Number(params.premiumPerShare);
+  const equity = finitePositive(params.equity) ?? 0;
+  if (!isOption || !Number.isInteger(contracts) || contracts <= 0 ||
+      !Number.isFinite(premium) || premium <= 0 || equity <= 0) {
+    return { allowed: false, maxLossUsd: 0, maxLossPct: 0, reason: 'Invalid long-option risk inputs.' };
+  }
+  const maxLossUsd = premium * 100 * contracts;
+  const maxLossPct = (maxLossUsd / equity) * 100;
+  const limit = params.maxSingleOptionLossPct ?? DEFAULT_PORTFOLIO_RISK_LIMITS.maxSingleOptionLossPct;
+  return {
+    allowed: maxLossPct <= limit,
+    maxLossUsd: Number(maxLossUsd.toFixed(2)),
+    maxLossPct: Number(maxLossPct.toFixed(2)),
+    ...(maxLossPct > limit ? {
+      reason: `Worst-case long-option premium loss ${maxLossPct.toFixed(2)}% exceeds ${limit}% equity per-trade limit.`,
+    } : {}),
   };
 }
 
