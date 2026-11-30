@@ -131,7 +131,7 @@ describe('Automated execution reconciliation worker', () => {
           filled_at: '2026-11-30T12:01:00.000Z',
         },
         fills: [
-          { id: 'fill-reserved-1', order_id: 'broker-reserved-1', side: 'buy', qty: '2', price: '200', transaction_time: '2026-11-30T12:01:00.000Z' },
+          { id: 'fill-reserved-1', order_id: 'broker-reserved-1', symbol: 'AAPL', side: 'buy', qty: '2', price: '200', transaction_time: '2026-11-30T12:01:00.000Z' },
         ],
         fillHistoryComplete: true,
       }),
@@ -329,7 +329,7 @@ describe('Automated execution reconciliation worker', () => {
           filled_at: '2026-11-30T12:01:00.000Z',
         },
         fills: [
-          { id: 'fill-reserved-stale', order_id: 'broker-reserved-stale', side: 'buy', qty: '2', price: '400', transaction_time: '2026-11-30T12:01:00.000Z' },
+          { id: 'fill-reserved-stale', order_id: 'broker-reserved-stale', symbol: 'MSFT', side: 'buy', qty: '2', price: '400', transaction_time: '2026-11-30T12:01:00.000Z' },
         ],
         fillHistoryComplete: true,
       }),
