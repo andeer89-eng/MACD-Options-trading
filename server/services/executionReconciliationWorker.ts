@@ -50,7 +50,7 @@ export function createExecutionReconciliationWorker(options: {
       );
       if (!brokerOrder) continue;
       const status = String(brokerOrder.status || '').toLowerCase();
-      if (!['filled', 'canceled', 'cancelled', 'rejected', 'expired'].includes(status)) continue;
+      if (!TERMINAL_STATUSES.has(status)) continue;
 
       const snapshot = await options.alpaca.getExecutionSnapshot(reservation.clientOrderId);
       if (!snapshot.order || !snapshot.fillHistoryComplete ||
