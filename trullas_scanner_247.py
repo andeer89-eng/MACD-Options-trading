@@ -28,10 +28,9 @@ import urllib.request
 import urllib.error
 import ssl
 
-# SSL context for secure API fetching
+# Default TLS verification must remain enabled for all market/SEC data sources.
+# Never accept unauthenticated upstream data in a signal-generation pipeline.
 ssl_context = ssl.create_default_context()
-ssl_context.check_hostname = False
-ssl_context.verify_mode = ssl.CERT_NONE
 
 # Configuration
 DEFAULT_TICKERS = [
