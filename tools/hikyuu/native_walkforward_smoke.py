@@ -85,6 +85,10 @@ class HikyuuNativeWalkForwardTests(unittest.TestCase):
             result["selection"]["rankingMetric"],
             "Account Avg Annual Return %",
         )
+        self.assertEqual(result["selection"]["selectorMarket"], "US")
+        self.assertEqual(result["selection"]["selectorCalendarIndex"], "USSPY")
+        self.assertEqual(result["controls"]["selectorMarket"], "US")
+        self.assertEqual(result["controls"]["selectorCalendarIndex"], "USSPY")
         self.assertEqual(result["symbol"], "SPY")
         self.assertTrue(result["researchOnly"])
         self.assertEqual(result["controls"]["trainLenBars"], 100)
