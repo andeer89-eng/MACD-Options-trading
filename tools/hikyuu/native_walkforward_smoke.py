@@ -81,6 +81,9 @@ class HikyuuNativeWalkForwardTests(unittest.TestCase):
         self.assertEqual(result["controls"]["trainLenBars"], 100)
         self.assertEqual(result["controls"]["testLenBars"], 20)
         self.assertFalse(result["controls"]["outOfSampleUsedForSelection"])
+        self.assertEqual(result["controls"]["nativeTradeCostModel"], "TC_Zero")
+        self.assertEqual(result["controls"]["commissionAccounting"], "POST_TRADE_NAV_ADJUSTMENT")
+        self.assertFalse(result["controls"]["commissionAffectsOrderFeasibility"])
         self.assertEqual(result["outOfSample"]["barCount"], 80)
         self.assertEqual(len(result["outOfSample"]["equityCurve"]), 80)
         self.assertGreaterEqual(len(result["selection"]["windows"]), 4)
@@ -90,6 +93,14 @@ class HikyuuNativeWalkForwardTests(unittest.TestCase):
         )
         self.assertEqual(len(result["datasetDigest"]), 64)
         self.assertGreaterEqual(result["outOfSample"]["metrics"]["observations"], 79)
+        self.assertEqual(
+            result["outOfSample"]["grossMetrics"]["observations"],
+            result["outOfSample"]["metrics"]["observations"],
+        )
+        self.assertTrue(all(
+            trade["commissionEstimate"] >= 0 and trade["hikyuuCost"] == 0
+            for trade in result["outOfSample"]["trades"]
+        ))
         self.assertTrue(all(
             item["selectedCandidateId"] in {"EMA04_18", "EMA08_26", "EMA12_40", None}
             for item in result["selection"]["windows"]
