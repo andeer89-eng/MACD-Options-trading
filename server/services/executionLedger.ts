@@ -682,6 +682,124 @@ export function createExecutionLedger(options: ExecutionLedgerOptions) {
       .filter(record => record.botId === botId && typeof record.runId === 'string');
   }
 
+  function accountRiskLeasePath(accountId: string): string {
+    const cleanAccountId = String(accountId || '').trim();
+    if (!/^[A-Za-z0-9_-]{1,256}$/.test(cleanAccountId)) {
+      throw new Error('Invalid Alpaca account ID for account-level risk lease.');
+    }
+    const accountKey = createHash('sha256').update(cleanAccountId).digest('hex');
+    return `/alpacaExecutionControl/accountRisk_${accountKey}`;
+  }
+
+  async function acquireAccountRiskLease(input: {
+    accountId: string;
+    clientOrderId: string;
+    leaseMs: number;
+  }): Promise<{ accountId: string; clientOrderId: string; fencingToken: number; expiresAt: number } | null> {
+    const clientOrderId = String(input.clientOrderId || '').trim();
+    if (!/^[A-Za-z0-9_-]{1,48}$/.test(clientOrderId) ||
+        !Number.isFinite(input.leaseMs) || input.leaseMs < 10_000 || input.leaseMs > 300_000) {
+      throw new Error('Invalid account-level risk lease parameters.');
+    }
+    const path = accountRiskLeasePath(input.accountId);
+    for (let attempt = 0; attempt < 5; attempt++) {
+      const response = await request(path);
+      const doc = response.ok ? await response.json() as any : null;
+      if (!doc && response.status !== 404) {
+        throw new ExecutionLedgerUnavailableError('Account-level risk lease could not be read.');
+      }
+      const current = fromDocument(doc);
+      const nowMs = now();
+      if (doc && Number(current.expiresAt || 0) > nowMs) return null;
+      const fencingToken = Math.max(0, Math.floor(Number(current.fencingToken) || 0)) + 1;
+      const expiresAt = nowMs + input.leaseMs;
+      const commit = await request(':commit', {
+        method: 'POST',
+        body: JSON.stringify({ writes: [{
+          update: {
+            name: databaseRoot + path,
+            fields: fields({
+              accountKey: createHash('sha256').update(String(input.accountId).trim()).digest('hex'),
+              clientOrderId,
+              fencingToken,
+              acquiredAt: new Date(nowMs).toISOString(),
+              updatedAt: new Date(nowMs).toISOString(),
+              expiresAt,
+            }),
+          },
+          currentDocument: doc?.updateTime ? { updateTime: doc.updateTime } : { exists: false },
+        }] }),
+      });
+      if (commit.ok) return { accountId: input.accountId, clientOrderId, fencingToken, expiresAt };
+      const errorBody = commit.status === 400
+        ? await commit.clone().json().catch(() => null) as any
+        : null;
+      const isConflict = commit.status === 409 || commit.status === 412 ||
+        errorBody?.error?.status === 'FAILED_PRECONDITION' ||
+        errorBody?.error?.status === 'ALREADY_EXISTS';
+      if (!isConflict) {
+        throw new ExecutionLedgerUnavailableError('Account-level risk lease could not be acquired.');
+      }
+    }
+    return null;
+  }
+
+  async function isAccountRiskLeaseValid(input: {
+    accountId: string;
+    clientOrderId: string;
+    fencingToken: number;
+  }): Promise<boolean> {
+    if (!Number.isInteger(input.fencingToken) || input.fencingToken < 1) return false;
+    const clientOrderId = String(input.clientOrderId || '').trim();
+    const accountKey = createHash('sha256').update(String(input.accountId || '').trim()).digest('hex');
+    const path = accountRiskLeasePath(input.accountId);
+    const response = await request(path);
+    if (response.status === 404) return false;
+    if (!response.ok) throw new ExecutionLedgerUnavailableError('Account-level risk lease could not be verified.');
+    const current = fromDocument(await response.json());
+    return current.accountKey === accountKey &&
+      current.clientOrderId === clientOrderId &&
+      Number(current.fencingToken) === input.fencingToken &&
+      Number(current.expiresAt || 0) > now();
+  }
+
+  async function releaseAccountRiskLease(input: {
+    accountId: string;
+    clientOrderId: string;
+    fencingToken: number;
+  }): Promise<boolean> {
+    if (!Number.isInteger(input.fencingToken) || input.fencingToken < 1) return false;
+    const clientOrderId = String(input.clientOrderId || '').trim();
+    const accountKey = createHash('sha256').update(String(input.accountId || '').trim()).digest('hex');
+    const path = accountRiskLeasePath(input.accountId);
+    const response = await request(path);
+    if (!response.ok) return false;
+    const doc = await response.json() as any;
+    const current = fromDocument(doc);
+    if (current.accountKey !== accountKey ||
+        current.clientOrderId !== clientOrderId ||
+        Number(current.fencingToken) !== input.fencingToken) return false;
+    const nowMs = now();
+    const commit = await request(':commit', {
+      method: 'POST',
+      body: JSON.stringify({ writes: [{
+        update: {
+          name: databaseRoot + path,
+          fields: fields({
+            ...current,
+            // A short visibility grace period reduces the chance that the next
+            // serialized risk snapshot races the broker's order-index update.
+            expiresAt: nowMs + 2_000,
+            releasedAt: new Date(nowMs).toISOString(),
+            updatedAt: new Date(nowMs).toISOString(),
+          }),
+        },
+        currentDocument: { updateTime: doc.updateTime },
+      }] }),
+    });
+    return commit.ok;
+  }
+
   async function tradingCycleLeasePath(ownerId: string, botId: 'STOCK' | 'OPTION'): Promise<string> {
     const cleanOwner = String(ownerId || '').trim();
     if (!/^[A-Za-z0-9_-]{1,128}$/.test(cleanOwner)) throw new Error('Invalid Firebase owner UID.');
@@ -1579,5 +1697,5 @@ export function createExecutionLedger(options: ExecutionLedgerOptions) {
     return { syncRuns, nextPageToken: body.nextPageToken || null };
   }
 
-  return { recordOptionLifecycleActivities, listOptionLifecycleActivities, listAllOptionLifecycleActivities, listOptionLifecycleSyncRuns, append, readEvents, listTrackedOrders, listTrackedOrdersPage, recordIntegrityAudit, listIntegrityAudits, recordCoverageAudit, listCoverageAudits, backfillTrackedOrderIndex, getTradingControl, setTradingControl, getBotPortfolioState, setBotPortfolioState, recordBotShadowRun, listBotShadowRuns, getBotShadowReplayInputs, acquireTradingCycleLease, renewTradingCycleLease, isTradingCycleLeaseValid, releaseTradingCycleLease, acquireReconciliationLease, renewReconciliationLease, releaseReconciliationLease, recordReconciliationRun, listReconciliationRuns, upsertOperationalAlert, resolveOperationalAlert, listOperationalAlerts };
+  return { recordOptionLifecycleActivities, listOptionLifecycleActivities, listAllOptionLifecycleActivities, listOptionLifecycleSyncRuns, append, readEvents, listTrackedOrders, listTrackedOrdersPage, recordIntegrityAudit, listIntegrityAudits, recordCoverageAudit, listCoverageAudits, backfillTrackedOrderIndex, getTradingControl, setTradingControl, getBotPortfolioState, setBotPortfolioState, recordBotShadowRun, listBotShadowRuns, getBotShadowReplayInputs, acquireAccountRiskLease, isAccountRiskLeaseValid, releaseAccountRiskLease, acquireTradingCycleLease, renewTradingCycleLease, isTradingCycleLeaseValid, releaseTradingCycleLease, acquireReconciliationLease, renewReconciliationLease, releaseReconciliationLease, recordReconciliationRun, listReconciliationRuns, upsertOperationalAlert, resolveOperationalAlert, listOperationalAlerts };
 }
