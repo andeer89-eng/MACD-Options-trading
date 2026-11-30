@@ -149,6 +149,23 @@ describe('Alpaca historical equity research data', () => {
     await assert.rejects(service.getHistoricalEquityBars(range), /malformed historical equity bars/);
   });
 
+  it('rejects end ranges that include the current New York day', async () => {
+    const fixedNow = Date.parse('2026-02-02T15:00:00Z');
+    const service = createAlpacaService({
+      env,
+      now: () => fixedNow,
+      fetchImpl: async () => { throw new Error('fetch must not run for an open daily bar range'); },
+    });
+    await assert.rejects(
+      service.getHistoricalEquityBars({
+        symbol: 'SPY',
+        start: '2026-01-01T00:00:00Z',
+        end: '2026-02-02T00:00:00Z',
+      }),
+      /before the current New York calendar day/,
+    );
+  });
+
   it('rejects option symbols and invalid limits', async () => {
     const service = createAlpacaService({ env, fetchImpl: async () => {
       throw new Error('fetch must not run for invalid parameters');
