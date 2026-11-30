@@ -13,7 +13,6 @@ from datetime import datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-import pandas as pd
 
 from .bridge import validate_research_payload, research_dataset_digest
 
@@ -152,6 +151,10 @@ def run_hikyuu_walkforward(payload: dict, config: dict | None = None) -> dict:
             "close": close, "amount": 0.0, "volume": volume,
         })
         hku_dates.append(Datetime(int(local_dt.strftime("%Y%m%d%H%M"))))
+    try:
+        import pandas as pd
+    except ImportError as exc:
+        raise RuntimeError("HIKYUU_PANDAS_NOT_INSTALLED: install the pinned research requirements") from exc
     frame = pd.DataFrame.from_records(records)
 
     source = {
