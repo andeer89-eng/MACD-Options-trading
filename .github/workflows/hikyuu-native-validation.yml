@@ -19,7 +19,7 @@ permissions:
 
 jobs:
   native:
-    name: Hikyuu 3.0.0 native smoke tests
+    name: Hikyuu 3.0.2 native smoke tests
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
