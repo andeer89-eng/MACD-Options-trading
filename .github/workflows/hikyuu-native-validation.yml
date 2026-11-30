@@ -36,4 +36,4 @@ jobs:
       - name: Run bridge and runner unit tests
         run: python -m unittest discover -s tools/hikyuu -p 'test_*.py' -v
       - name: Run native Hikyuu engine smoke test
-        run: python -m unittest tools.hikyuu.test_engine_integration -v
+        run: python -m unittest tools.hikyuu.native_engine_smoke -v
