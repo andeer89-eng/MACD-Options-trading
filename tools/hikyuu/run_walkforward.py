@@ -211,8 +211,11 @@ def run_hikyuu_walkforward(payload: dict, config: dict | None = None) -> dict:
             candidate_systems.append(system)
 
         print(f"HIKYUU_WF_STAGE:candidates_ready:{len(candidate_systems)}", flush=True)
+        print("HIKYUU_WF_STAGE:before_selector", flush=True)
         selector = SE_PerformanceOptimal("Account Avg Annual Return %", 0)
+        print("HIKYUU_WF_STAGE:selector_constructed", flush=True)
         selector.set_param("trace", False)
+        print("HIKYUU_WF_STAGE:before_walkforward_constructor", flush=True)
         walkforward = SYS_WalkForward(
             candidate_systems,
             tm,
@@ -220,8 +223,10 @@ def run_hikyuu_walkforward(payload: dict, config: dict | None = None) -> dict:
             settings["testLen"],
             selector,
         )
+        print("HIKYUU_WF_STAGE:walkforward_constructed", flush=True)
         walkforward.set_param("clean_hold_when_select_changed", True)
         walkforward.set_param("trace", False)
+        print("HIKYUU_WF_STAGE:walkforward_configured", flush=True)
         print("HIKYUU_WF_STAGE:before_run", flush=True)
         walkforward.run(kdata, True, False)
         print("HIKYUU_WF_STAGE:after_run", flush=True)
