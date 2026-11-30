@@ -43,12 +43,29 @@ before writing Hikyuu's conventional CSV datetime column. Configure the Hikyuu
 importer with the US exchange calendar; do not reinterpret the output wall-clock
 values as UTC.
 
-## Current limitations
+## Running the Hikyuu engine (daily bars)
 
-This first integration milestone provides the data boundary, signal contract,
-walk-forward fold generator, and validation/metrics primitives. It does **not**
-claim to invoke Hikyuu's C++ engine or calculate Hikyuu indicators yet. The next
-milestone is a pinned Hikyuu runtime/container plus an engine-specific runner
-whose indicator and signal outputs pass parity tests against the same source
-bars. No Hikyuu result is eligible for live or Paper execution before that
-validation and a separate human-reviewed release.
+Install the optional native runtime in an isolated Python environment:
+
+```bash
+python -m pip install -r tools/hikyuu/requirements.txt
+python -m tools.hikyuu.run_engine input.json indicators.json
+```
+
+The runner uses Hikyuu's documented temporary external-Stock API
+(`StockManager.add_stock` + `Stock.set_kdata_from_df`) and calculates EMA(12),
+EMA(26), and MACD from the imported daily close series. It returns raw indicator
+rows, engine version, symbol/timeframe/timezone, and a SHA-256 digest of the
+normalized input bars. It always removes its temporary Stock from StockManager.
+It does not create trading signals, orders, or positions. Run it in an isolated
+process because Hikyuu uses a process-wide StockManager singleton. Intraday
+bars are not supported by this first runner.
+
+## Validation status
+
+The runner targets the Hikyuu 3.0.2 Python API. The repository CI does not install
+or execute the native Hikyuu extension; an environment with the pinned wheel
+must still execute the CLI and compare indicator values against an independent
+reference before results are treated as validated. No Hikyuu result is eligible
+for live or Paper execution before parity testing and a separate human-reviewed
+release.
