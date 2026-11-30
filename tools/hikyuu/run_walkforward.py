@@ -246,7 +246,7 @@ def run_hikyuu_walkforward(payload: dict, config: dict | None = None) -> dict:
     """Execute Hikyuu SYS_WalkForward and return only the rolling OOS ledger."""
     try:
         from hikyuu import (
-            CLOSE, Datetime, DatetimeList, EMA, MM_FixedCount, Parameter, Query, SE_PerformanceOptimal,
+            CLOSE, Datetime, EMA, MM_FixedCount, Parameter, Query, SE_PerformanceOptimal,
             StrategyContext,
             SG_Cross, SP_FixedPercent, Stock, StockManager, SYS_Simple,
             SYS_WalkForward, TC_Zero, crtTM,
@@ -386,9 +386,10 @@ def run_hikyuu_walkforward(payload: dict, config: dict | None = None) -> dict:
             train_start += settings["testLen"]
         print(f"HIKYUU_WF_STAGE:selection_readback_done:{len(selection_windows)}", flush=True)
         first_oos_index = settings["trainLen"]
-        oos_dates = hku_dates[first_oos_index:]
+        oos_kdata = kdata.get_sub_kdata(first_oos_index, len(bars))
+        oos_dates = oos_kdata.get_datetime_list()
         print(f"HIKYUU_WF_STAGE:before_nav:{len(oos_dates)}", flush=True)
-        nav_values = [float(value) for value in tm.get_funds_curve(DatetimeList(oos_dates), "DAY")]
+        nav_values = [float(value) for value in tm.get_funds_curve(oos_dates, "DAY")]
         print(f"HIKYUU_WF_STAGE:after_nav:{len(nav_values)}", flush=True)
         if len(nav_values) != len(oos_dates):
             raise RuntimeError("HIKYUU_WF_NAV_LENGTH_MISMATCH")
@@ -403,9 +404,11 @@ def run_hikyuu_walkforward(payload: dict, config: dict | None = None) -> dict:
             business_name = getattr(business, "name", str(business)).split(".")[-1].upper()
             trade_datetime = getattr(trade, "datetime", "")
             trade_date = _market_date_key(trade_datetime)
-            price = _safe_record_number(trade, "price")
+            price = _safe_record_number(trade, "real_price")
             shares = _safe_record_number(trade, "number")
             notional = abs(price * shares) if price is not None and shares is not None else 0.0
+            cost_record = getattr(trade, "cost", None)
+            hikyuu_cost = _safe_record_number(cost_record, "total") if cost_record is not None else 0.0
             commission = (
                 max(notional * settings["commissionRate"], settings["minimumCommission"])
                 if notional > 0 else 0.0
@@ -417,7 +420,7 @@ def run_hikyuu_walkforward(payload: dict, config: dict | None = None) -> dict:
                 "price": price,
                 "shares": shares,
                 "cash": _safe_record_number(trade, "cash"),
-                "hikyuuCost": _safe_record_number(trade, "cost"),
+                "hikyuuCost": hikyuu_cost,
                 "commissionEstimate": round(commission, 8),
                 "estimatedTurnover": round(notional, 8),
             })
