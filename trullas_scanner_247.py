@@ -27,6 +27,7 @@ import datetime
 import urllib.request
 import urllib.error
 import ssl
+import tempfile
 
 # Default TLS verification must remain enabled for all market/SEC data sources.
 # Never accept unauthenticated upstream data in a signal-generation pipeline.
@@ -859,6 +860,12 @@ def detect_trullas_divergences(symbol, timeframe, candles):
             macd_higher = p1["macd"] < p2["macd"] < p3["macd"]
             
             if price_lower and macd_higher:
+                confirmation_index = p3["index"] + 3  # find_swings uses lookback=3
+                # Require the pivot to be confirmed by a completed bar and recent
+                # enough to be actionable; never alert a three-month-old setup.
+                if confirmation_index >= len(data) - 1 or len(data) - 1 - confirmation_index > 2:
+                    continue
+                confirmation_bar = data[confirmation_index]
                 rsi_conf = p1["rsi"] < p3["rsi"]
                 vol_decay = p3["volume"] <= p1["volume"] or p3["volume"] <= p2["volume"]
                 
@@ -880,7 +887,7 @@ def detect_trullas_divergences(symbol, timeframe, candles):
                 score = 65
                 if rsi_conf: score += 15
                 if vol_decay: score += 15
-                if data[-1]["macd"] >= data[-1]["signal"]: score += 5
+                if confirmation_bar["macd"] >= confirmation_bar["signal"]: score += 5
                 
                 setups.append({
                     "symbol": symbol,
@@ -898,7 +905,9 @@ def detect_trullas_divergences(symbol, timeframe, candles):
                     "p2": p2,
                     "p3": p3,
                     "rsiConfirm": rsi_conf,
-                    "volumeExhaustion": vol_decay
+                    "volumeExhaustion": vol_decay,
+                    "confirmationDate": confirmation_bar["candle"]["date"],
+                    "confirmationIndex": confirmation_index
                 })
                 
     # Check Bearish Triple Divergence
@@ -914,6 +923,10 @@ def detect_trullas_divergences(symbol, timeframe, candles):
             macd_lower = p1["macd"] > p2["macd"] > p3["macd"]
             
             if price_higher and macd_lower:
+                confirmation_index = p3["index"] + 3  # find_swings uses lookback=3
+                if confirmation_index >= len(data) - 1 or len(data) - 1 - confirmation_index > 2:
+                    continue
+                confirmation_bar = data[confirmation_index]
                 rsi_conf = p1["rsi"] > p3["rsi"]
                 vol_decay = p3["volume"] <= p1["volume"] or p3["volume"] <= p2["volume"]
                 
@@ -934,7 +947,7 @@ def detect_trullas_divergences(symbol, timeframe, candles):
                 score = 65
                 if rsi_conf: score += 15
                 if vol_decay: score += 15
-                if data[-1]["macd"] <= data[-1]["signal"]: score += 5
+                if confirmation_bar["macd"] <= confirmation_bar["signal"]: score += 5
                 
                 setups.append({
                     "symbol": symbol,
