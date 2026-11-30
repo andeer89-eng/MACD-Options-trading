@@ -40,7 +40,7 @@ for the Hikyuu research pipeline. Example query parameters:
 - `limit=10000` (maximum per page; at most ten pages are followed)
 
 The adapter requests the IEX feed, daily bars, ascending order, and
-`adjustment=all` (splits and dividends). Returned timestamps are UTC epoch
+`adjustment=all` (splits, dividends, and spin-offs). Returned timestamps are UTC epoch
 milliseconds in the bridge contract. The response includes `complete`; do not
 use a truncated result when it is false. IEX is not the consolidated SIP feed,
 so the selected feed and the account's data entitlements must be recorded in
