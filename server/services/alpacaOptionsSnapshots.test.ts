@@ -59,6 +59,7 @@ function createSubmitOrderFixture(input: {
       }
       if (url.endsWith('/v2/account')) {
         return new Response(JSON.stringify({
+          id: 'paper-account-test',
           equity: '100000',
           last_equity: '100000',
           status: 'ACTIVE',
