@@ -863,7 +863,7 @@ def detect_trullas_divergences(symbol, timeframe, candles):
                 confirmation_index = p3["index"] + 3  # find_swings uses lookback=3
                 # Require the pivot to be confirmed by a completed bar and recent
                 # enough to be actionable; never alert a three-month-old setup.
-                if confirmation_index >= len(data) - 1 or len(data) - 1 - confirmation_index > 2:
+                if confirmation_index > len(data) - 1 or len(data) - 1 - confirmation_index > 2:
                     continue
                 confirmation_bar = data[confirmation_index]
                 rsi_conf = p1["rsi"] < p3["rsi"]
