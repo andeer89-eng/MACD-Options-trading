@@ -128,11 +128,15 @@ includes each selected candidate, date span, OOS equity curve, annualized return
 Sharpe, maximum drawdown, and the trade records.
 
 The default simulated cost assumptions are a 5 bp commission rate, no minimum
-commission, and 5 bp fixed-percentage slippage. These are explicit research
-assumptions, not a claim to reproduce Alpaca fees or fills. Configure them in
-the optional `walkForward` object in the input JSON. The generic `TC_Fixed`
-adapter does not model US regulatory/exchange fees, stamp taxes, borrow costs,
-or dividends. The runner is long-only and uses a fixed share count per entry;
+commission, and 5 bp fixed-percentage slippage. Slippage is applied by Hikyuu's
+native `SP_FixedPercent`. For parallel native selector stability, the Hikyuu
+account uses native `TC_Zero`; the runner estimates commission on each realized
+fill (rate plus per-trade minimum) and deducts cumulative fees from the OOS NAV
+on the fill date. This is a post-trade NAV adjustment and does not change native
+order-feasibility checks. The output preserves gross NAV and gross metrics
+alongside commission-adjusted NAV/metrics. Configure these assumptions in the
+optional `walkForward` object in the input JSON. US regulatory/exchange fees,
+stamp taxes, borrow costs, dividends and tax are not modelled. The runner is long-only and uses a fixed share count per entry;
 it is not a portfolio risk or position-sizing replacement for the Stock Bot.
 
 The first OOS observation starts after the initial training window. With the
