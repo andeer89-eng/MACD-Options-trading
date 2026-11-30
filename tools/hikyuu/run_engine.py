@@ -6,7 +6,6 @@ Hikyuu singleton and never initializes a broker, reads credentials, or trades.
 from __future__ import annotations
 
 import argparse
-import hashlib
 import importlib.metadata
 import json
 import math
