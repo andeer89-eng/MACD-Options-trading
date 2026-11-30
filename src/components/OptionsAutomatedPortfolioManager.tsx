@@ -180,8 +180,17 @@ export const OptionsAutomatedPortfolioManager: React.FC<OptionsAutomatedPortfoli
       overview.orders || [],
       liveProfitTakePolicy.effectiveProfitTakePercent
     );
-    const liveHistory = alpacaOrdersToOptionsHistory(overview.orders || []);
-    const liveLogs = alpacaOrdersToOptionsSessionLogs(overview.orders || []);
+    const liveHistory = alpacaOrdersToOptionsHistory(
+      overview.orders || [],
+      overview.fills || [],
+      overview.fillHistoryComplete === true,
+    );
+    const liveLogs = alpacaOrdersToOptionsSessionLogs(
+      overview.orders || [],
+      overview.fills || [],
+      overview.fillHistoryComplete === true,
+      overview.orderHistoryComplete === true,
+    );
     const totalRealized = Number(liveHistory.reduce((s, r) => s + r.profitDollars, 0).toFixed(2));
     const totalUnrealized = Number(livePositions.reduce((s, p) => s + p.unrealizedPnL, 0).toFixed(2));
     const totalDailyTheta = Number(livePositions.reduce((s, p) => s + p.dailyTheta, 0).toFixed(2));
