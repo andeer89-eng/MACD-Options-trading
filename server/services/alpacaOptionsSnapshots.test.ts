@@ -242,6 +242,46 @@ test('ambiguous broker POST failure retains the persistent risk reservation as U
   assert.equal(fixture.counts.brokerPosts, 0);
 });
 
+test('unresolved account risk reservations are included before approving another order', async () => {
+  const fixture = createSubmitOrderFixture({ optionAsk: 5 });
+  let proposedReservationCreated = false;
+  await assert.rejects(
+    () => fixture.service.submitOrder({
+      symbol: 'AAPL261218C00180000',
+      side: 'buy',
+      qty: 1,
+      type: 'market',
+      time_in_force: 'day',
+      client_order_id: 'new-order-under-existing-reservation-001',
+    }, {
+      onAcquireAccountRiskLease: async () => ({ fencingToken: 21 }),
+      onVerifyAccountRiskLease: async () => true,
+      onReleaseAccountRiskLease: async () => true,
+      onListAccountRiskReservations: async () => [{
+        clientOrderId: 'old-unknown-order-0001',
+        symbol: 'MSFT',
+        assetClass: 'us_equity',
+        side: 'buy',
+        qty: 1_500,
+        exposureUsd: 150_000,
+        baselinePositionQty: 0,
+        status: 'UNKNOWN',
+      }],
+      onReserveAccountRiskReservation: async () => {
+        proposedReservationCreated = true;
+        return true;
+      },
+      onSetAccountRiskReservationStatus: async () => true,
+      onRemoveAccountRiskReservation: async () => true,
+    }),
+    (error: unknown) => error instanceof AlpacaApiError &&
+      error.status === 409 &&
+      /gross exposure/i.test(error.message),
+  );
+  assert.equal(proposedReservationCreated, false, 'risk must be evaluated before reserving this new order');
+  assert.equal(fixture.counts.brokerPosts, 0);
+});
+
 test('opening long option market orders are sized from fresh OPRA ask and limited by full premium loss', async () => {
   const fixture = createSubmitOrderFixture({ optionAsk: 5 });
   const result = await fixture.service.submitOrder({
