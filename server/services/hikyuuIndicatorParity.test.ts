@@ -102,7 +102,7 @@ describe('Hikyuu indicator parity diagnostics', () => {
 
   it('rejects foreign, duplicate, and unaligned native rows', () => {
     const fixture = buildParityFixture(40);
-    const engine = fixture.engineOutput as any;
+    const engine = fixture.engineOutput;
     assert.throws(() => compareHikyuuIndicators({
       symbol: 'SPY',
       bars: fixture.bars,
@@ -131,7 +131,7 @@ describe('Hikyuu indicator parity diagnostics', () => {
 
   it('validates warm-up size, source metadata, and input shape', () => {
     const fixture = buildParityFixture(40);
-    const engine = fixture.engineOutput as any;
+    const engine = fixture.engineOutput;
     assert.throws(() => compareHikyuuIndicators({
       symbol: 'SPY', bars: fixture.bars, engineOutput: engine, warmupBars: 40,
     }), /INVALID_WARMUP/);
