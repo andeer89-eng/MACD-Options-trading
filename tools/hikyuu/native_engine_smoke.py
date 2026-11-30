@@ -17,15 +17,16 @@ def build_payload():
     first_day = datetime(2026, 1, 2, tzinfo=MARKET_TZ)
     index = 0
     day = first_day
-    while index < 80:
+    while index < 160:
         if day.weekday() < 5:
             close = 100.0 + index * 0.15 + ((index % 7) - 3) * 0.08
             open_price = close - 0.12
+            true_range_wick = 0.65 + (index % 11) * 0.055 + abs(__import__("math").sin(index / 4)) * 0.23
             bars.append({
                 "timestampMs": int(day.timestamp() * 1000),
                 "open": open_price,
-                "high": close + 0.9,
-                "low": open_price - 0.9,
+                "high": close + true_range_wick,
+                "low": open_price - true_range_wick,
                 "close": close,
                 "volume": 100_000 + index * 1_000,
             })
@@ -55,7 +56,7 @@ class HikyuuNativeEngineTests(unittest.TestCase):
         self.assertEqual(result["engineVersion"], "3.0.0")
         self.assertEqual(result["symbol"], "SPY")
         self.assertEqual(result["timeframe"], "1d")
-        self.assertEqual(result["bars"], 80)
+        self.assertEqual(result["bars"], 160)
         self.assertTrue(result["researchOnly"])
         self.assertTrue(result["source"]["complete"])
         self.assertEqual(result["source"]["feed"], "iex")
