@@ -54,8 +54,15 @@ function marketDate(timestampMs: number): string {
     year: 'numeric',
     month: '2-digit',
     day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    hourCycle: 'h23',
   }).formatToParts(new Date(timestampMs));
   const part = (type: string) => parts.find((item) => item.type === type)?.value ?? '';
+  if (timestampMs % 1000 !== 0 || part('hour') !== '00' || part('minute') !== '00' || part('second') !== '00') {
+    throw new Error('HIKYUU_PARITY_NON_DAILY_BAR_TIMESTAMP');
+  }
   return `${part('year')}-${part('month')}-${part('day')}`;
 }
 
