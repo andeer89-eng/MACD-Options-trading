@@ -1102,7 +1102,6 @@ export function createAlpacaService(options: AlpacaServiceOptions = {}) {
         estimatedExposureUsd = premiumCap * 100 * remainingQty;
       }
       return {
-      return {
         symbol, asset_class: assetClass, side, qty: remainingQty,
         status: String(o?.status || ''), limit_price: limitPrice,
         ...(estimatedExposureUsd !== undefined ? { estimated_exposure_usd: estimatedExposureUsd } : {}),
