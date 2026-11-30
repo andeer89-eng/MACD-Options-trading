@@ -58,3 +58,20 @@ class HikyuuBridgeTests(unittest.TestCase):
             validate_research_payload({**payload, "feed": "sip"})
         with self.assertRaisesRegex(ValueError, "NON_DAILY_MARKET_TIMESTAMP"):
             validate_research_payload({**payload, "bars": self.bars})
+
+    def test_dataset_digest_covers_bars_and_provenance(self):
+        bars = normalize_bars(self.bars)
+        source = {
+            "provider": "alpaca", "mode": "PAPER", "timeframe": "1Day",
+            "feed": "iex", "adjustment": "all", "timezone": "UTC",
+            "start": "2023-11-01T00:00:00Z", "end": "2023-11-20T00:00:00Z",
+            "fetchedAt": "2023-11-21T12:00:00Z", "complete": True,
+            "amountSemantics": "zero_placeholder_not_supplied_by_daily_bars_adapter",
+        }
+        first = research_dataset_digest("SPY", source, bars)
+        self.assertEqual(first, research_dataset_digest("SPY", source, bars))
+        self.assertEqual(len(first), 64)
+        self.assertNotEqual(first, research_dataset_digest("SPY", {**source, "feed": "sip"}, bars))
+        changed = list(bars)
+        changed[-1] = (changed[-1][0], *changed[-1][1:5], changed[-1][5] + 1)
+        self.assertNotEqual(first, research_dataset_digest("SPY", source, changed))
