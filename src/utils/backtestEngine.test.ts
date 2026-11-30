@@ -309,6 +309,11 @@ describe('Trullàs Backtest Engine & LuxAlgo Journal-Core Integration', () => {
     const partialThenBe = result.trades.find((t) => t.exitReason === 'BREAKEVEN');
     assert.ok(partialThenBe, 'Expected a trade that scaled 50% at TP1 and exited runner at breakeven');
     assert.equal(
+      partialThenBe.exitIndex,
+      partialThenBe.entryIndex,
+      'The newly ratcheted breakeven stop must be checked on the same candle that reaches TP1',
+    );
+    assert.equal(
       partialThenBe.entryPrice,
       candles[partialThenBe.entryIndex].open,
       'Partial-tranche setup must also use the next candle open'
