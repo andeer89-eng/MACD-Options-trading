@@ -851,6 +851,29 @@ export function createAlpacaRouter(
 
       const result = await alpaca.submitOrder(rawOrder, lifecycle);
       if (executionLedger && intent) {
+        const returnedClientOrderId = String(result.order?.client_order_id || '');
+        if (returnedClientOrderId !== intent.clientOrderId) {
+          await executionLedger.append({
+            eventType: 'ORDER_SUBMISSION_UNKNOWN',
+            clientOrderId: intent.clientOrderId,
+            symbol: intent.symbol,
+            occurredAt: new Date().toISOString(),
+            payload: {
+              intentState: 'UNKNOWN',
+              intentId: intent.intentId,
+              source: intent.source,
+              error: 'Broker response client_order_id did not match the persisted order intent; manual reconciliation is required.',
+            },
+          });
+          res.status(502).json({
+            error: 'Broker order identity mismatch. Submission is recorded as UNKNOWN and requires reconciliation.',
+            mode: 'PAPER',
+            clientOrderId: intent.clientOrderId,
+          });
+          return;
+        }
+      }
+      if (executionLedger && intent) {
         try {
           const order = result.order;
           await executionLedger.append({
