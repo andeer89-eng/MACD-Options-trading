@@ -299,7 +299,7 @@ describe('Persistent Firestore execution ledger', () => {
       clientOrderId: 'uncertain-order-001',
       fencingToken: lease.fencingToken,
       symbol: 'AAPL261218C00180000',
-      assetClass: 'us_option',
+      assetClass: 'us_option' as const,
       side: 'buy' as const,
       qty: 2,
       exposureUsd: 1_000,
