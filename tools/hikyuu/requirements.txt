@@ -1,2 +1,2 @@
-hikyuu==3.0.2
+hikyuu==3.0.0
 pandas>=2.0,<3.0

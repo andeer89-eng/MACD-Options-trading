@@ -72,6 +72,110 @@ function buildRealishCandles(count = 60): Candle[] {
   });
 }
 
+describe('Alpaca historical equity research data', () => {
+  const env = {
+    APCA_API_KEY_ID: 'PKTEST_PAPER_KEY',
+    APCA_API_SECRET_KEY: 'TEST_PAPER_SECRET',
+    APCA_API_BASE_URL: 'https://paper-api.alpaca.markets',
+  };
+  const range = {
+    symbol: 'SPY',
+    start: '2026-01-01T00:00:00Z',
+    end: '2026-02-01T00:00:00Z',
+  };
+
+  it('fetches split/dividend-adjusted IEX daily bars and returns UTC epoch milliseconds', async () => {
+    let requestedUrl = '';
+    const service = createAlpacaService({
+      env,
+      now: () => Date.parse('2026-02-03T15:00:00Z'),
+      fetchImpl: async (input) => {
+        requestedUrl = String(input);
+        return new Response(JSON.stringify({
+          bars: [
+            { t: '2026-01-02T05:00:00Z', o: 100, h: 103, l: 99, c: 102, v: 12345 },
+            { t: '2026-01-05T05:00:00Z', o: 102, h: 104, l: 101, c: 103, v: 23456 },
+          ],
+          next_page_token: null,
+        }), { status: 200 });
+      },
+    });
+    const result = await service.getHistoricalEquityBars(range);
+    const url = new URL(requestedUrl);
+    assert.equal(url.pathname, '/v2/stocks/SPY/bars');
+    assert.equal(url.searchParams.get('timeframe'), '1Day');
+    assert.equal(url.searchParams.get('feed'), 'iex');
+    assert.equal(url.searchParams.get('adjustment'), 'all');
+    assert.equal(url.searchParams.get('sort'), 'asc');
+    assert.equal(result.timezone, 'UTC');
+    assert.equal(result.complete, true);
+    assert.deepEqual(result.bars.map((bar) => bar.timestampMs), [
+      Date.parse('2026-01-02T05:00:00Z'),
+      Date.parse('2026-01-05T05:00:00Z'),
+    ]);
+    assert.equal(result.bars[0].volume, 12345);
+  });
+
+  it('follows page tokens and deduplicates overlapping bars', async () => {
+    const requested: string[] = [];
+    const service = createAlpacaService({
+      env,
+      fetchImpl: async (input) => {
+        const url = new URL(String(input));
+        requested.push(url.searchParams.get('page_token') || '');
+        const first = !url.searchParams.has('page_token');
+        const bar = { t: first ? '2026-01-02T05:00:00Z' : '2026-01-05T05:00:00Z',
+          o: 100, h: 103, l: 99, c: 102, v: 1000 };
+        return new Response(JSON.stringify({
+          bars: first ? [bar] : [bar],
+          next_page_token: first ? 'page-2' : null,
+        }), { status: 200 });
+      },
+    });
+    const result = await service.getHistoricalEquityBars(range);
+    assert.deepEqual(requested, ['', 'page-2']);
+    assert.equal(result.bars.length, 2);
+    assert.equal(result.complete, true);
+  });
+
+  it('rejects timezone-naive ranges and malformed bars', async () => {
+    const service = createAlpacaService({ env, fetchImpl: async () => new Response(JSON.stringify({
+      bars: [{ t: '2026-01-02T05:00:00Z', o: 100, h: 99, l: 98, c: 101, v: 1 }],
+    }), { status: 200 }) });
+    await assert.rejects(
+      service.getHistoricalEquityBars({ ...range, start: '2026-01-01', end: '2026-02-01' }),
+      /explicit timezone/,
+    );
+    await assert.rejects(service.getHistoricalEquityBars(range), /malformed historical equity bars/);
+  });
+
+  it('rejects end ranges that include the current New York day', async () => {
+    const fixedNow = Date.parse('2026-02-02T15:00:00Z');
+    const service = createAlpacaService({
+      env,
+      now: () => fixedNow,
+      fetchImpl: async () => { throw new Error('fetch must not run for an open daily bar range'); },
+    });
+    await assert.rejects(
+      service.getHistoricalEquityBars({
+        symbol: 'SPY',
+        start: '2026-01-01T00:00:00Z',
+        end: '2026-02-02T15:00:00Z',
+      }),
+      /before the current New York calendar day/,
+    );
+  });
+
+  it('rejects option symbols and invalid limits', async () => {
+    const service = createAlpacaService({ env, fetchImpl: async () => {
+      throw new Error('fetch must not run for invalid parameters');
+    } });
+    await assert.rejects(service.getHistoricalEquityBars({ ...range, symbol: 'SPY260116C00600000' }),
+      /US equity\/ETF symbols only/);
+    await assert.rejects(service.getHistoricalEquityBars({ ...range, limit: 1 }), /between 2 and 10000/);
+  });
+});
+
 describe('Alpaca Paper Trading Enforcement & Proxy Routes', () => {
   it('enforces https://paper-api.alpaca.markets only and blocks live trading endpoints', () => {
     assert.equal(isValidAlpacaPaperUrl('https://paper-api.alpaca.markets'), true);

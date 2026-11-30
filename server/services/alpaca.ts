@@ -107,6 +107,28 @@ export interface AlpacaOptionContractItem {
   tradable: boolean;
 }
 
+export interface AlpacaHistoricalEquityBar {
+  timestampMs: number;
+  open: number;
+  high: number;
+  low: number;
+  close: number;
+  volume: number;
+}
+
+export interface AlpacaHistoricalEquityBarsResult {
+  symbol: string;
+  timeframe: '1Day';
+  feed: 'iex';
+  adjustment: 'all';
+  timezone: 'UTC';
+  fetchedAt: string;
+  start: string;
+  end: string;
+  bars: AlpacaHistoricalEquityBar[];
+  complete: boolean;
+}
+
 export interface AlpacaOptionSnapshotItem {
   symbol: string;
   feed: 'opra' | 'indicative';
@@ -859,6 +881,127 @@ export function createAlpacaService(options: AlpacaServiceOptions = {}) {
     }
   }
 
+  async function getHistoricalEquityBars(params: {
+    symbol: string;
+    start: string;
+    end: string;
+    limit?: number;
+  }): Promise<AlpacaHistoricalEquityBarsResult> {
+    const symbol = String(params.symbol || '').trim().toUpperCase();
+    if (!EQUITY_SYMBOL_REGEX.test(symbol) || FUTURES_OR_UNSUPPORTED_REGEX.test(symbol) || isOccOptionSymbol(symbol)) {
+      throw new AlpacaApiError(400, 'Historical research data supports US equity/ETF symbols only.');
+    }
+    const start = String(params.start || '').trim();
+    const end = String(params.end || '').trim();
+    const startMs = Date.parse(start);
+    const endMs = Date.parse(end);
+    if (!start || !end || !Number.isFinite(startMs) || !Number.isFinite(endMs) || startMs >= endMs) {
+      throw new AlpacaApiError(400, 'start and end must be valid ISO-8601 timestamps with start earlier than end.');
+    }
+    if (!/(?:[Zz]|[+-]\d{2}:?\d{2})$/.test(start) || !/(?:[Zz]|[+-]\d{2}:?\d{2})$/.test(end)) {
+      throw new AlpacaApiError(400, 'Historical research timestamps must include an explicit timezone.');
+    }
+    const requestedLimit = params.limit ?? 10000;
+    if (!Number.isInteger(requestedLimit) || requestedLimit < 2 || requestedLimit > 10000) {
+      throw new AlpacaApiError(400, 'Historical research limit must be an integer between 2 and 10000.');
+    }
+    const cfg = getConfig();
+    if (!cfg.configured || !cfg.keyId || !cfg.secretKey) {
+      throw new AlpacaApiError(503, 'Alpaca Paper credentials are unavailable for historical research data.');
+    }
+
+    const newYorkDate = (timestamp: number) => new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'America/New_York',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).format(timestamp);
+    if (newYorkDate(endMs) >= newYorkDate(now())) {
+      throw new AlpacaApiError(400, 'Historical daily research range must end before the current New York calendar day to avoid partial bars.');
+    }
+
+    const bars: AlpacaHistoricalEquityBar[] = [];
+    const seenTimestamps = new Set<number>();
+    let pageToken = '';
+    let complete = true;
+    const maxPages = 10;
+    for (let pageIndex = 0; pageIndex < maxPages; pageIndex++) {
+      const query = new URLSearchParams({
+        timeframe: '1Day',
+        start,
+        end,
+        limit: String(requestedLimit),
+        adjustment: 'all',
+        feed: 'iex',
+        sort: 'asc',
+      });
+      if (pageToken) query.set('page_token', pageToken);
+      const response = await fetchFn(
+        `${cfg.dataEndpoint}/v2/stocks/${encodeURIComponent(symbol)}/bars?${query.toString()}`,
+        {
+          headers: {
+            'APCA-API-KEY-ID': cfg.keyId,
+            'APCA-API-SECRET-KEY': cfg.secretKey,
+            'Content-Type': 'application/json',
+          },
+        },
+      );
+      const rawText = await response.text();
+      let body: any = null;
+      try { body = rawText ? JSON.parse(rawText) : null; } catch { body = null; }
+      if (!response.ok) {
+        throw new AlpacaApiError(response.status, body?.message || body?.error ||
+          `Alpaca historical stock-data API returned HTTP ${response.status}.`);
+      }
+      const pageBars = Array.isArray(body?.bars) ? body.bars : [];
+      for (const raw of pageBars) {
+        const timestampMs = Date.parse(String(raw?.t || ''));
+        const open = toNullableNum(raw?.o);
+        const high = toNullableNum(raw?.h);
+        const low = toNullableNum(raw?.l);
+        const close = toNullableNum(raw?.c);
+        const volume = toNullableNum(raw?.v);
+        if (!Number.isFinite(timestampMs) || open === null || high === null || low === null ||
+            close === null || volume === null || timestampMs < startMs || timestampMs > endMs ||
+            Math.min(open, high, low, close) <= 0 || volume < 0 ||
+            high < Math.max(open, close, low) || low > Math.min(open, close, high)) {
+          throw new AlpacaApiError(502, 'Alpaca returned malformed historical equity bars; research export aborted.');
+        }
+        if (seenTimestamps.has(timestampMs)) continue;
+        seenTimestamps.add(timestampMs);
+        bars.push({ timestampMs, open, high, low, close, volume });
+      }
+      const next = typeof body?.next_page_token === 'string' ? body.next_page_token : '';
+      if (!next) {
+        complete = true;
+        break;
+      }
+      if (next === pageToken || pageIndex === maxPages - 1) {
+        complete = false;
+        break;
+      }
+      pageToken = next;
+    }
+    bars.sort((left, right) => left.timestampMs - right.timestampMs);
+    for (let i = 1; i < bars.length; i++) {
+      if (bars[i].timestampMs <= bars[i - 1].timestampMs) {
+        throw new AlpacaApiError(502, 'Alpaca historical bars are not strictly chronological.');
+      }
+    }
+    return {
+      symbol,
+      timeframe: '1Day',
+      feed: 'iex',
+      adjustment: 'all',
+      timezone: 'UTC',
+      fetchedAt: new Date(now()).toISOString(),
+      start,
+      end,
+      bars,
+      complete,
+    };
+  }
+
   async function getOptionSnapshots(params: {
     symbols: string[];
     feed?: 'opra' | 'indicative';
@@ -1489,6 +1632,7 @@ export function createAlpacaService(options: AlpacaServiceOptions = {}) {
     getOrderHistorySnapshot,
     getOptionContracts,
     getOptionSnapshots,
+    getHistoricalEquityBars,
     submitOrder,
     closePosition,
     cancelOrder,

@@ -40,6 +40,31 @@ def normalize_bars(raw):
     return result
 
 
+def validate_research_payload(payload):
+    """Require a complete, timezone-normalized Alpaca daily-bars response."""
+    if not isinstance(payload, dict):
+        raise ValueError("HIKYUU_INVALID_RESEARCH_PAYLOAD")
+    if payload.get("mode") != "PAPER" or payload.get("researchOnly") is not True:
+        raise ValueError("HIKYUU_UNTRUSTED_RESEARCH_SOURCE")
+    if payload.get("complete") is not True:
+        raise ValueError("HIKYUU_INCOMPLETE_DATASET")
+    if payload.get("timeframe") != "1Day":
+        raise ValueError("HIKYUU_UNSUPPORTED_TIMEFRAME")
+    if payload.get("timezone") != "UTC":
+        raise ValueError("HIKYUU_UNSUPPORTED_SOURCE_TIMEZONE")
+    if payload.get("feed") != "iex" or payload.get("adjustment") != "all":
+        raise ValueError("HIKYUU_UNSUPPORTED_DATA_PROVENANCE")
+    for key in ("start", "end", "fetchedAt"):
+        if not isinstance(payload.get(key), str) or not payload[key].strip():
+            raise ValueError("HIKYUU_MISSING_DATA_PROVENANCE")
+    bars = normalize_bars(payload.get("bars"))
+    for ts, *_ in bars:
+        local_dt = datetime.fromtimestamp(ts / 1000, tz=US_EQUITY_TZ)
+        if (local_dt.hour, local_dt.minute, local_dt.second, local_dt.microsecond) != (0, 0, 0, 0):
+            raise ValueError("HIKYUU_NON_DAILY_MARKET_TIMESTAMP")
+    return bars
+
+
 def export_csv(source: Path, destination: Path):
     payload = json.loads(source.read_text(encoding="utf-8"))
     symbol = str(payload.get("symbol", "")).upper()

@@ -9,13 +9,14 @@ import argparse
 import hashlib
 import importlib.metadata
 import json
+import math
 from datetime import datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
 import pandas as pd
 
-from .bridge import normalize_bars
+from .bridge import validate_research_payload
 
 US_EQUITY_TZ = ZoneInfo("America/New_York")
 
@@ -33,14 +34,14 @@ def _indicator_frame(indicator, prefix: str) -> pd.DataFrame:
 def run_hikyuu(payload: dict) -> dict:
     """Load daily bars into a temporary Hikyuu Stock and return indicator series."""
     try:
-        from hikyuu import CLOSE, EMA, MACD, Query, Stock, StockManager
+        from hikyuu import ATR, CLOSE, EMA, MACD, Query, RSI, Stock, StockManager
     except ImportError as exc:
         raise RuntimeError("HIKYUU_NOT_INSTALLED: install the pinned research requirements") from exc
 
     symbol = str(payload.get("symbol", "")).upper()
     if not symbol or not symbol.replace(".", "").replace("-", "").isalnum():
         raise ValueError("HIKYUU_INVALID_SYMBOL")
-    bars = normalize_bars(payload.get("bars"))
+    bars = validate_research_payload(payload)
 
     # Hikyuu's DataFrame importer expects naive market-local Datetime values.
     records = []
@@ -64,22 +65,50 @@ def run_hikyuu(payload: dict) -> dict:
             _indicator_frame(EMA(close, 12), "ema12"),
             _indicator_frame(EMA(close, 26), "ema26"),
             _indicator_frame(MACD(close), "macd"),
+            _indicator_frame(RSI(close, 14), "rsi14"),
+            # Hikyuu ATR uses simple averaging of TR (TDX convention), not Wilder smoothing.
+            _indicator_frame(ATR(kdata, 14), "atr_sma14"),
         ]
         merged = indicators[0]
         for item in indicators[1:]:
             merged = merged.merge(item, on="datetime", how="inner", validate="one_to_one")
-        merged = merged.replace({float("inf"): None, float("-inf"): None})
-        merged = merged.where(pd.notna(merged), None)
+        merged = merged.astype(object).where(pd.notna(merged), None)
         rows = merged.to_dict(orient="records")
         for row in rows:
             value = row.get("datetime")
             if hasattr(value, "isoformat"):
                 row["datetime"] = value.isoformat()
+            for key, numeric in tuple(row.items()):
+                if key == "datetime" or numeric is None:
+                    continue
+                try:
+                    if not math.isfinite(float(numeric)):
+                        row[key] = None
+                except (TypeError, ValueError, OverflowError):
+                    pass
             row["symbol"] = symbol
 
+        source = {
+            "provider": "alpaca",
+            "mode": "PAPER",
+            "timeframe": payload["timeframe"],
+            "feed": payload["feed"],
+            "adjustment": payload["adjustment"],
+            "timezone": payload["timezone"],
+            "start": payload["start"],
+            "end": payload["end"],
+            "fetchedAt": payload["fetchedAt"],
+            "complete": True,
+            "amountSemantics": "zero_placeholder_not_supplied_by_daily_bars_adapter",
+        }
+        digest_document = {
+            "schema": "alpaca-daily-bars-v1",
+            "symbol": symbol,
+            "source": source,
+            "bars": [[ts, o, h, low, c, volume] for ts, o, h, low, c, volume in bars],
+        }
         digest_input = json.dumps(
-            [[ts, o, h, low, c, volume] for ts, o, h, low, c, volume in bars],
-            separators=(",", ":"), allow_nan=False,
+            digest_document, sort_keys=True, separators=(",", ":"), allow_nan=False,
         ).encode()
         return {
             "engine": "hikyuu",
@@ -87,6 +116,7 @@ def run_hikyuu(payload: dict) -> dict:
             "symbol": symbol,
             "timeframe": "1d",
             "timezone": "America/New_York",
+            "source": source,
             "datasetDigest": hashlib.sha256(digest_input).hexdigest(),
             "bars": len(bars),
             "indicatorRows": rows,

@@ -28,6 +28,25 @@ training segment. A fold's test segment is strictly later and disjoint. Keep a
 final untouched holdout and use identical corporate-action-adjusted data,
 sessions, commissions, spread, and slippage assumptions for both engines.
 
+## Alpaca historical-data adapter
+
+The authenticated read-only endpoint
+`GET /api/alpaca/research/hikyuu/bars` exports daily US-equity bars from Alpaca
+for the Hikyuu research pipeline. Example query parameters:
+
+- `symbol=SPY`
+- `start=2025-01-01T00:00:00Z`
+- `end=2026-01-01T00:00:00Z`
+- `limit=10000` (maximum per page; at most ten pages are followed)
+
+The adapter requests the IEX feed, daily bars, ascending order, and
+`adjustment=all` (splits, dividends, and spin-offs). Returned timestamps are UTC epoch
+milliseconds in the bridge contract. The response includes `complete`; do not
+use a truncated result when it is false. IEX is not the consolidated SIP feed,
+so the selected feed and the account's data entitlements must be recorded in
+every comparison. The endpoint requires the app's Firebase-authenticated
+session and never exposes broker credentials to the client.
+
 ## Running the data bridge
 
 ```bash
@@ -45,27 +64,31 @@ values as UTC.
 
 ## Running the Hikyuu engine (daily bars)
 
-Install the optional native runtime in an isolated Python environment:
+Save the full JSON response body returned by the authenticated
+`GET /api/alpaca/research/hikyuu/bars` endpoint as `input.json`, then install
+the optional native runtime in an isolated Python environment:
 
 ```bash
 python -m pip install -r tools/hikyuu/requirements.txt
 python -m tools.hikyuu.run_engine input.json indicators.json
 ```
 
-The runner uses Hikyuu's documented temporary external-Stock API
-(`StockManager.add_stock` + `Stock.set_kdata_from_df`) and calculates EMA(12),
-EMA(26), and MACD from the imported daily close series. It returns raw indicator
-rows, engine version, symbol/timeframe/timezone, and a SHA-256 digest of the
-normalized input bars. It always removes its temporary Stock from StockManager.
-It does not create trading signals, orders, or positions. Run it in an isolated
-process because Hikyuu uses a process-wide StockManager singleton. Intraday
-bars are not supported by this first runner.
+The runner accepts only a complete Paper-mode IEX daily dataset with
+`adjustment=all`, explicit UTC timestamps and source-range metadata. It imports
+the data into a temporary external Hikyuu `Stock` and calculates EMA(12),
+EMA(26), and MACD from the daily close series. Its SHA-256 digest covers both
+the normalized bars and their data-source provenance. The Stock is removed from
+Hikyuu's process-wide `StockManager` when the run finishes.
 
+The current Alpaca daily-bar adapter does not provide dollar turnover. The
+runner therefore sets Hikyuu's `amount` field to zero as an explicit placeholder
+and labels that limitation in its output. Do not use amount/turnover-based
+indicators or strategies until turnover is supplied by the data adapter.
+The runner creates no trading signals, orders, or positions. Intraday bars are
+not supported by this first runner.
+ 
 ## Validation status
 
-The runner targets the Hikyuu 3.0.2 Python API. The repository CI does not install
-or execute the native Hikyuu extension; an environment with the pinned wheel
-must still execute the CLI and compare indicator values against an independent
-reference before results are treated as validated. No Hikyuu result is eligible
+The runner targets the published Hikyuu 3.0.0 core package (3.0.2 is the separate optional plugin package). A dedicated native integration workflow installs Hikyuu on Ubuntu 24.04 / Python 3.12 and exercises the external-Stock API against synthetic daily bars. This verifies the actual native API path, not historical Alpaca data entitlements or indicator parity with the TypeScript Stock Bot. A separate data-parity run is still required before research results are treated as validated. No Hikyuu result is eligible
 for live or Paper execution before parity testing and a separate human-reviewed
 release.

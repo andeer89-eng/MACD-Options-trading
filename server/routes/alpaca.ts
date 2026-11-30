@@ -87,6 +87,27 @@ export function createAlpacaRouter(
     }
   }
 
+  router.get('/api/alpaca/research/hikyuu/bars', async (req: Request, res: Response) => {
+    const symbol = typeof req.query.symbol === 'string' ? req.query.symbol : '';
+    const start = typeof req.query.start === 'string' ? req.query.start : '';
+    const end = typeof req.query.end === 'string' ? req.query.end : '';
+    const rawLimit = req.query.limit === undefined ? 10000 : Number(req.query.limit);
+    if (!symbol || !start || !end || !Number.isInteger(rawLimit)) {
+      res.status(400).json({
+        error: 'symbol, timezone-qualified start/end, and optional integer limit are required.',
+        mode: 'PAPER',
+        researchOnly: true,
+      });
+      return;
+    }
+    try {
+      const result = await alpaca.getHistoricalEquityBars({ symbol, start, end, limit: rawLimit });
+      res.json({ mode: 'PAPER', researchOnly: true, ...result });
+    } catch (err) {
+      handleAlpacaError(res, err);
+    }
+  });
+
   router.get('/api/alpaca/status', async (req: Request, res: Response) => {
     try {
       const verify = req.query.verify === 'true';
