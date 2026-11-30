@@ -144,6 +144,43 @@ describe('alpacaJournalSync pure logic & FIFO journal ledger mapping', () => {
     assert.notEqual(later.dteDaysRemaining, first.dteDaysRemaining);
   });
 
+  it('calculates option expiration DTE at New York market close across EST and EDT', () => {
+    const basePosition = {
+      asset_id: 'option-expiry-test',
+      symbol: 'AAPL261218P00180000',
+      asset_class: 'us_option',
+      qty: -1,
+      side: 'short' as const,
+      avg_entry_price: 2.5,
+      current_price: 0.5,
+      market_value: -50,
+      cost_basis: 250,
+      unrealized_pl: 200,
+      unrealized_plpc: 80,
+      change_today: 0,
+    };
+    // 15:30 ET in winter is 20:30 UTC; the 16:00 ET close is 21:00 UTC.
+    const winterBeforeClose = alpacaPositionsToOptionsPositions(
+      [basePosition], [], 75, Date.parse('2026-12-18T20:30:00.000Z'),
+    )[0];
+    const winterAfterClose = alpacaPositionsToOptionsPositions(
+      [basePosition], [], 75, Date.parse('2026-12-18T21:30:00.000Z'),
+    )[0];
+    assert.equal(winterBeforeClose.dteDaysRemaining, 1);
+    assert.equal(winterAfterClose.dteDaysRemaining, 0);
+
+    const summerPosition = { ...basePosition, symbol: 'AAPL260717P00180000' };
+    // 15:30 ET in summer is 19:30 UTC; the 16:00 ET close is 20:00 UTC.
+    const summerBeforeClose = alpacaPositionsToOptionsPositions(
+      [summerPosition], [], 75, Date.parse('2026-07-17T19:30:00.000Z'),
+    )[0];
+    const summerAfterClose = alpacaPositionsToOptionsPositions(
+      [summerPosition], [], 75, Date.parse('2026-07-17T20:30:00.000Z'),
+    )[0];
+    assert.equal(summerBeforeClose.dteDaysRemaining, 1);
+    assert.equal(summerAfterClose.dteDaysRemaining, 0);
+  });
+
   it('uses an injected as-of time for deterministic Alpaca position/session projections', () => {
     const position = {
       asset_id: 'asset-aapl',
