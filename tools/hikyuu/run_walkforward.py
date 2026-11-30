@@ -345,6 +345,7 @@ def run_hikyuu_walkforward(payload: dict, config: dict | None = None) -> dict:
             selector,
         )
         print("HIKYUU_WF_STAGE:walkforward_constructed", flush=True)
+        walkforward.set_param("market", "US")
         walkforward.set_param("clean_hold_when_select_changed", True)
         walkforward.set_param("trace", False)
         print("HIKYUU_WF_STAGE:walkforward_configured", flush=True)
@@ -460,6 +461,7 @@ def run_hikyuu_walkforward(payload: dict, config: dict | None = None) -> dict:
                 "commissionAccounting": "POST_TRADE_NAV_ADJUSTMENT",
                 "commissionAffectsOrderFeasibility": False,
                 "selectorMarket": "US",
+                "walkForwardMarket": "US",
                 "selectorCalendarIndex": f"US{symbol}",
                 "selectorMarketMetadata": "Temporary metadata-only SQLite record; US calendar resolves to imported external symbol bars",
                 "slippagePct": settings["slippagePct"],
