@@ -4,7 +4,10 @@ import {
   parseOccOptionSymbol,
   mapAlpacaOrdersToJournalEntries,
   alpacaOrdersToOptionsHistory,
+  alpacaOrdersToOptionsSessionLogs,
   selectAlpacaEquityCandidates,
+  type AlpacaOrderDTO,
+  type AlpacaFillDTO,
   alpacaPositionsToAutomatedPositions,
   alpacaPositionsToOptionsPositions,
   type AlpacaOverviewDTO,
@@ -432,6 +435,81 @@ describe('alpacaJournalSync pure logic & FIFO journal ledger mapping', () => {
       .sort((a, b) => a.strike - b.strike || a.profitDollars - b.profitDollars);
     assert.equal(optionsHistory.length, 2);
     assert.deepEqual(optionsHistory.map((trade) => trade.profitDollars).sort((a, b) => a - b), [50, 150]);
+  });
+
+  it('classifies option opening and closing actions from the cumulative FIFO fill position', () => {
+    const symbol = 'AAPL261218C00180000';
+    const rows: Array<{ order: AlpacaOrderDTO; fill: AlpacaFillDTO }> = [
+      ['open-long', 'buy', 1, '2026-11-01T10:00:00Z'],
+      ['close-long', 'sell', 1, '2026-11-02T10:00:00Z'],
+      ['open-short', 'sell', 2, '2026-11-03T10:00:00Z'],
+      ['cover-and-reverse', 'buy', 3, '2026-11-04T10:00:00Z'],
+    ].map(([id, side, qty, timestamp]) => {
+      const orderId = String(id);
+      const quantity = Number(qty);
+      const order: AlpacaOrderDTO = {
+        id: orderId,
+        symbol,
+        asset_class: 'us_option',
+        side: side as 'buy' | 'sell',
+        qty: quantity,
+        filled_qty: quantity,
+        filled_avg_price: 1.25,
+        type: 'limit',
+        time_in_force: 'day',
+        limit_price: 1.25,
+        stop_price: null,
+        status: 'filled',
+        submitted_at: String(timestamp),
+        filled_at: String(timestamp),
+      };
+      const fill: AlpacaFillDTO = {
+        id: `fill-${orderId}`,
+        order_id: orderId,
+        symbol,
+        side: String(side),
+        qty: quantity,
+        price: 1.25,
+        transaction_time: String(timestamp),
+      };
+      return { order, fill };
+    });
+    const logs = alpacaOrdersToOptionsSessionLogs(
+      rows.map(row => row.order),
+      rows.map(row => row.fill),
+      true,
+      true,
+    );
+    assert.deepEqual(logs.map(log => log.action), [
+      'BUY_TO_OPEN',
+      'SELL_TO_CLOSE',
+      'SELL_TO_OPEN',
+      'BUY_TO_CLOSE',
+      'BUY_TO_OPEN',
+    ]);
+    assert.deepEqual(logs.map(log => log.contracts), [1, 1, 2, 2, 1]);
+  });
+
+  it('does not infer option open/close semantics from side when broker history is incomplete', () => {
+    const order: AlpacaOrderDTO = {
+      id: 'incomplete-long-buy',
+      symbol: 'AAPL261218C00180000',
+      asset_class: 'us_option',
+      side: 'buy',
+      qty: 1,
+      filled_qty: 1,
+      filled_avg_price: 1.25,
+      type: 'market',
+      time_in_force: 'day',
+      limit_price: null,
+      stop_price: null,
+      status: 'filled',
+      submitted_at: '2026-11-01T10:00:00Z',
+      filled_at: '2026-11-01T10:00:01Z',
+    };
+    const logs = alpacaOrdersToOptionsSessionLogs([order], [], false, true);
+    assert.equal(logs.length, 1);
+    assert.equal(logs[0].action, 'UNKNOWN');
   });
 
   it('falls back to order weighted averages rather than mixing incomplete fills with full-order aggregates', () => {
