@@ -172,10 +172,10 @@ test('account risk lease encloses the fresh risk snapshot and broker POST', asyn
   assert.ok(postIndex >= 0);
   assert.ok(fixture.counts.events.some((event, index) =>
     event === 'broker-positions' && index > fixture.counts.events.indexOf('broker-account')));
-  assert.ok(lifecycleEvents.indexOf('lease-verified') < lifecycleEvents.indexOf('risk-approved'));
   assert.ok(lifecycleEvents.indexOf('risk-approved') < lifecycleEvents.indexOf('reservation-created'));
   assert.ok(lifecycleEvents.indexOf('reservation-created') < lifecycleEvents.indexOf('submission-pending'));
-  assert.ok(lifecycleEvents.indexOf('submission-pending') < lifecycleEvents.indexOf('reservation-submitted'));
+  assert.ok(lifecycleEvents.indexOf('submission-pending') < lifecycleEvents.indexOf('lease-verified'));
+  assert.ok(lifecycleEvents.indexOf('lease-verified') < lifecycleEvents.indexOf('reservation-submitted'));
   assert.ok(lifecycleEvents.indexOf('reservation-submitted') < released);
   assert.equal(fixture.counts.brokerPosts, 1);
 });
