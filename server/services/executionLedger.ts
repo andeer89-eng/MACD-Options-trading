@@ -787,9 +787,7 @@ export function createExecutionLedger(options: ExecutionLedgerOptions) {
           name: databaseRoot + path,
           fields: fields({
             ...current,
-            // A short visibility grace period reduces the chance that the next
-            // serialized risk snapshot races the broker's order-index update.
-            expiresAt: nowMs + 2_000,
+            expiresAt: 0,
             releasedAt: new Date(nowMs).toISOString(),
             updatedAt: new Date(nowMs).toISOString(),
           }),
