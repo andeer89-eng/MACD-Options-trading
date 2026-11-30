@@ -111,7 +111,7 @@ research records can identify the exact input dataset.
 ## Native Hikyuu rolling walk-forward
 
 Use `tools.hikyuu.run_walkforward` for Hikyuu's built-in `SYS_WalkForward`
-with a custom Python `SelectorBase` bridge on a bounded grid of EMA crossover candidates.
+with Hikyuu's native `SE_PerformanceOptimal` selector on a bounded grid of EMA crossover candidates.
 The runner accepts the same complete Alpaca Paper/IEX/adjustment=all JSON
 response as the indicator runner:
 
@@ -123,7 +123,7 @@ The default is 252 training bars and 63 OOS bars per rolling selection window,
 with three EMA crossover candidates (5/20, 8/26 and 12/40). A window ranks
 candidate systems using only its trailing training period by terminal account
 equity (cash plus marked long shares minus the estimated commission); the
-selected system then trades the following test period. Each candidate is backtested by Hikyuu on an isolated native `KData` training slice. A custom `SelectorBase` supplies the frozen candidate choice to the native OOS driver; no `OptimalSelectorBase` selector factory is used because the installed Hikyuu 3.0.0 wheel crashes when constructing those factories. Hikyuu's window starts advance by the
+selected system then trades the following test period. `SE_PerformanceOptimal` evaluates the account's average annual return inside each trailing training window; the selection never sees the subsequent OOS test bars. Hikyuu's window starts advance by the
 test length, and only test-window NAV/trades are reported as OOS. The report
 includes each selected candidate, date span, OOS equity curve, annualized return,
 Sharpe, maximum drawdown, and the trade records.
@@ -148,6 +148,6 @@ OHLCV bars.
 
 ## Validation status
 
-The runner targets the published Hikyuu 3.0.0 core package (3.0.2 is the separate optional plugin package). A dedicated native integration workflow installs Hikyuu on Ubuntu 24.04 / Python 3.12 and exercises the external-Stock API against synthetic daily bars. This verifies the actual native API path, not historical Alpaca data entitlements or indicator parity with the TypeScript Stock Bot. A separate data-parity run is still required before research results are treated as validated. No Hikyuu result is eligible
+The runner targets the published Hikyuu 3.0.2 core package. A dedicated native integration workflow installs Hikyuu on Ubuntu 24.04 / Python 3.12 and exercises the external-Stock API, indicators, and native `SYS_WalkForward` selector against synthetic daily bars. This verifies the actual native API path, not historical Alpaca data entitlements or indicator parity with the TypeScript Stock Bot. A separate data-parity run is still required before research results are treated as validated. No Hikyuu result is eligible
 for live or Paper execution before parity testing and a separate human-reviewed
 release.
