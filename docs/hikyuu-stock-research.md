@@ -76,11 +76,11 @@ python -m tools.hikyuu.run_engine input.json indicators.json
 The runner accepts only a complete Paper-mode IEX daily dataset with
 `adjustment=all`, explicit UTC timestamps and source-range metadata. It imports
 the data into a temporary external Hikyuu `Stock` and calculates EMA(12),
-EMA(26), and MACD from the daily close series. Its SHA-256 digest covers both
+EMA(26), MACD, RSI(14), and ATR(14) from the daily bar series. Its SHA-256 digest covers both
 the normalized bars and their data-source provenance. The Stock is removed from
 Hikyuu's process-wide `StockManager` when the run finishes.
 
-The current Alpaca daily-bar adapter does not provide dollar turnover. The
+Hikyuu ATR uses simple averaging of True Range (TDX convention), whereas the Stock Bot's ATR uses Wilder smoothing; the runner labels its result `atr_sma14` so the two are not mistaken for equivalent calculations. The current Alpaca daily-bar adapter does not provide dollar turnover. The
 runner therefore sets Hikyuu's `amount` field to zero as an explicit placeholder
 and labels that limitation in its output. Do not use amount/turnover-based
 indicators or strategies until turnover is supplied by the data adapter.
