@@ -118,7 +118,7 @@ export function createAlpacaRouter(
     const warmupBars = req.body?.warmupBars === undefined ? 35 : req.body.warmupBars;
     if (!engineOutput || typeof engineOutput !== 'object' || Array.isArray(engineOutput) ||
         typeof engineOutput.symbol !== 'string' ||
-        !Number.isSafeInteger(barCount) || barCount < 2 || barCount > 10_000 ||
+        !Number.isSafeInteger(barCount) || barCount < 2 || barCount > 5_000 ||
         !source || typeof source !== 'object' ||
         typeof source.start !== 'string' || typeof source.end !== 'string' ||
         !Number.isSafeInteger(warmupBars) || warmupBars < 0 || warmupBars >= barCount) {
