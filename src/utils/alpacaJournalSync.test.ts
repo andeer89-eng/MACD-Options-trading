@@ -147,6 +147,35 @@ describe('alpacaJournalSync pure logic & FIFO journal ledger mapping', () => {
     assert.notEqual(later.dteDaysRemaining, first.dteDaysRemaining);
   });
 
+  it('marks Alpaca option position Greeks and underlying spot unavailable without OPRA evidence', () => {
+    const position: AlpacaOverviewDTO['optionPositions'][number] = {
+      asset_id: 'option-no-greeks',
+      symbol: 'AAPL261218C00180000',
+      asset_class: 'us_option',
+      qty: 1,
+      side: 'long',
+      avg_entry_price: 5,
+      current_price: 4,
+      market_value: 400,
+      cost_basis: 500,
+      unrealized_pl: 100,
+      unrealized_plpc: 0.2,
+      change_today: 0,
+    };
+    const [mapped] = alpacaPositionsToOptionsPositions(
+      [position],
+      [],
+      75,
+      Date.parse('2026-11-30T12:00:00.000Z'),
+    );
+    assert.equal(mapped.greeksAvailable, false);
+    assert.equal(mapped.underlyingReferenceAvailable, false);
+    assert.equal(mapped.delta, 0);
+    assert.equal(mapped.dailyTheta, 0);
+    assert.equal(mapped.underlyingCurrentPrice, 0);
+    assert.equal(mapped.setupGrade, 'NEUTRAL');
+  });
+
   it('calculates option expiration DTE at New York market close across EST and EDT', () => {
     const basePosition = {
       asset_id: 'option-expiry-test',
