@@ -131,7 +131,7 @@ def run_hikyuu_walkforward(payload: dict, config: dict | None = None) -> dict:
     """Execute Hikyuu SYS_WalkForward and return only the rolling OOS ledger."""
     try:
         from hikyuu import (
-            CLOSE, Datetime, EMA, MM_FixedCount, Query, SE_MaxFundsOptimal,
+            CLOSE, Datetime, EMA, MM_FixedCount, Query, crtSEOptimal,
             SG_Cross, SP_FixedPercent, Stock, StockManager, SYS_Simple,
             SYS_WalkForward, TC_Zero, crtTM,
         )
@@ -211,10 +211,44 @@ def run_hikyuu_walkforward(payload: dict, config: dict | None = None) -> dict:
             candidate_systems.append(system)
 
         print(f"HIKYUU_WF_STAGE:candidates_ready:{len(candidate_systems)}", flush=True)
+        close_by_market_date = {
+            datetime.fromtimestamp(ts / 1000, tz=US_EQUITY_TZ).strftime("%Y-%m-%d"): close
+            for ts, _open, _high, _low, close, _volume in bars
+        }
+
+        def evaluate_training_candidate(system, end_date) -> float:
+            """Training-only terminal account equity: cash + marked long shares - estimated fees."""
+            records = system.get_trade_record_list()
+            cash_balance = settings["initialBalance"]
+            shares = 0.0
+            cumulative_commission = 0.0
+            for trade in records:
+                business = getattr(trade, "business", None)
+                business_name = str(getattr(business, "name", business)).split(".")[-1].upper()
+                number = float(getattr(trade, "number", 0.0) or 0.0)
+                real_price = float(getattr(trade, "real_price", 0.0) or 0.0)
+                cash_balance = float(getattr(trade, "cash", cash_balance))
+                if business_name in ("BUY", "BUSINESS_BUY"):
+                    shares += number
+                elif business_name in ("SELL", "BUSINESS_SELL"):
+                    shares -= number
+                else:
+                    continue
+                notional = abs(real_price * number)
+                if notional > 0:
+                    cumulative_commission += max(
+                        notional * settings["commissionRate"],
+                        settings["minimumCommission"],
+                    )
+
+            close = close_by_market_date.get(_market_date_key(end_date))
+            if close is None or shares < -1e-8:
+                return float("nan")
+            return cash_balance + max(0.0, shares) * close - cumulative_commission
+
         print("HIKYUU_WF_STAGE:before_selector", flush=True)
-        selector = SE_MaxFundsOptimal()
+        selector = crtSEOptimal(evaluate_training_candidate)
         print("HIKYUU_WF_STAGE:selector_constructed", flush=True)
-        selector.set_param("trace", False)
         print("HIKYUU_WF_STAGE:before_walkforward_constructor", flush=True)
         walkforward = SYS_WalkForward(
             candidate_systems,
@@ -337,8 +371,8 @@ def run_hikyuu_walkforward(payload: dict, config: dict | None = None) -> dict:
             "datasetDigest": dataset_digest,
             "researchOnly": True,
             "selection": {
-                "selector": "SE_MaxFundsOptimal",
-                "rankingMetric": "Current Total Assets",
+                "selector": "crtSEOptimal",
+                "rankingMetric": "Training-end account equity net of estimated commission",
                 "candidateGrid": settings["candidates"],
                 "selectedCandidateIds": selected_ids,
                 "windows": selection_windows,
@@ -377,7 +411,7 @@ def run_hikyuu_walkforward(payload: dict, config: dict | None = None) -> dict:
                 "trades": trade_records,
             },
             "limitations": [
-                "This is Hikyuu's native rolling train/test SYS_WalkForward selector (SE_MaxFundsOptimal); candidate selection uses only each trailing training window and ranks on training-window ending account total assets.",
+                "This is Hikyuu's native rolling train/test SYS_WalkForward selector (crtSEOptimal); candidate selection uses only each trailing training window and ranks on training-window ending account equity (cash plus marked long shares minus estimated commission). The documented Python evaluation callback acquires the GIL, so selector evaluations are serialized.",
                 "Candidate systems are long-only EMA crossover baselines, not a port of the Stock Bot's Trullas/TTM/EMA-pullback entry logic.",
                 "Hikyuu executes through native TC_Zero to keep parallel selector workers free of Python callbacks. Estimated commissions (rate plus per-trade minimum) are deducted from the realized OOS NAV by fill date after the native run; they do not affect native order-feasibility checks. US regulatory/exchange fees, borrow costs, dividends and tax are not modelled.",
                 "The Alpaca data adapter supplies no dollar turnover; Hikyuu amount remains a zero placeholder and amount-based indicators are excluded.",
