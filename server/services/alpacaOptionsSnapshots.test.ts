@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createAlpacaService, AlpacaApiError, validateOrderRequest } from './alpaca.ts';
+import { createAlpacaService, AlpacaApiError, validateOrderRequest, type OrderSubmissionLifecycleHooks } from './alpaca.ts';
 
 const env = {
   APCA_API_KEY_ID: 'paper-key',
@@ -43,7 +43,7 @@ function createSubmitOrderFixture(input: {
     equity: 100_000,
   }));
   const counts = { brokerPosts: 0, optionSnapshotRequests: 0, events: [] as string[] };
-  const service = createAlpacaService({
+  const rawService = createAlpacaService({
     env: { ...env, APCA_API_BASE_URL: 'https://paper-api.alpaca.markets' },
     now: () => now,
     fetchImpl: async (request, init) => {
@@ -113,8 +113,72 @@ function createSubmitOrderFixture(input: {
       throw new Error(`Unexpected fixture request: ${method} ${url}`);
     },
   });
-  return { service, counts };
+  let fencingToken = 0;
+  let activeLease: { clientOrderId: string; fencingToken: number } | null = null;
+  const reservations = new Map<string, any>();
+  const defaultLifecycle: OrderSubmissionLifecycleHooks = {
+    onAcquireAccountRiskLease: async () => {
+      if (activeLease) return null;
+      fencingToken += 1;
+      activeLease = { clientOrderId: 'fixture-submit', fencingToken };
+      return { fencingToken };
+    },
+    onVerifyAccountRiskLease: async (_accountId, token) =>
+      Boolean(activeLease && activeLease.fencingToken === token),
+    onReleaseAccountRiskLease: async (_accountId, token) => {
+      if (!activeLease || activeLease.fencingToken !== token) return false;
+      activeLease = null;
+      return true;
+    },
+    onListAccountRiskReservations: async () => [...reservations.values()],
+    onReserveAccountRiskReservation: async (reservation) => {
+      if (!activeLease || activeLease.fencingToken !== reservation.fencingToken) return false;
+      reservations.set(reservation.clientOrderId, { ...reservation, status: 'RESERVED' });
+      return true;
+    },
+    onSetAccountRiskReservationStatus: async (input) => {
+      if (!activeLease || activeLease.fencingToken !== input.fencingToken) return false;
+      const current = reservations.get(input.clientOrderId);
+      if (!current) return false;
+      reservations.set(input.clientOrderId, {
+        ...current,
+        status: input.status,
+        ...(input.brokerOrderId ? { brokerOrderId: input.brokerOrderId } : {}),
+      });
+      return true;
+    },
+    onRemoveAccountRiskReservation: async (input) => {
+      if (!activeLease || activeLease.fencingToken !== input.fencingToken) return false;
+      reservations.delete(input.clientOrderId);
+      return true;
+    },
+  };
+  const service = {
+    ...rawService,
+    submitOrder: (request: Parameters<typeof rawService.submitOrder>[0], lifecycle?: OrderSubmissionLifecycleHooks) =>
+      rawService.submitOrder(request, { ...defaultLifecycle, ...lifecycle }),
+  };
+  return { service, rawService, counts, reservations };
 }
+
+test('Alpaca service refuses direct order submission when durable account-risk hooks are omitted', async () => {
+  const fixture = createSubmitOrderFixture({ optionAsk: 5 });
+  await assert.rejects(
+    () => fixture.rawService.submitOrder({
+      symbol: 'AAPL261218C00180000',
+      side: 'buy',
+      qty: 1,
+      type: 'market',
+      time_in_force: 'day',
+      client_order_id: 'missing-risk-hooks-001',
+    }),
+    (error: unknown) => error instanceof AlpacaApiError &&
+      error.status === 503 &&
+      /durable reservation/i.test(error.message),
+  );
+  assert.equal(fixture.counts.brokerPosts, 0);
+  assert.equal(fixture.reservations.size, 0);
+});
 
 test('account risk lease encloses the fresh risk snapshot and broker POST', async () => {
   const fixture = createSubmitOrderFixture({ optionAsk: 5 });
