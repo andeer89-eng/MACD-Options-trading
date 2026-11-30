@@ -831,7 +831,7 @@ export function createExecutionLedger(options: ExecutionLedgerOptions) {
     const clientOrderId = String(input.clientOrderId || '').trim();
     const symbol = String(input.symbol || '').trim().toUpperCase();
     if (!/^[A-Za-z0-9_-]{1,48}$/.test(clientOrderId) ||
-        !/^[A-Z][A-Z0-9.\\-]{0,20}$/.test(symbol) && !/^[A-Z]{1,6}\\d{6}[CP]\\d{8}$/.test(symbol) ||
+        !/^[A-Z][A-Z0-9.\-]{0,20}$/.test(symbol) && !/^[A-Z]{1,6}\d{6}[CP]\d{8}$/.test(symbol) ||
         !Number.isInteger(input.fencingToken) || input.fencingToken < 1 ||
         !['buy', 'sell'].includes(input.side) ||
         !Number.isFinite(input.qty) || input.qty <= 0 ||
