@@ -103,7 +103,7 @@ def research_dataset_digest(symbol, source, bars):
             f"{close:.12f}",
             f"{volume:.12f}",
         ]))
-    return hashlib.sha256("\\n".join(lines).encode("utf-8")).hexdigest()
+    return hashlib.sha256("\n".join(lines).encode("utf-8")).hexdigest()
 
 
 def export_csv(source: Path, destination: Path):
