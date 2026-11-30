@@ -1165,7 +1165,7 @@ export function createAlpacaService(options: AlpacaServiceOptions = {}) {
       const remainingQty = Math.max(0, toNum(o?.qty) - toNum(o?.filled_qty));
       const limitPrice = toNullableNum(o?.limit_price);
       const stopPrice = toNullableNum(o?.stop_price);
-      const isEquity = assetClass === 'us_equity' || /^[A-Z][A-Z0-9.\\-]{0,9}$/.test(symbol);
+      const isEquity = assetClass === 'us_equity' || /^[A-Z][A-Z0-9.\-]{0,9}$/.test(symbol);
       const isOptionOrder = assetClass === 'us_option' || isOccOptionSymbol(symbol);
       const heldPositionForOrder = positions.find((p) => p.symbol === symbol);
       const heldSideForOrder = String(heldPositionForOrder?.side ||
