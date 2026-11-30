@@ -1,0 +1,39 @@
+name: Hikyuu native validation
+
+on:
+  pull_request:
+    paths:
+      - "tools/hikyuu/**"
+      - "docs/hikyuu-stock-research.md"
+      - ".github/workflows/hikyuu-native-validation.yml"
+  push:
+    branches: [main]
+    paths:
+      - "tools/hikyuu/**"
+      - "docs/hikyuu-stock-research.md"
+      - ".github/workflows/hikyuu-native-validation.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  native:
+    name: Hikyuu 3.0.0 native smoke tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: tools/hikyuu/requirements.txt
+      - name: Install Hikyuu native runtime
+        run: python -m pip install -r tools/hikyuu/requirements.txt
+      - name: Run bridge and runner unit tests
+        run: python -m unittest discover -s tools/hikyuu -p 'test_*.py' -v
+      - name: Run native Hikyuu engine smoke test
+        run: python -m unittest tools.hikyuu.test_engine_integration -v
