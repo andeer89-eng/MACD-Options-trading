@@ -80,6 +80,18 @@ function baselineAtOrBefore(points: PortfolioEquityPoint[], cutoffMs: number): n
   return eligible.length ? finitePositive(eligible[0].equity) : null;
 }
 
+function highWaterMarkSince(
+  points: PortfolioEquityPoint[],
+  cutoffMs: number,
+  baseline: number,
+): number {
+  const inWindow = points
+    .filter((point) => Number.isFinite(point.timestamp) && point.timestamp * 1000 >= cutoffMs)
+    .map((point) => finitePositive(point.equity))
+    .filter((equity): equity is number => equity !== null);
+  return Math.max(baseline, ...inWindow);
+}
+
 function parseShortPutCollateral(position: PortfolioRiskPosition): number {
   const symbol = String(position.symbol || '').toUpperCase();
   const match = symbol.match(/^[A-Z]{1,6}(\d{6})P(\d{8})$/);
@@ -125,13 +137,24 @@ export function evaluatePortfolioRisk(params: {
   }
 
   const history = Array.isArray(params.equityHistory) ? params.equityHistory : [];
-  const weekBaseline = baselineAtOrBefore(history, now.getTime() - 7 * 86_400_000);
-  const monthBaseline = baselineAtOrBefore(history, now.getTime() - 30 * 86_400_000);
-  const weeklyDrawdownPct = weekBaseline && equity > 0
-    ? Number((Math.max(0, (weekBaseline - equity) / weekBaseline) * 100).toFixed(2))
+  const weekCutoffMs = now.getTime() - 7 * 86_400_000;
+  const monthCutoffMs = now.getTime() - 30 * 86_400_000;
+  const weekBaseline = baselineAtOrBefore(history, weekCutoffMs);
+  const monthBaseline = baselineAtOrBefore(history, monthCutoffMs);
+  // Loss limits are peak-to-trough drawdowns within each rolling window.
+  // The baseline keeps the opening equity anchor; every in-window observation
+  // can raise the high-water mark used to measure the current retracement.
+  const weeklyHighWaterMark = weekBaseline === null
+    ? null
+    : highWaterMarkSince(history, weekCutoffMs, weekBaseline);
+  const monthlyHighWaterMark = monthBaseline === null
+    ? null
+    : highWaterMarkSince(history, monthCutoffMs, monthBaseline);
+  const weeklyDrawdownPct = weeklyHighWaterMark !== null && equity > 0
+    ? Number((Math.max(0, (weeklyHighWaterMark - equity) / weeklyHighWaterMark) * 100).toFixed(2))
     : null;
-  const monthlyDrawdownPct = monthBaseline && equity > 0
-    ? Number((Math.max(0, (monthBaseline - equity) / monthBaseline) * 100).toFixed(2))
+  const monthlyDrawdownPct = monthlyHighWaterMark !== null && equity > 0
+    ? Number((Math.max(0, (monthlyHighWaterMark - equity) / monthlyHighWaterMark) * 100).toFixed(2))
     : null;
 
   if (weeklyDrawdownPct === null) reasons.push('Weekly equity baseline unavailable; fail-closed for new entries.');
