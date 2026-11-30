@@ -76,17 +76,37 @@ python -m tools.hikyuu.run_engine input.json indicators.json
 The runner accepts only a complete Paper-mode IEX daily dataset with
 `adjustment=all`, explicit UTC timestamps and source-range metadata. It imports
 the data into a temporary external Hikyuu `Stock` and calculates EMA(12),
-EMA(26), and MACD from the daily close series. Its SHA-256 digest covers both
+EMA(26), MACD, RSI(14), and ATR(14) from the daily bar series. Its SHA-256 digest covers both
 the normalized bars and their data-source provenance. The Stock is removed from
 Hikyuu's process-wide `StockManager` when the run finishes.
 
-The current Alpaca daily-bar adapter does not provide dollar turnover. The
+Hikyuu ATR uses simple averaging of True Range (TDX convention), whereas the Stock Bot's ATR uses Wilder smoothing; the runner labels its result `atr_sma14` so the two are not mistaken for equivalent calculations. The current Alpaca daily-bar adapter does not provide dollar turnover. The
 runner therefore sets Hikyuu's `amount` field to zero as an explicit placeholder
 and labels that limitation in its output. Do not use amount/turnover-based
 indicators or strategies until turnover is supplied by the data adapter.
 The runner creates no trading signals, orders, or positions. Intraday bars are
 not supported by this first runner.
  
+
+## Stock Bot indicator parity report
+
+After running `tools.hikyuu.run_engine`, pass the original normalized Alpaca
+bars and the complete Hikyuu JSON output to
+`compareHikyuuIndicators` in
+`server/services/hikyuuIndicatorParity.ts`. It validates engine/source
+provenance, aligns rows on the New York trading date, and compares EMA(12/26),
+MACD line/signal/histogram, RSI(14), and ATR(14) against the existing
+`calculateIndicators` implementation from the Stock Bot.
+
+The report excludes the first 35 bars by default and emits mean absolute error,
+root mean squared error, and maximum absolute error for each field. It is
+strictly diagnostic: there are no automatic pass thresholds and
+`promotionEligible` is always false. EMA/MACD/RSI still need convention-specific
+review before a strict parity threshold is meaningful. ATR is deliberately
+marked non-comparable because Hikyuu uses SMA(True Range), while Stock Bot uses
+Wilder smoothing. The report carries the Hikyuu dataset digest so downstream
+research records can identify the exact input dataset.
+
 ## Validation status
 
 The runner targets the published Hikyuu 3.0.0 core package (3.0.2 is the separate optional plugin package). A dedicated native integration workflow installs Hikyuu on Ubuntu 24.04 / Python 3.12 and exercises the external-Stock API against synthetic daily bars. This verifies the actual native API path, not historical Alpaca data entitlements or indicator parity with the TypeScript Stock Bot. A separate data-parity run is still required before research results are treated as validated. No Hikyuu result is eligible

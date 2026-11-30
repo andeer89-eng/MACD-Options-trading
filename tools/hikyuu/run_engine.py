@@ -6,7 +6,6 @@ Hikyuu singleton and never initializes a broker, reads credentials, or trades.
 from __future__ import annotations
 
 import argparse
-import hashlib
 import importlib.metadata
 import json
 import math
@@ -16,7 +15,7 @@ from zoneinfo import ZoneInfo
 
 import pandas as pd
 
-from .bridge import validate_research_payload
+from .bridge import validate_research_payload, research_dataset_digest
 
 US_EQUITY_TZ = ZoneInfo("America/New_York")
 
@@ -101,15 +100,7 @@ def run_hikyuu(payload: dict) -> dict:
             "complete": True,
             "amountSemantics": "zero_placeholder_not_supplied_by_daily_bars_adapter",
         }
-        digest_document = {
-            "schema": "alpaca-daily-bars-v1",
-            "symbol": symbol,
-            "source": source,
-            "bars": [[ts, o, h, low, c, volume] for ts, o, h, low, c, volume in bars],
-        }
-        digest_input = json.dumps(
-            digest_document, sort_keys=True, separators=(",", ":"), allow_nan=False,
-        ).encode()
+        dataset_digest = research_dataset_digest(symbol, source, bars)
         return {
             "engine": "hikyuu",
             "engineVersion": importlib.metadata.version("hikyuu"),
@@ -117,7 +108,7 @@ def run_hikyuu(payload: dict) -> dict:
             "timeframe": "1d",
             "timezone": "America/New_York",
             "source": source,
-            "datasetDigest": hashlib.sha256(digest_input).hexdigest(),
+            "datasetDigest": dataset_digest,
             "bars": len(bars),
             "indicatorRows": rows,
             "last": rows[-1] if rows else None,
