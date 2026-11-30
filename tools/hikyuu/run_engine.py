@@ -15,7 +15,7 @@ from zoneinfo import ZoneInfo
 
 import pandas as pd
 
-from .bridge import normalize_bars
+from .bridge import validate_research_payload
 
 US_EQUITY_TZ = ZoneInfo("America/New_York")
 
@@ -40,7 +40,7 @@ def run_hikyuu(payload: dict) -> dict:
     symbol = str(payload.get("symbol", "")).upper()
     if not symbol or not symbol.replace(".", "").replace("-", "").isalnum():
         raise ValueError("HIKYUU_INVALID_SYMBOL")
-    bars = normalize_bars(payload.get("bars"))
+    bars = validate_research_payload(payload)
 
     # Hikyuu's DataFrame importer expects naive market-local Datetime values.
     records = []
@@ -77,9 +77,27 @@ def run_hikyuu(payload: dict) -> dict:
                 row["datetime"] = value.isoformat()
             row["symbol"] = symbol
 
+        source = {
+            "provider": "alpaca",
+            "mode": "PAPER",
+            "timeframe": payload["timeframe"],
+            "feed": payload["feed"],
+            "adjustment": payload["adjustment"],
+            "timezone": payload["timezone"],
+            "start": payload["start"],
+            "end": payload["end"],
+            "fetchedAt": payload["fetchedAt"],
+            "complete": True,
+            "amountSemantics": "zero_placeholder_not_supplied_by_daily_bars_adapter",
+        }
+        digest_document = {
+            "schema": "alpaca-daily-bars-v1",
+            "symbol": symbol,
+            "source": source,
+            "bars": [[ts, o, h, low, c, volume] for ts, o, h, low, c, volume in bars],
+        }
         digest_input = json.dumps(
-            [[ts, o, h, low, c, volume] for ts, o, h, low, c, volume in bars],
-            separators=(",", ":"), allow_nan=False,
+            digest_document, sort_keys=True, separators=(",", ":"), allow_nan=False,
         ).encode()
         return {
             "engine": "hikyuu",
@@ -87,6 +105,7 @@ def run_hikyuu(payload: dict) -> dict:
             "symbol": symbol,
             "timeframe": "1d",
             "timezone": "America/New_York",
+            "source": source,
             "datasetDigest": hashlib.sha256(digest_input).hexdigest(),
             "bars": len(bars),
             "indicatorRows": rows,
