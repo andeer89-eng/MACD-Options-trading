@@ -1293,12 +1293,6 @@ export function createAlpacaService(options: AlpacaServiceOptions = {}) {
       if (!orderRisk.allowed) throw new AlpacaApiError(409, orderRisk.reason || 'Short-put per-trade loss limit exceeded.');
     }
 
-    // Verify the fencing token immediately before the external side effect.
-    if (accountRiskLease && lifecycle.onVerifyAccountRiskLease &&
-        !(await lifecycle.onVerifyAccountRiskLease(riskAccountId, accountRiskLease.fencingToken))) {
-      throw new AlpacaApiError(409, 'Account-level risk lease expired or was superseded before broker submission.');
-    }
-
     // Persist approval and reserve the full incremental risk before any broker side effect.
     await lifecycle.onRiskApproved?.();
     if (accountRiskLease && lifecycle.onReserveAccountRiskReservation &&
@@ -1326,6 +1320,13 @@ export function createAlpacaService(options: AlpacaServiceOptions = {}) {
       accountRiskReservationCreated = true;
     }
     await lifecycle.onSubmissionPending?.();
+
+    // Re-check the fencing token after all Firestore writes and immediately
+    // before POST. An expired/superseded lease can never submit a stale risk decision.
+    if (accountRiskLease && lifecycle.onVerifyAccountRiskLease &&
+        !(await lifecycle.onVerifyAccountRiskLease(riskAccountId, accountRiskLease.fencingToken))) {
+      throw new AlpacaApiError(409, 'Account-level risk lease expired or was superseded before broker submission.');
+    }
 
     let order: any;
     try {
