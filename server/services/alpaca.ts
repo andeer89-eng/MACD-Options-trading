@@ -910,6 +910,16 @@ export function createAlpacaService(options: AlpacaServiceOptions = {}) {
       throw new AlpacaApiError(503, 'Alpaca Paper credentials are unavailable for historical research data.');
     }
 
+    const newYorkDate = (timestamp: number) => new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'America/New_York',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).format(timestamp);
+    if (newYorkDate(endMs) >= newYorkDate(now())) {
+      throw new AlpacaApiError(400, 'Historical daily research range must end before the current New York calendar day to avoid partial bars.');
+    }
+
     const bars: AlpacaHistoricalEquityBar[] = [];
     const seenTimestamps = new Set<number>();
     let pageToken = '';
