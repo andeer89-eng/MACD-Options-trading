@@ -5,6 +5,7 @@
  * It reports drift only. It never approves/promotes a strategy or changes
  * execution decisions.
  */
+import { createHash } from 'node:crypto';
 import {
   calculateIndicators,
   type Candle,
@@ -66,6 +67,53 @@ function marketDate(timestampMs: number): string {
   return `${part('year')}-${part('month')}-${part('day')}`;
 }
 
+/** Must match tools/hikyuu/bridge.py research_dataset_digest byte-for-byte. */
+export function computeHikyuuResearchDatasetDigest(input: {
+  symbol: string;
+  bars: unknown;
+  source: Record<string, unknown>;
+}): string {
+  const symbol = input.symbol.trim().toUpperCase();
+  const bars = normalizeHikyuuBars(input.bars);
+  const source = input.source;
+  const stringKeys = [
+    'provider', 'mode', 'timeframe', 'feed', 'adjustment', 'timezone',
+    'start', 'end', 'fetchedAt', 'amountSemantics',
+  ];
+  if (source.complete !== true || stringKeys.some((key) =>
+    typeof source[key] !== 'string' || !(source[key] as string).length
+  )) {
+    throw new Error('HIKYUU_PARITY_INVALID_DIGEST_PROVENANCE');
+  }
+  const header = [
+    'HIKYUU_ALPACA_DAILY_BARS_V1',
+    symbol,
+    source.provider,
+    source.mode,
+    source.timeframe,
+    source.feed,
+    source.adjustment,
+    source.timezone,
+    source.start,
+    source.end,
+    source.fetchedAt,
+    'true',
+    source.amountSemantics,
+  ].join('|');
+  const lines = [
+    header,
+    ...bars.map((bar) => [
+      String(bar.timestampMs),
+      bar.open.toFixed(12),
+      bar.high.toFixed(12),
+      bar.low.toFixed(12),
+      bar.close.toFixed(12),
+      bar.volume.toFixed(12),
+    ].join('|')),
+  ];
+  return createHash('sha256').update(lines.join('\n'), 'utf8').digest('hex');
+}
+
 function finiteField(row: NativeIndicatorRow, field: string): number | null {
   const value = row[field];
   return typeof value === 'number' && Number.isFinite(value) ? value : null;
@@ -97,6 +145,7 @@ function validateEngineOutput(value: unknown, symbol: string): {
   engineVersion: string;
   datasetDigest: string;
   rows: unknown[];
+  source: Record<string, unknown>;
 } {
   if (!value || typeof value !== 'object' || Array.isArray(value)) {
     throw new Error('HIKYUU_PARITY_INVALID_ENGINE_OUTPUT');
@@ -112,6 +161,7 @@ function validateEngineOutput(value: unknown, symbol: string): {
       source.timezone !== 'UTC' || source.complete !== true ||
       typeof source.start !== 'string' || typeof source.end !== 'string' ||
       typeof source.fetchedAt !== 'string' ||
+      typeof source.amountSemantics !== 'string' ||
       !Array.isArray(output.indicatorRows)) {
     throw new Error('HIKYUU_PARITY_INVALID_ENGINE_PROVENANCE');
   }
@@ -119,6 +169,7 @@ function validateEngineOutput(value: unknown, symbol: string): {
     engineVersion: output.engineVersion,
     datasetDigest: output.datasetDigest,
     rows: output.indicatorRows,
+    source,
   };
 }
 
@@ -145,6 +196,8 @@ export function compareHikyuuIndicators(input: {
   const engine = validateEngineOutput(input.engineOutput, symbol);
   const outputBars = (input.engineOutput as Record<string, unknown>).bars;
   if (outputBars !== bars.length) throw new Error('HIKYUU_PARITY_DATASET_BAR_COUNT_MISMATCH');
+  const expectedDigest = computeHikyuuResearchDatasetDigest({ symbol, bars, source: engine.source });
+  if (expectedDigest !== engine.datasetDigest) throw new Error('HIKYUU_PARITY_DATASET_DIGEST_MISMATCH');
 
   const candles: Candle[] = bars.map((bar: HikyuuBar) => ({
     timestamp: bar.timestampMs,
