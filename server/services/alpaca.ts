@@ -171,6 +171,9 @@ export interface AlpacaOrderRequestInput {
 }
 
 export interface OrderSubmissionLifecycleHooks {
+  onAcquireAccountRiskLease?: (accountId: string) => Promise<{ fencingToken: number } | null>;
+  onVerifyAccountRiskLease?: (accountId: string, fencingToken: number) => Promise<boolean>;
+  onReleaseAccountRiskLease?: (accountId: string, fencingToken: number) => Promise<boolean>;
   onRiskApproved?: () => Promise<unknown> | unknown;
   onSubmissionPending?: () => Promise<unknown> | unknown;
 }
@@ -989,14 +992,45 @@ export function createAlpacaService(options: AlpacaServiceOptions = {}) {
       return { order: previouslySubmitted, mode: 'PAPER' as const, isOption: validated.isOption, idempotentReplay: true };
     }
 
-    // The browser risk gate is advisory. Rebuild a fresh broker snapshot for every opening order.
-    const isShortPutSell = validated.isOption && validated.payload.side === 'sell' && /P\d{8}$/.test(validated.payload.symbol);
-    const [rawAccount, rawPositions, openOrderHistory, rawHistory] = await Promise.all([
-      alpacaRequest<any>('/v2/account'),
-      alpacaRequest<any[]>('/v2/positions'),
-      fetchAllOrders('open'),
-      alpacaRequest<any>('/v2/account/portfolio/history?period=1A&timeframe=1D&intraday_reporting=extended_hours'),
-    ]);
+    // Resolve the broker account identity first, then acquire a persistent
+    // account-scoped lease before taking the risk snapshot. Manual and bot
+    // orders share the same Firestore CAS/fencing boundary.
+    const initialAccount = await alpacaRequest<any>('/v2/account');
+    const riskAccountId = String(initialAccount?.id || '').trim();
+    if (!riskAccountId) {
+      throw new AlpacaApiError(503, 'Alpaca account identity is unavailable; account-level risk serialization cannot be established.');
+    }
+    const leaseHooksConfigured = Boolean(
+      lifecycle.onAcquireAccountRiskLease ||
+      lifecycle.onVerifyAccountRiskLease ||
+      lifecycle.onReleaseAccountRiskLease
+    );
+    let accountRiskLease: { fencingToken: number } | null = null;
+    if (leaseHooksConfigured) {
+      if (!lifecycle.onAcquireAccountRiskLease ||
+          !lifecycle.onVerifyAccountRiskLease ||
+          !lifecycle.onReleaseAccountRiskLease) {
+        throw new AlpacaApiError(503, 'Account-level risk lease hooks are incomplete; order submission is disabled.');
+      }
+      accountRiskLease = await lifecycle.onAcquireAccountRiskLease(riskAccountId);
+      if (!accountRiskLease) {
+        throw new AlpacaApiError(409, 'Another order is currently evaluating or submitting risk for this Alpaca account. Retry after that order is reconciled.');
+      }
+    }
+
+    try {
+      // The browser risk gate is advisory. Rebuild a fresh broker snapshot
+      // only after the account-level lease has been acquired.
+      const isShortPutSell = validated.isOption && validated.payload.side === 'sell' && /P\d{8}$/.test(validated.payload.symbol);
+      const [rawAccount, rawPositions, openOrderHistory, rawHistory] = await Promise.all([
+        alpacaRequest<any>('/v2/account'),
+        alpacaRequest<any[]>('/v2/positions'),
+        fetchAllOrders('open'),
+        alpacaRequest<any>('/v2/account/portfolio/history?period=1A&timeframe=1D&intraday_reporting=extended_hours'),
+      ]);
+      if (String(rawAccount?.id || '').trim() !== riskAccountId) {
+        throw new AlpacaApiError(409, 'Alpaca account identity changed while evaluating risk; order submission was blocked.');
+      }
     if (!openOrderHistory.complete) {
       throw new AlpacaApiError(503, 'Open-order risk snapshot is incomplete; new entries are disabled until the full working-order set can be verified.');
     }
@@ -1183,6 +1217,12 @@ export function createAlpacaService(options: AlpacaServiceOptions = {}) {
       if (!orderRisk.allowed) throw new AlpacaApiError(409, orderRisk.reason || 'Short-put per-trade loss limit exceeded.');
     }
 
+    // Verify the fencing token immediately before the external side effect.
+    if (accountRiskLease && lifecycle.onVerifyAccountRiskLease &&
+        !(await lifecycle.onVerifyAccountRiskLease(riskAccountId, accountRiskLease.fencingToken))) {
+      throw new AlpacaApiError(409, 'Account-level risk lease expired or was superseded before broker submission.');
+    }
+
     // Persist risk approval and submission intent before the external broker side effect.
     await lifecycle.onRiskApproved?.();
     await lifecycle.onSubmissionPending?.();
@@ -1228,6 +1268,14 @@ export function createAlpacaService(options: AlpacaServiceOptions = {}) {
       isOption: validated.isOption,
       idempotentReplay: false,
     };
+    } finally {
+      if (accountRiskLease && lifecycle.onReleaseAccountRiskLease) {
+        const released = await lifecycle.onReleaseAccountRiskLease(riskAccountId, accountRiskLease.fencingToken);
+        if (!released) {
+          throw new AlpacaApiError(503, 'Account-level risk lease could not be safely released; new orders remain blocked until the lease expires.');
+        }
+      }
+    }
   }
 
   async function closePosition(
