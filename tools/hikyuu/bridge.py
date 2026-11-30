@@ -7,6 +7,7 @@ America/New_York (including EST/EDT) before writing it.
 from __future__ import annotations
 import argparse
 import csv
+import hashlib
 import json
 import math
 from datetime import datetime
@@ -63,6 +64,46 @@ def validate_research_payload(payload):
         if (local_dt.hour, local_dt.minute, local_dt.second, local_dt.microsecond) != (0, 0, 0, 0):
             raise ValueError("HIKYUU_NON_DAILY_MARKET_TIMESTAMP")
     return bars
+
+
+def research_dataset_digest(symbol, source, bars):
+    """Stable cross-language digest for Alpaca daily bars plus source provenance."""
+    required_strings = (
+        "provider", "mode", "timeframe", "feed", "adjustment", "timezone",
+        "start", "end", "fetchedAt", "amountSemantics",
+    )
+    if not isinstance(symbol, str) or not symbol:
+        raise ValueError("HIKYUU_INVALID_DIGEST_SYMBOL")
+    if not isinstance(source, dict) or source.get("complete") is not True:
+        raise ValueError("HIKYUU_INVALID_DIGEST_PROVENANCE")
+    if any(not isinstance(source.get(key), str) or not source[key] for key in required_strings):
+        raise ValueError("HIKYUU_INVALID_DIGEST_PROVENANCE")
+    header = [
+        "HIKYUU_ALPACA_DAILY_BARS_V1",
+        symbol,
+        source["provider"],
+        source["mode"],
+        source["timeframe"],
+        source["feed"],
+        source["adjustment"],
+        source["timezone"],
+        source["start"],
+        source["end"],
+        source["fetchedAt"],
+        "true",
+        source["amountSemantics"],
+    ]
+    lines = ["|".join(header)]
+    for ts, o, high, low, close, volume in bars:
+        lines.append("|".join([
+            str(ts),
+            f"{o:.12f}",
+            f"{high:.12f}",
+            f"{low:.12f}",
+            f"{close:.12f}",
+            f"{volume:.12f}",
+        ]))
+    return hashlib.sha256("\\n".join(lines).encode("utf-8")).hexdigest()
 
 
 def export_csv(source: Path, destination: Path):
