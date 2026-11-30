@@ -1,7 +1,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { calculateIndicators, type Candle } from '../../src/utils/trullasStrategy.ts';
-import { compareHikyuuIndicators } from './hikyuuIndicatorParity.ts';
+import { compareHikyuuIndicators, computeHikyuuResearchDatasetDigest } from './hikyuuIndicatorParity.ts';
 
 function marketDate(timestampMs: number): string {
   const parts = new Intl.DateTimeFormat('en-US', {
@@ -65,7 +65,7 @@ function buildParityFixture(count = 45) {
     symbol: 'SPY',
     timeframe: '1d',
     researchOnly: true,
-    datasetDigest: 'a'.repeat(64),
+    datasetDigest: '',
     source: {
       provider: 'alpaca',
       mode: 'PAPER',
@@ -81,6 +81,7 @@ function buildParityFixture(count = 45) {
     bars: bars.length,
     indicatorRows,
   };
+  engineOutput.datasetDigest = computeHikyuuResearchDatasetDigest({ symbol: 'SPY', bars, source: engineOutput.source });
   return { bars, engineOutput };
 }
 
@@ -128,9 +129,9 @@ describe('Hikyuu indicator parity diagnostics', () => {
     assert.throws(() => compareHikyuuIndicators({
       symbol: 'SPY',
       bars: fixture.bars,
-      engineOutput: { ...engine, datasetDigest: 'invalid' },
+      engineOutput: { ...engine, datasetDigest: 'a'.repeat(64) },
       warmupBars: 5,
-    }), /INVALID_ENGINE_PROVENANCE/);
+    }), /DATASET_DIGEST_MISMATCH/);
   });
 
   it('validates warm-up size, source metadata, and input shape', () => {
