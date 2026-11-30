@@ -826,6 +826,7 @@ function runTosStrategyBacktest(
   const ema13 = calculateEMA(closes, 13);
   const ema21 = calculateEMA(closes, 21);
   const ema34 = calculateEMA(closes, 34);
+  const ema50 = calculateEMA(closes, 50);
   const atr14 = calculateATR(candles, 14);
 
   const n = candles.length;
@@ -1159,10 +1160,10 @@ function runTosStrategyBacktest(
         rulesFired = ['TTM_SQUEEZE', 'EMA_13_21_34_STACK', `EXIT_${(config.targetMode || 'tranches').toUpperCase()}`];
       }
     } else if (strategyMode === 'stacked_ema_pullback') {
-      const sma50 = smaAtIndex(closes, i, 50);
-      if (sma50 !== null) {
-        const bullStack = ema8[i] > ema21[i] && ema21[i] > ema34[i] && ema34[i] > sma50;
-        const bearStack = ema8[i] < ema21[i] && ema21[i] < ema34[i] && ema34[i] < sma50;
+      const ema50Value = ema50[i];
+      if (Number.isFinite(ema50Value)) {
+        const bullStack = ema8[i] > ema21[i] && ema21[i] > ema34[i] && ema34[i] > ema50Value;
+        const bearStack = ema8[i] < ema21[i] && ema21[i] < ema34[i] && ema34[i] < ema50Value;
         const touchedBullEma21 = prev.low <= ema21[i - 1] * 1.003 || cur.low <= ema21[i] * 1.003;
         const touchedBearEma21 = prev.high >= ema21[i - 1] * 0.997 || cur.high >= ema21[i] * 0.997;
 
