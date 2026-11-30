@@ -87,6 +87,32 @@ function buildParityFixture(count = 45) {
 }
 
 describe('Hikyuu indicator parity diagnostics', () => {
+
+  it('matches the Python bridge canonical digest golden vector', () => {
+    const bars = [
+      { timestampMs: 1767330000000, open: 10.1, high: 11.3, low: 9.5, close: 10.7, volume: 100 },
+      { timestampMs: 1767589200000, open: 10.7, high: 12.0, low: 10.1, close: 11.8, volume: 150 },
+    ];
+    const source = {
+      provider: 'alpaca',
+      mode: 'PAPER',
+      timeframe: '1Day',
+      feed: 'iex',
+      adjustment: 'all',
+      timezone: 'UTC',
+      start: '2026-01-01T00:00:00Z',
+      end: '2026-01-06T00:00:00Z',
+      fetchedAt: '2026-01-06T12:00:00Z',
+      complete: true,
+      amountSemantics: 'zero_placeholder_not_supplied_by_daily_bars_adapter',
+    };
+    assert.equal(
+      computeHikyuuResearchDatasetDigest({ symbol: 'SPY', bars, source }),
+      '3652114d2104380bbbc063a4bcef7aaf64fc72fe4a468cdfc2092fb90abcec39',
+    );
+  });
+
+
   it('aligns daily rows by New York session date and reports indicator drift', () => {
     const fixture = buildParityFixture();
     const report = compareHikyuuIndicators({
