@@ -34,6 +34,21 @@ export interface ExecutionLedgerEvent {
   entryHash: string;
 }
 
+export interface AccountRiskReservation {
+  clientOrderId: string;
+  symbol: string;
+  assetClass: 'us_equity' | 'us_option';
+  side: 'buy' | 'sell';
+  qty: number;
+  exposureUsd: number;
+  baselinePositionQty: number;
+  source: 'MANUAL' | 'STOCK_BOT' | 'OPTION_BOT' | string;
+  status: 'RESERVED' | 'SUBMITTED' | 'UNKNOWN';
+  brokerOrderId?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface TrackedExecutionOrder {
   clientOrderId: string;
   brokerOrderId?: string;
@@ -719,6 +734,9 @@ export function createExecutionLedger(options: ExecutionLedgerOptions) {
           update: {
             name: databaseRoot + path,
             fields: fields({
+              // Acquiring the short-lived lock must never overwrite durable
+              // reservations left by earlier broker submissions.
+              ...current,
               accountKey: createHash('sha256').update(String(input.accountId).trim()).digest('hex'),
               clientOrderId,
               fencingToken,
@@ -796,6 +814,244 @@ export function createExecutionLedger(options: ExecutionLedgerOptions) {
       }] }),
     });
     return commit.ok;
+  }
+
+  async function reserveAccountRiskReservation(input: {
+    accountId: string;
+    clientOrderId: string;
+    fencingToken: number;
+    symbol: string;
+    assetClass: 'us_equity' | 'us_option';
+    side: 'buy' | 'sell';
+    qty: number;
+    exposureUsd: number;
+    baselinePositionQty: number;
+    source: 'MANUAL' | 'STOCK_BOT' | 'OPTION_BOT' | string;
+  }): Promise<boolean> {
+    const clientOrderId = String(input.clientOrderId || '').trim();
+    const symbol = String(input.symbol || '').trim().toUpperCase();
+    if (!/^[A-Za-z0-9_-]{1,48}$/.test(clientOrderId) ||
+        !/^[A-Z][A-Z0-9.\-]{0,20}$/.test(symbol) && !/^[A-Z]{1,6}\d{6}[CP]\d{8}$/.test(symbol) ||
+        !Number.isInteger(input.fencingToken) || input.fencingToken < 1 ||
+        !['buy', 'sell'].includes(input.side) ||
+        !Number.isFinite(input.qty) || input.qty <= 0 ||
+        !Number.isFinite(input.exposureUsd) || input.exposureUsd < 0 ||
+        !Number.isFinite(input.baselinePositionQty)) {
+      throw new Error('Invalid account risk reservation parameters.');
+    }
+    const accountKey = createHash('sha256').update(String(input.accountId || '').trim()).digest('hex');
+    const path = accountRiskLeasePath(input.accountId);
+    for (let attempt = 0; attempt < 5; attempt++) {
+      const response = await request(path);
+      if (!response.ok) throw new ExecutionLedgerUnavailableError('Account risk reservation lease could not be read.');
+      const doc = await response.json() as any;
+      const current = fromDocument(doc);
+      if (current.accountKey !== accountKey ||
+          current.clientOrderId !== clientOrderId ||
+          Number(current.fencingToken) !== input.fencingToken ||
+          Number(current.expiresAt || 0) <= now()) {
+        return false;
+      }
+      const reservations = Array.isArray(current.reservations) ? current.reservations as AccountRiskReservation[] : [];
+      const existing = reservations.find(item => item.clientOrderId === clientOrderId);
+      if (existing) {
+        const sameReservation = existing.symbol === symbol &&
+          existing.side === input.side &&
+          Number(existing.qty) === input.qty &&
+          Number(existing.exposureUsd) === input.exposureUsd &&
+          Number(existing.baselinePositionQty) === input.baselinePositionQty;
+        if (!sameReservation) {
+          throw new ExecutionLedgerConflictError('An order client ID is already bound to a different account risk reservation.');
+        }
+        return true;
+      }
+      if (reservations.length >= 250) {
+        throw new ExecutionLedgerUnavailableError('Account risk reservation capacity is exhausted; manual cleanup is required.');
+      }
+      const nowMs = now();
+      const reservation: AccountRiskReservation = {
+        clientOrderId,
+        symbol,
+        assetClass: input.assetClass,
+        side: input.side,
+        qty: input.qty,
+        exposureUsd: Number(input.exposureUsd.toFixed(2)),
+        baselinePositionQty: Number(input.baselinePositionQty.toFixed(6)),
+        source: input.source,
+        status: 'RESERVED',
+        createdAt: new Date(nowMs).toISOString(),
+        updatedAt: new Date(nowMs).toISOString(),
+      };
+      const commit = await request(':commit', {
+        method: 'POST',
+        body: JSON.stringify({ writes: [{
+          update: {
+            name: databaseRoot + path,
+            fields: fields({
+              ...current,
+              reservations: [...reservations, reservation],
+              updatedAt: new Date(nowMs).toISOString(),
+            }),
+          },
+          currentDocument: { updateTime: doc.updateTime },
+        }] }),
+      });
+      if (commit.ok) return true;
+      const errorBody = commit.status === 400
+        ? await commit.clone().json().catch(() => null) as any
+        : null;
+      const isConflict = commit.status === 409 || commit.status === 412 ||
+        errorBody?.error?.status === 'FAILED_PRECONDITION';
+      if (!isConflict) throw new ExecutionLedgerUnavailableError('Account risk reservation could not be persisted.');
+    }
+    return false;
+  }
+
+  async function listAccountRiskReservations(accountId: string): Promise<AccountRiskReservation[]> {
+    const path = accountRiskLeasePath(accountId);
+    const response = await request(path);
+    if (response.status === 404) return [];
+    if (!response.ok) throw new ExecutionLedgerUnavailableError('Account risk reservations could not be read.');
+    const current = fromDocument(await response.json());
+    const reservations = Array.isArray(current.reservations) ? current.reservations : [];
+    return reservations.filter((item: any) =>
+      item && typeof item.clientOrderId === 'string' &&
+      typeof item.symbol === 'string' && Number.isFinite(Number(item.exposureUsd))
+    ) as AccountRiskReservation[];
+  }
+
+  async function setAccountRiskReservationStatus(input: {
+    accountId: string;
+    clientOrderId: string;
+    fencingToken: number;
+    status: 'SUBMITTED' | 'UNKNOWN';
+    brokerOrderId?: string;
+  }): Promise<boolean> {
+    const clientOrderId = String(input.clientOrderId || '').trim();
+    const accountKey = createHash('sha256').update(String(input.accountId || '').trim()).digest('hex');
+    const path = accountRiskLeasePath(input.accountId);
+    for (let attempt = 0; attempt < 5; attempt++) {
+      const response = await request(path);
+      if (!response.ok) return false;
+      const doc = await response.json() as any;
+      const current = fromDocument(doc);
+      if (current.accountKey !== accountKey ||
+          current.clientOrderId !== clientOrderId ||
+          Number(current.fencingToken) !== input.fencingToken ||
+          Number(current.expiresAt || 0) <= now()) return false;
+      const reservations = Array.isArray(current.reservations) ? current.reservations as AccountRiskReservation[] : [];
+      const index = reservations.findIndex(item => item.clientOrderId === clientOrderId);
+      if (index < 0) return false;
+      const nowIso = new Date(now()).toISOString();
+      const nextReservations = reservations.slice();
+      nextReservations[index] = {
+        ...nextReservations[index],
+        status: input.status,
+        ...(input.brokerOrderId ? { brokerOrderId: input.brokerOrderId } : {}),
+        updatedAt: nowIso,
+      };
+      const commit = await request(':commit', {
+        method: 'POST',
+        body: JSON.stringify({ writes: [{
+          update: {
+            name: databaseRoot + path,
+            fields: fields({ ...current, reservations: nextReservations, updatedAt: nowIso }),
+          },
+          currentDocument: { updateTime: doc.updateTime },
+        }] }),
+      });
+      if (commit.ok) return true;
+      const errorBody = commit.status === 400
+        ? await commit.clone().json().catch(() => null) as any
+        : null;
+      if (!(commit.status === 409 || commit.status === 412 || errorBody?.error?.status === 'FAILED_PRECONDITION')) {
+        throw new ExecutionLedgerUnavailableError('Account risk reservation status could not be persisted.');
+      }
+    }
+    return false;
+  }
+
+  async function removeAccountRiskReservationUnderLease(input: {
+    accountId: string;
+    clientOrderId: string;
+    fencingToken: number;
+  }): Promise<boolean> {
+    const clientOrderId = String(input.clientOrderId || '').trim();
+    const accountKey = createHash('sha256').update(String(input.accountId || '').trim()).digest('hex');
+    const path = accountRiskLeasePath(input.accountId);
+    for (let attempt = 0; attempt < 5; attempt++) {
+      const response = await request(path);
+      if (!response.ok) return false;
+      const doc = await response.json() as any;
+      const current = fromDocument(doc);
+      if (current.accountKey !== accountKey ||
+          current.clientOrderId !== clientOrderId ||
+          Number(current.fencingToken) !== input.fencingToken ||
+          Number(current.expiresAt || 0) <= now()) return false;
+      const reservations = Array.isArray(current.reservations) ? current.reservations as AccountRiskReservation[] : [];
+      const nextReservations = reservations.filter(item => item.clientOrderId !== clientOrderId);
+      if (nextReservations.length === reservations.length) return true;
+      const nowIso = new Date(now()).toISOString();
+      const commit = await request(':commit', {
+        method: 'POST',
+        body: JSON.stringify({ writes: [{
+          update: {
+            name: databaseRoot + path,
+            fields: fields({ ...current, reservations: nextReservations, updatedAt: nowIso }),
+          },
+          currentDocument: { updateTime: doc.updateTime },
+        }] }),
+      });
+      if (commit.ok) return true;
+      const errorBody = commit.status === 400
+        ? await commit.clone().json().catch(() => null) as any
+        : null;
+      if (!(commit.status === 409 || commit.status === 412 || errorBody?.error?.status === 'FAILED_PRECONDITION')) {
+        throw new ExecutionLedgerUnavailableError('Account risk reservation could not be removed.');
+      }
+    }
+    return false;
+  }
+
+  async function resolveAccountRiskReservation(input: {
+    accountId: string;
+    clientOrderId: string;
+  }): Promise<boolean> {
+    const clientOrderId = String(input.clientOrderId || '').trim();
+    if (!/^[A-Za-z0-9_-]{1,48}$/.test(clientOrderId)) return false;
+    const path = accountRiskLeasePath(input.accountId);
+    for (let attempt = 0; attempt < 5; attempt++) {
+      const response = await request(path);
+      if (response.status === 404) return false;
+      if (!response.ok) throw new ExecutionLedgerUnavailableError('Account risk reservation could not be resolved.');
+      const doc = await response.json() as any;
+      const current = fromDocument(doc);
+      // A submitter currently owns the account lock. Let its serialized risk
+      // evaluation finish before changing the reservation set.
+      if (Number(current.expiresAt || 0) > now()) return false;
+      const reservations = Array.isArray(current.reservations) ? current.reservations as AccountRiskReservation[] : [];
+      const nextReservations = reservations.filter(item => item.clientOrderId !== clientOrderId);
+      if (nextReservations.length === reservations.length) return true;
+      const nowIso = new Date(now()).toISOString();
+      const commit = await request(':commit', {
+        method: 'POST',
+        body: JSON.stringify({ writes: [{
+          update: {
+            name: databaseRoot + path,
+            fields: fields({ ...current, reservations: nextReservations, updatedAt: nowIso }),
+          },
+          currentDocument: { updateTime: doc.updateTime },
+        }] }),
+      });
+      if (commit.ok) return true;
+      const errorBody = commit.status === 400
+        ? await commit.clone().json().catch(() => null) as any
+        : null;
+      if (!(commit.status === 409 || commit.status === 412 || errorBody?.error?.status === 'FAILED_PRECONDITION')) {
+        throw new ExecutionLedgerUnavailableError('Account risk reservation could not be resolved.');
+      }
+    }
+    return false;
   }
 
   async function tradingCycleLeasePath(ownerId: string, botId: 'STOCK' | 'OPTION'): Promise<string> {
@@ -1695,5 +1951,5 @@ export function createExecutionLedger(options: ExecutionLedgerOptions) {
     return { syncRuns, nextPageToken: body.nextPageToken || null };
   }
 
-  return { recordOptionLifecycleActivities, listOptionLifecycleActivities, listAllOptionLifecycleActivities, listOptionLifecycleSyncRuns, append, readEvents, listTrackedOrders, listTrackedOrdersPage, recordIntegrityAudit, listIntegrityAudits, recordCoverageAudit, listCoverageAudits, backfillTrackedOrderIndex, getTradingControl, setTradingControl, getBotPortfolioState, setBotPortfolioState, recordBotShadowRun, listBotShadowRuns, getBotShadowReplayInputs, acquireAccountRiskLease, isAccountRiskLeaseValid, releaseAccountRiskLease, acquireTradingCycleLease, renewTradingCycleLease, isTradingCycleLeaseValid, releaseTradingCycleLease, acquireReconciliationLease, renewReconciliationLease, releaseReconciliationLease, recordReconciliationRun, listReconciliationRuns, upsertOperationalAlert, resolveOperationalAlert, listOperationalAlerts };
+  return { recordOptionLifecycleActivities, listOptionLifecycleActivities, listAllOptionLifecycleActivities, listOptionLifecycleSyncRuns, append, readEvents, listTrackedOrders, listTrackedOrdersPage, recordIntegrityAudit, listIntegrityAudits, recordCoverageAudit, listCoverageAudits, backfillTrackedOrderIndex, getTradingControl, setTradingControl, getBotPortfolioState, setBotPortfolioState, recordBotShadowRun, listBotShadowRuns, getBotShadowReplayInputs, acquireAccountRiskLease, isAccountRiskLeaseValid, releaseAccountRiskLease, reserveAccountRiskReservation, listAccountRiskReservations, setAccountRiskReservationStatus, removeAccountRiskReservationUnderLease, resolveAccountRiskReservation, acquireTradingCycleLease, renewTradingCycleLease, isTradingCycleLeaseValid, releaseTradingCycleLease, acquireReconciliationLease, renewReconciliationLease, releaseReconciliationLease, recordReconciliationRun, listReconciliationRuns, upsertOperationalAlert, resolveOperationalAlert, listOperationalAlerts };
 }

@@ -35,6 +35,7 @@ test('Alpaca order validation preserves client_order_id verbatim and rejects val
 function createSubmitOrderFixture(input: {
   optionAsk?: number;
   quoteTimestamp?: string;
+  postFailure?: boolean;
 } = {}) {
   const now = Date.now();
   const portfolioHistory = Array.from({ length: 40 }, (_, index) => ({
@@ -97,6 +98,7 @@ function createSubmitOrderFixture(input: {
       }
       if (url.endsWith('/v2/orders') && method === 'POST') {
         counts.events.push('broker-order-post');
+        if (input.postFailure) throw new Error('simulated broker transport timeout');
         counts.brokerPosts++;
         const body = JSON.parse(String(init?.body || '{}'));
         return new Response(JSON.stringify({
@@ -142,6 +144,21 @@ test('account risk lease encloses the fresh risk snapshot and broker POST', asyn
       lifecycleEvents.push('lease-released');
       return true;
     },
+    onListAccountRiskReservations: async () => [],
+    onReserveAccountRiskReservation: async (reservation) => {
+      assert.equal(reservation.clientOrderId, 'leased-option-entry-001');
+      assert.equal(reservation.exposureUsd, 500);
+      lifecycleEvents.push('reservation-created');
+      return true;
+    },
+    onSetAccountRiskReservationStatus: async (input) => {
+      lifecycleEvents.push(`reservation-${input.status.toLowerCase()}`);
+      return true;
+    },
+    onRemoveAccountRiskReservation: async () => {
+      lifecycleEvents.push('reservation-removed');
+      return true;
+    },
     onRiskApproved: () => { lifecycleEvents.push('risk-approved'); },
     onSubmissionPending: () => { lifecycleEvents.push('submission-pending'); },
   });
@@ -155,8 +172,11 @@ test('account risk lease encloses the fresh risk snapshot and broker POST', asyn
   assert.ok(postIndex >= 0);
   assert.ok(fixture.counts.events.some((event, index) =>
     event === 'broker-positions' && index > fixture.counts.events.indexOf('broker-account')));
-  assert.ok(lifecycleEvents.indexOf('lease-verified') < lifecycleEvents.indexOf('risk-approved'));
-  assert.ok(lifecycleEvents.indexOf('submission-pending') < released);
+  assert.ok(lifecycleEvents.indexOf('risk-approved') < lifecycleEvents.indexOf('reservation-created'));
+  assert.ok(lifecycleEvents.indexOf('reservation-created') < lifecycleEvents.indexOf('submission-pending'));
+  assert.ok(lifecycleEvents.indexOf('submission-pending') < lifecycleEvents.indexOf('lease-verified'));
+  assert.ok(lifecycleEvents.indexOf('lease-verified') < lifecycleEvents.indexOf('reservation-submitted'));
+  assert.ok(lifecycleEvents.indexOf('reservation-submitted') < released);
   assert.equal(fixture.counts.brokerPosts, 1);
 });
 
@@ -175,10 +195,90 @@ test('broker submission is blocked when the account risk lease fencing token is 
       onAcquireAccountRiskLease: async () => ({ fencingToken: 2 }),
       onVerifyAccountRiskLease: async () => false,
       onReleaseAccountRiskLease: async () => { released = true; return true; },
+      onListAccountRiskReservations: async () => [],
+      onReserveAccountRiskReservation: async () => true,
+      onSetAccountRiskReservationStatus: async () => true,
+      onRemoveAccountRiskReservation: async () => true,
     }),
     (error: unknown) => error instanceof AlpacaApiError && error.status === 409,
   );
   assert.equal(released, true);
+  assert.equal(fixture.counts.brokerPosts, 0);
+});
+
+test('ambiguous broker POST failure retains the persistent risk reservation as UNKNOWN', async () => {
+  const fixture = createSubmitOrderFixture({ optionAsk: 5, postFailure: true });
+  const statuses: string[] = [];
+  let released = false;
+  await assert.rejects(
+    () => fixture.service.submitOrder({
+      symbol: 'AAPL261218C00180000',
+      side: 'buy',
+      qty: 1,
+      type: 'market',
+      time_in_force: 'day',
+      client_order_id: 'uncertain-option-entry-001',
+    }, {
+      onAcquireAccountRiskLease: async () => ({ fencingToken: 11 }),
+      onVerifyAccountRiskLease: async () => true,
+      onReleaseAccountRiskLease: async () => { released = true; return true; },
+      onListAccountRiskReservations: async () => [],
+      onReserveAccountRiskReservation: async (reservation) => {
+        assert.equal(reservation.exposureUsd, 500);
+        return true;
+      },
+      onSetAccountRiskReservationStatus: async (input) => {
+        statuses.push(input.status);
+        return true;
+      },
+      onRemoveAccountRiskReservation: async () => {
+        throw new Error('UNKNOWN reservations must not be deleted on ambiguous POST outcomes');
+      },
+    }),
+    /simulated broker transport timeout/,
+  );
+  assert.deepEqual(statuses, ['UNKNOWN']);
+  assert.equal(released, true, 'the temporary lock is released while the durable UNKNOWN reservation remains');
+  assert.equal(fixture.counts.brokerPosts, 0);
+});
+
+test('unresolved account risk reservations are included before approving another order', async () => {
+  const fixture = createSubmitOrderFixture({ optionAsk: 5 });
+  let proposedReservationCreated = false;
+  await assert.rejects(
+    () => fixture.service.submitOrder({
+      symbol: 'AAPL261218C00180000',
+      side: 'buy',
+      qty: 1,
+      type: 'market',
+      time_in_force: 'day',
+      client_order_id: 'new-order-under-existing-reservation-001',
+    }, {
+      onAcquireAccountRiskLease: async () => ({ fencingToken: 21 }),
+      onVerifyAccountRiskLease: async () => true,
+      onReleaseAccountRiskLease: async () => true,
+      onListAccountRiskReservations: async () => [{
+        clientOrderId: 'old-unknown-order-0001',
+        symbol: 'MSFT',
+        assetClass: 'us_equity',
+        side: 'buy',
+        qty: 1_500,
+        exposureUsd: 150_000,
+        baselinePositionQty: 0,
+        status: 'UNKNOWN',
+      }],
+      onReserveAccountRiskReservation: async () => {
+        proposedReservationCreated = true;
+        return true;
+      },
+      onSetAccountRiskReservationStatus: async () => true,
+      onRemoveAccountRiskReservation: async () => true,
+    }),
+    (error: unknown) => error instanceof AlpacaApiError &&
+      error.status === 409 &&
+      /gross exposure/i.test(error.message),
+  );
+  assert.equal(proposedReservationCreated, false, 'risk must be evaluated before reserving this new order');
   assert.equal(fixture.counts.brokerPosts, 0);
 });
 

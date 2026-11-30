@@ -89,6 +89,142 @@ describe('Automated execution reconciliation worker', () => {
     assert.equal(raisedAlerts[0].type, 'ORDER_RECONCILIATION_FAILURE');
     assert.equal(raisedAlerts[0].severity, 'WARNING');
   });
+  it('clears a persistent risk reservation only after terminal fills match the broker position delta', async () => {
+    const appended: any[] = [];
+    const resolvedReservations: any[] = [];
+    const reservation = {
+      clientOrderId: 'reserved-entry-1',
+      symbol: 'AAPL',
+      assetClass: 'us_equity',
+      side: 'buy' as const,
+      qty: 2,
+      exposureUsd: 400,
+      baselinePositionQty: 0,
+      status: 'SUBMITTED' as const,
+    };
+    const ledger = {
+      listTrackedOrders: async () => [
+        { clientOrderId: reservation.clientOrderId, brokerOrderId: 'broker-reserved-1', symbol: 'AAPL', status: 'submitted', lastEventType: 'ORDER_SUBMITTED', updatedAt: '2026-11-30T12:00:00Z' },
+      ],
+      append: async (event: any) => { appended.push(event); return { ...event, sequence: appended.length }; },
+      readEvents: async () => [],
+      acquireReconciliationLease: async () => true,
+      renewReconciliationLease: async () => true,
+      releaseReconciliationLease: async () => {},
+      recordReconciliationRun: async () => {},
+      upsertOperationalAlert: async () => {},
+      resolveOperationalAlert: async () => {},
+      listAccountRiskReservations: async () => [reservation],
+      resolveAccountRiskReservation: async (input: any) => { resolvedReservations.push(input); return true; },
+    };
+    const alpaca = {
+      getExecutionSnapshot: async () => ({
+        order: {
+          id: 'broker-reserved-1',
+          client_order_id: reservation.clientOrderId,
+          symbol: 'AAPL',
+          side: 'buy',
+          qty: '2',
+          filled_qty: '2',
+          status: 'filled',
+          submitted_at: '2026-11-30T12:00:00.000Z',
+          filled_at: '2026-11-30T12:01:00.000Z',
+        },
+        fills: [
+          { id: 'fill-reserved-1', order_id: 'broker-reserved-1', side: 'buy', qty: '2', price: '200', transaction_time: '2026-11-30T12:01:00.000Z' },
+        ],
+        fillHistoryComplete: true,
+      }),
+      getOverview: async () => ({
+        account: { id: 'paper-account-reservation-1' },
+        orderHistoryComplete: true,
+        fillHistoryComplete: true,
+        orders: [{
+          id: 'broker-reserved-1',
+          client_order_id: reservation.clientOrderId,
+          symbol: 'AAPL',
+          status: 'filled',
+          filled_qty: 2,
+        }],
+        positions: [{ symbol: 'AAPL', side: 'long', qty: 2 }],
+      }),
+    };
+    const worker = createExecutionReconciliationWorker({ alpaca: alpaca as any, ledger: ledger as any });
+    const result = await worker.runOnce();
+    assert.equal(result.reconciled, 1);
+    assert.equal(result.failed, 0);
+    assert.deepEqual(resolvedReservations, [{
+      accountId: 'paper-account-reservation-1',
+      clientOrderId: reservation.clientOrderId,
+    }]);
+  });
+
+  it('retains a risk reservation when the terminal broker order is not yet reflected in positions', async () => {
+    const resolvedReservations: any[] = [];
+    const reservation = {
+      clientOrderId: 'reserved-entry-stale-position',
+      symbol: 'MSFT',
+      assetClass: 'us_equity',
+      side: 'buy' as const,
+      qty: 2,
+      exposureUsd: 800,
+      baselinePositionQty: 0,
+      status: 'UNKNOWN' as const,
+    };
+    const ledger = {
+      listTrackedOrders: async () => [
+        { clientOrderId: reservation.clientOrderId, brokerOrderId: 'broker-reserved-stale', symbol: 'MSFT', status: 'submitted', lastEventType: 'ORDER_SUBMITTED', updatedAt: '2026-11-30T12:00:00Z' },
+      ],
+      append: async (event: any) => event,
+      readEvents: async () => [],
+      acquireReconciliationLease: async () => true,
+      renewReconciliationLease: async () => true,
+      releaseReconciliationLease: async () => {},
+      recordReconciliationRun: async () => {},
+      upsertOperationalAlert: async () => {},
+      resolveOperationalAlert: async () => {},
+      listAccountRiskReservations: async () => [reservation],
+      resolveAccountRiskReservation: async (input: any) => { resolvedReservations.push(input); return true; },
+    };
+    const alpaca = {
+      getExecutionSnapshot: async () => ({
+        order: {
+          id: 'broker-reserved-stale',
+          client_order_id: reservation.clientOrderId,
+          symbol: 'MSFT',
+          side: 'buy',
+          qty: '2',
+          filled_qty: '2',
+          status: 'filled',
+          submitted_at: '2026-11-30T12:00:00.000Z',
+          filled_at: '2026-11-30T12:01:00.000Z',
+        },
+        fills: [
+          { id: 'fill-reserved-stale', order_id: 'broker-reserved-stale', side: 'buy', qty: '2', price: '400', transaction_time: '2026-11-30T12:01:00.000Z' },
+        ],
+        fillHistoryComplete: true,
+      }),
+      getOverview: async () => ({
+        account: { id: 'paper-account-reservation-2' },
+        orderHistoryComplete: true,
+        fillHistoryComplete: true,
+        orders: [{
+          id: 'broker-reserved-stale',
+          client_order_id: reservation.clientOrderId,
+          symbol: 'MSFT',
+          status: 'filled',
+          filled_qty: 2,
+        }],
+        positions: [],
+      }),
+    };
+    const worker = createExecutionReconciliationWorker({ alpaca: alpaca as any, ledger: ledger as any });
+    const result = await worker.runOnce();
+    assert.equal(result.reconciled, 1);
+    assert.equal(result.failed, 0);
+    assert.deepEqual(resolvedReservations, []);
+  });
+
   it('does not poll Alpaca when another instance owns the distributed lease', async () => {
     let brokerCalls = 0;
     const runs: any[] = [];

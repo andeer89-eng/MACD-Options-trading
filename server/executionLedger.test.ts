@@ -276,6 +276,140 @@ describe('Persistent Firestore execution ledger', () => {
     }), true);
   });
 
+  it('allows only one simultaneous account lease across two independent ledger instances', async () => {
+    const keys = generateKeyPairSync('rsa', { modulusLength: 2048 });
+    const privateKey = keys.privateKey.export({ type: 'pkcs8', format: 'pem' }).toString();
+    const mock = createFirestoreMock();
+    const now = () => Date.UTC(2026, 10, 30, 12, 0, 0);
+    const credentials = JSON.stringify({
+      client_email: 'ledger@test-project.iam.gserviceaccount.com',
+      private_key: privateKey,
+    });
+    const firstLedger = createExecutionLedger({
+      projectId: 'test-project',
+      serviceAccountJson: credentials,
+      fetchImpl: mock.fetchImpl,
+      now,
+    });
+    const secondLedger = createExecutionLedger({
+      projectId: 'test-project',
+      serviceAccountJson: credentials,
+      fetchImpl: mock.fetchImpl,
+      now,
+    });
+
+    const [first, second] = await Promise.all([
+      firstLedger.acquireAccountRiskLease({
+        accountId: 'paper-account-concurrent-1',
+        clientOrderId: 'concurrent-manual-001',
+        leaseMs: 30_000,
+      }),
+      secondLedger.acquireAccountRiskLease({
+        accountId: 'paper-account-concurrent-1',
+        clientOrderId: 'concurrent-option-bot-002',
+        leaseMs: 30_000,
+      }),
+    ]);
+
+    assert.equal(Number(Boolean(first)) + Number(Boolean(second)), 1,
+      'Firestore compare-and-swap must permit exactly one concurrent risk evaluator');
+    const winner = first || second;
+    const winnerLedger = first ? firstLedger : secondLedger;
+    const loserClientOrderId = first ? 'concurrent-option-bot-002' : 'concurrent-manual-001';
+    assert.ok(winner);
+    assert.equal(await winnerLedger.isAccountRiskLeaseValid({
+      accountId: 'paper-account-concurrent-1',
+      clientOrderId: winner.clientOrderId,
+      fencingToken: winner.fencingToken,
+    }), true);
+    assert.equal(await winnerLedger.acquireAccountRiskLease({
+      accountId: 'paper-account-concurrent-1',
+      clientOrderId: loserClientOrderId,
+      leaseMs: 30_000,
+    }), null);
+    assert.equal(await winnerLedger.releaseAccountRiskLease({
+      accountId: 'paper-account-concurrent-1',
+      clientOrderId: winner.clientOrderId,
+      fencingToken: winner.fencingToken,
+    }), true);
+  });
+
+  it('keeps UNKNOWN risk reservations after releasing the submit lease until broker reconciliation resolves them', async () => {
+    const keys = generateKeyPairSync('rsa', { modulusLength: 2048 });
+    const privateKey = keys.privateKey.export({ type: 'pkcs8', format: 'pem' }).toString();
+    const mock = createFirestoreMock();
+    let clock = Date.UTC(2026, 10, 30, 12, 0, 0);
+    const ledger = createExecutionLedger({
+      projectId: 'test-project',
+      serviceAccountJson: JSON.stringify({ client_email: 'ledger@test-project.iam.gserviceaccount.com', private_key: privateKey }),
+      fetchImpl: mock.fetchImpl,
+      now: () => clock,
+    });
+
+    const lease = await ledger.acquireAccountRiskLease({
+      accountId: 'paper-account-reservation-1',
+      clientOrderId: 'uncertain-order-001',
+      leaseMs: 30_000,
+    });
+    assert.ok(lease);
+    const reservationInput = {
+      accountId: 'paper-account-reservation-1',
+      clientOrderId: 'uncertain-order-001',
+      fencingToken: lease.fencingToken,
+      symbol: 'AAPL261218C00180000',
+      assetClass: 'us_option' as const,
+      side: 'buy' as const,
+      qty: 2,
+      exposureUsd: 1_000,
+      baselinePositionQty: 0,
+      source: 'MANUAL' as const,
+    };
+    assert.equal(await ledger.reserveAccountRiskReservation(reservationInput), true);
+    assert.equal(await ledger.setAccountRiskReservationStatus({
+      accountId: reservationInput.accountId,
+      clientOrderId: reservationInput.clientOrderId,
+      fencingToken: lease.fencingToken,
+      status: 'UNKNOWN',
+    }), true);
+
+    assert.equal(await ledger.releaseAccountRiskLease({
+      accountId: reservationInput.accountId,
+      clientOrderId: reservationInput.clientOrderId,
+      fencingToken: lease.fencingToken,
+    }), true);
+
+    let reservations = await ledger.listAccountRiskReservations(reservationInput.accountId);
+    assert.equal(reservations.length, 1);
+    assert.equal(reservations[0].status, 'UNKNOWN');
+    assert.equal(reservations[0].exposureUsd, 1_000);
+    assert.equal(reservations[0].baselinePositionQty, 0);
+
+    const nextLease = await ledger.acquireAccountRiskLease({
+      accountId: reservationInput.accountId,
+      clientOrderId: 'next-order-002',
+      leaseMs: 30_000,
+    });
+    assert.ok(nextLease);
+    assert.equal((await ledger.listAccountRiskReservations(reservationInput.accountId)).length, 1,
+      'a new submit must see the previous unresolved reservation after the lock is acquired');
+    assert.equal(await ledger.resolveAccountRiskReservation({
+      accountId: reservationInput.accountId,
+      clientOrderId: reservationInput.clientOrderId,
+    }), false, 'reconciliation cannot delete a reservation while a new order owns the account lock');
+    assert.equal(await ledger.releaseAccountRiskLease({
+      accountId: reservationInput.accountId,
+      clientOrderId: 'next-order-002',
+      fencingToken: nextLease.fencingToken,
+    }), true);
+
+    assert.equal(await ledger.resolveAccountRiskReservation({
+      accountId: reservationInput.accountId,
+      clientOrderId: reservationInput.clientOrderId,
+    }), true);
+    reservations = await ledger.listAccountRiskReservations(reservationInput.accountId);
+    assert.equal(reservations.length, 0);
+  });
+
   it('uses owner-scoped STOCK and OPTION leases with monotonic fencing tokens', async () => {
     const keys = generateKeyPairSync('rsa', { modulusLength: 2048 });
     const privateKey = keys.privateKey.export({ type: 'pkcs8', format: 'pem' }).toString();

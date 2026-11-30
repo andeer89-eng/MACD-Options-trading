@@ -322,6 +322,7 @@ describe('Alpaca Paper Trading Enforcement & Proxy Routes', () => {
       const cycleLeaseTokens = new Map<string, number>();
       const accountRiskLeases = new Map<string, any>();
       const accountRiskLeaseTokens = new Map<string, number>();
+      const accountRiskReservations = new Map<string, Map<string, any>>();
       let tradingControl = {
         ownerId: TEST_FIREBASE_UID,
         stockBotEnabled: false,
@@ -402,6 +403,42 @@ describe('Alpaca Paper Trading Enforcement & Proxy Routes', () => {
           if (!current || current.clientOrderId !== input.clientOrderId ||
               current.fencingToken !== input.fencingToken) return false;
           accountRiskLeases.delete(key);
+          return true;
+        },
+        listAccountRiskReservations: async (accountId: string) =>
+          Array.from((accountRiskReservations.get(String(accountId)) || new Map()).values()),
+        reserveAccountRiskReservation: async (input: any) => {
+          const key = String(input.accountId);
+          const lease = accountRiskLeases.get(key);
+          if (!lease || lease.clientOrderId !== input.clientOrderId ||
+              lease.fencingToken !== input.fencingToken || lease.expiresAt <= Date.now()) return false;
+          const reservations = accountRiskReservations.get(key) || new Map<string, any>();
+          reservations.set(input.clientOrderId, { ...input, status: 'RESERVED' });
+          accountRiskReservations.set(key, reservations);
+          return true;
+        },
+        setAccountRiskReservationStatus: async (input: any) => {
+          const key = String(input.accountId);
+          const lease = accountRiskLeases.get(key);
+          if (!lease || lease.clientOrderId !== input.clientOrderId ||
+              lease.fencingToken !== input.fencingToken || lease.expiresAt <= Date.now()) return false;
+          const reservations = accountRiskReservations.get(key) || new Map<string, any>();
+          const current = reservations.get(input.clientOrderId);
+          if (!current) return false;
+          reservations.set(input.clientOrderId, { ...current, status: input.status, brokerOrderId: input.brokerOrderId });
+          accountRiskReservations.set(key, reservations);
+          return true;
+        },
+        removeAccountRiskReservationUnderLease: async (input: any) => {
+          const key = String(input.accountId);
+          const lease = accountRiskLeases.get(key);
+          if (!lease || lease.clientOrderId !== input.clientOrderId ||
+              lease.fencingToken !== input.fencingToken || lease.expiresAt <= Date.now()) return false;
+          accountRiskReservations.get(key)?.delete(input.clientOrderId);
+          return true;
+        },
+        resolveAccountRiskReservation: async (input: any) => {
+          accountRiskReservations.get(String(input.accountId))?.delete(input.clientOrderId);
           return true;
         },
         acquireTradingCycleLease: async (input: any) => {

@@ -858,6 +858,17 @@ export function createAlpacaRouter(
             clientOrderId: intent!.clientOrderId,
             fencingToken,
           }),
+        onListAccountRiskReservations: (accountId: string) =>
+          executionLedger.listAccountRiskReservations(accountId),
+        onReserveAccountRiskReservation: (reservation: any) =>
+          executionLedger.reserveAccountRiskReservation({
+            ...reservation,
+            source: intent!.source,
+          }),
+        onSetAccountRiskReservationStatus: (input: any) =>
+          executionLedger.setAccountRiskReservationStatus(input),
+        onRemoveAccountRiskReservation: (input: any) =>
+          executionLedger.removeAccountRiskReservationUnderLease(input),
         onRiskApproved: () => executionLedger.append({
           eventType: 'ORDER_RISK_APPROVED',
           clientOrderId: intent!.clientOrderId,
