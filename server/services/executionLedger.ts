@@ -821,7 +821,7 @@ export function createExecutionLedger(options: ExecutionLedgerOptions) {
     clientOrderId: string;
     fencingToken: number;
     symbol: string;
-    assetClass: 'us_equity' | 'us_option' | string;
+    assetClass: 'us_equity' | 'us_option';
     side: 'buy' | 'sell';
     qty: number;
     exposureUsd: number;
