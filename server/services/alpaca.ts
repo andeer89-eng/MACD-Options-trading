@@ -1032,7 +1032,7 @@ export function createAlpacaService(options: AlpacaServiceOptions = {}) {
     const isOpeningShortPutSell = isShortPutSell && !isRiskReducing;
     const isOpeningShortCallSell = validated.isOption &&
       validated.payload.side === 'sell' &&
-      /C\\d{8}$/.test(validated.payload.symbol) &&
+      /C\d{8}$/.test(validated.payload.symbol) &&
       !isRiskReducing;
     if (isOpeningShortCallSell) {
       throw new AlpacaApiError(409, 'Opening short calls are disabled: covered-call collateral and adjusted-deliverable risk are not certified by the current portfolio risk model.');
