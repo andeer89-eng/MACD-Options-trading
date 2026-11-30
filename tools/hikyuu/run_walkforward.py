@@ -131,7 +131,7 @@ def run_hikyuu_walkforward(payload: dict, config: dict | None = None) -> dict:
     """Execute Hikyuu SYS_WalkForward and return only the rolling OOS ledger."""
     try:
         from hikyuu import (
-            CLOSE, Datetime, EMA, MM_FixedCount, Query, SE_PerformanceOptimal,
+            CLOSE, Datetime, EMA, MM_FixedCount, Query, SE_MaxFundsOptimal,
             SG_Cross, SP_FixedPercent, Stock, StockManager, SYS_Simple,
             SYS_WalkForward, TC_Zero, crtTM,
         )
@@ -212,7 +212,7 @@ def run_hikyuu_walkforward(payload: dict, config: dict | None = None) -> dict:
 
         print(f"HIKYUU_WF_STAGE:candidates_ready:{len(candidate_systems)}", flush=True)
         print("HIKYUU_WF_STAGE:before_selector", flush=True)
-        selector = SE_PerformanceOptimal("Account Avg Annual Return %", 0)
+        selector = SE_MaxFundsOptimal()
         print("HIKYUU_WF_STAGE:selector_constructed", flush=True)
         selector.set_param("trace", False)
         print("HIKYUU_WF_STAGE:before_walkforward_constructor", flush=True)
@@ -337,8 +337,8 @@ def run_hikyuu_walkforward(payload: dict, config: dict | None = None) -> dict:
             "datasetDigest": dataset_digest,
             "researchOnly": True,
             "selection": {
-                "selector": "SE_PerformanceOptimal",
-                "rankingMetric": "Account Avg Annual Return %",
+                "selector": "SE_MaxFundsOptimal",
+                "rankingMetric": "Current Total Assets",
                 "candidateGrid": settings["candidates"],
                 "selectedCandidateIds": selected_ids,
                 "windows": selection_windows,
@@ -377,7 +377,7 @@ def run_hikyuu_walkforward(payload: dict, config: dict | None = None) -> dict:
                 "trades": trade_records,
             },
             "limitations": [
-                "This is Hikyuu's native rolling train/test SYS_WalkForward selector; candidate selection uses only each trailing training window.",
+                "This is Hikyuu's native rolling train/test SYS_WalkForward selector (SE_MaxFundsOptimal); candidate selection uses only each trailing training window and ranks on training-window ending account total assets.",
                 "Candidate systems are long-only EMA crossover baselines, not a port of the Stock Bot's Trullas/TTM/EMA-pullback entry logic.",
                 "Hikyuu executes through native TC_Zero to keep parallel selector workers free of Python callbacks. Estimated commissions (rate plus per-trade minimum) are deducted from the realized OOS NAV by fill date after the native run; they do not affect native order-feasibility checks. US regulatory/exchange fees, borrow costs, dividends and tax are not modelled.",
                 "The Alpaca data adapter supplies no dollar turnover; Hikyuu amount remains a zero placeholder and amount-based indicators are excluded.",
