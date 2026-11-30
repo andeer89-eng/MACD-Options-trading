@@ -276,6 +276,64 @@ describe('Persistent Firestore execution ledger', () => {
     }), true);
   });
 
+  it('allows only one simultaneous account lease across two independent ledger instances', async () => {
+    const keys = generateKeyPairSync('rsa', { modulusLength: 2048 });
+    const privateKey = keys.privateKey.export({ type: 'pkcs8', format: 'pem' }).toString();
+    const mock = createFirestoreMock();
+    const now = () => Date.UTC(2026, 10, 30, 12, 0, 0);
+    const credentials = JSON.stringify({
+      client_email: 'ledger@test-project.iam.gserviceaccount.com',
+      private_key: privateKey,
+    });
+    const firstLedger = createExecutionLedger({
+      projectId: 'test-project',
+      serviceAccountJson: credentials,
+      fetchImpl: mock.fetchImpl,
+      now,
+    });
+    const secondLedger = createExecutionLedger({
+      projectId: 'test-project',
+      serviceAccountJson: credentials,
+      fetchImpl: mock.fetchImpl,
+      now,
+    });
+
+    const [first, second] = await Promise.all([
+      firstLedger.acquireAccountRiskLease({
+        accountId: 'paper-account-concurrent-1',
+        clientOrderId: 'concurrent-manual-001',
+        leaseMs: 30_000,
+      }),
+      secondLedger.acquireAccountRiskLease({
+        accountId: 'paper-account-concurrent-1',
+        clientOrderId: 'concurrent-option-bot-002',
+        leaseMs: 30_000,
+      }),
+    ]);
+
+    assert.equal(Number(Boolean(first)) + Number(Boolean(second)), 1,
+      'Firestore compare-and-swap must permit exactly one concurrent risk evaluator');
+    const winner = first || second;
+    const winnerLedger = first ? firstLedger : secondLedger;
+    const loserClientOrderId = first ? 'concurrent-option-bot-002' : 'concurrent-manual-001';
+    assert.ok(winner);
+    assert.equal(await winnerLedger.isAccountRiskLeaseValid({
+      accountId: 'paper-account-concurrent-1',
+      clientOrderId: winner.clientOrderId,
+      fencingToken: winner.fencingToken,
+    }), true);
+    assert.equal(await winnerLedger.acquireAccountRiskLease({
+      accountId: 'paper-account-concurrent-1',
+      clientOrderId: loserClientOrderId,
+      leaseMs: 30_000,
+    }), null);
+    assert.equal(await winnerLedger.releaseAccountRiskLease({
+      accountId: 'paper-account-concurrent-1',
+      clientOrderId: winner.clientOrderId,
+      fencingToken: winner.fencingToken,
+    }), true);
+  });
+
   it('keeps UNKNOWN risk reservations after releasing the submit lease until broker reconciliation resolves them', async () => {
     const keys = generateKeyPairSync('rsa', { modulusLength: 2048 });
     const privateKey = keys.privateKey.export({ type: 'pkcs8', format: 'pem' }).toString();
