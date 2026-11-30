@@ -7,7 +7,8 @@ import { ExecutionLedgerConflictError } from './services/executionLedger.ts';
 import { createShadowInputManifest, digestShadowInput } from './services/shadowInputManifest.ts';
 import { createOptionDecisionInputDigest } from '../src/utils/optionsDecisionParity.ts';
 import { createStockBotShadowStrategy } from './services/stockBotShadowStrategy.ts';
-import type { Candle } from '../src/utils/trullasStrategy.ts';
+import { calculateIndicators, type Candle } from '../src/utils/trullasStrategy.ts';
+import { computeHikyuuResearchDatasetDigest } from './services/hikyuuIndicatorParity.ts';
 import { createAlpacaService, isValidAlpacaPaperUrl, resolveAlpacaConfig } from './services/alpaca.ts';
 
 const TEST_FIREBASE_PROJECT_ID = 'macd-options-test';
@@ -173,6 +174,168 @@ describe('Alpaca historical equity research data', () => {
     await assert.rejects(service.getHistoricalEquityBars({ ...range, symbol: 'SPY260116C00600000' }),
       /US equity\/ETF symbols only/);
     await assert.rejects(service.getHistoricalEquityBars({ ...range, limit: 1 }), /between 2 and 10000/);
+  });
+});
+
+describe('Authenticated Hikyuu parity research route', () => {
+  it('re-fetches the exact Alpaca source dataset and rejects changed data', async () => {
+    const bars: Array<{
+      timestampMs: number; open: number; high: number; low: number; close: number; volume: number;
+    }> = [];
+    const candles: Candle[] = [];
+    let cursor = Date.UTC(2026, 0, 2);
+    while (bars.length < 40) {
+      const weekday = new Date(cursor).getUTCDay();
+      if (weekday !== 0 && weekday !== 6) {
+        const sessionDate = new Date(cursor).toISOString().slice(0, 10);
+        // All generated sessions fall in EST; Alpaca daily bar timestamps are
+        // midnight New York, represented as 05:00 UTC in this fixture.
+        const timestampMs = Date.parse(`${sessionDate}T05:00:00.000Z`);
+        const close = 100 + bars.length * 0.2 + Math.sin(bars.length / 3) * 1.5;
+        const open = close - 0.15;
+        const bar = {
+          timestampMs,
+          open,
+          high: Math.max(open, close) + 0.6,
+          low: Math.min(open, close) - 0.6,
+          close,
+          volume: 100_000 + bars.length * 10,
+        };
+        bars.push(bar);
+        candles.push({
+          timestamp: timestampMs,
+          dateStr: sessionDate,
+          open: bar.open,
+          high: bar.high,
+          low: bar.low,
+          close: bar.close,
+          volume: bar.volume,
+        });
+      }
+      cursor += 86_400_000;
+    }
+
+    const source = {
+      provider: 'alpaca',
+      mode: 'PAPER',
+      timeframe: '1Day',
+      feed: 'iex',
+      adjustment: 'all',
+      timezone: 'UTC',
+      start: '2026-01-01T00:00:00Z',
+      end: '2026-03-01T00:00:00Z',
+      fetchedAt: '2026-03-02T12:00:00Z',
+      complete: true,
+      amountSemantics: 'zero_placeholder_not_supplied_by_daily_bars_adapter',
+    };
+    const points = calculateIndicators(candles);
+    const engineOutput: any = {
+      engine: 'hikyuu',
+      engineVersion: '3.0.0',
+      symbol: 'SPY',
+      timeframe: '1d',
+      timezone: 'America/New_York',
+      source,
+      datasetDigest: '',
+      bars: bars.length,
+      researchOnly: true,
+      indicatorRows: points.map((point) => ({
+        datetime: `${point.candle.dateStr}T00:00:00`,
+        symbol: 'SPY',
+        ema12_value0: point.ema12,
+        ema26_value0: point.ema26,
+        macd_value0: point.histogram,
+        macd_value1: point.macd,
+        macd_value2: point.signal,
+        rsi14_value0: point.rsi,
+        atr_sma14_value0: point.atr,
+      })),
+    };
+    engineOutput.datasetDigest = computeHikyuuResearchDatasetDigest({
+      symbol: 'SPY',
+      bars,
+      source,
+    });
+
+    let mutatePrices = false;
+    const alpacaCalls: string[] = [];
+    const { app } = await createApp({
+      attachFrontend: false,
+      fetchYahooDataOverride: async () => buildRealishCandles(60),
+      firebaseProjectIdOverride: TEST_FIREBASE_PROJECT_ID,
+      alpacaAllowedUidsOverride: [TEST_FIREBASE_UID],
+      firebaseAuthFetchOverride,
+      alpacaEnvOverride: {
+        APCA_API_KEY_ID: 'PKTEST_PAPER_KEY',
+        APCA_API_SECRET_KEY: 'TEST_PAPER_SECRET',
+        APCA_API_BASE_URL: 'https://paper-api.alpaca.markets',
+      },
+      alpacaFetchOverride: async (input) => {
+        const url = new URL(String(input));
+        alpacaCalls.push(url.pathname);
+        assert.equal(url.pathname, '/v2/stocks/SPY/bars');
+        assert.equal(url.searchParams.get('timeframe'), '1Day');
+        assert.equal(url.searchParams.get('feed'), 'iex');
+        assert.equal(url.searchParams.get('adjustment'), 'all');
+        assert.equal(url.searchParams.get('limit'), String(bars.length));
+        const rows = bars.map((bar, index) => ({
+          t: new Date(bar.timestampMs).toISOString(),
+          o: bar.open,
+          h: bar.high,
+          l: bar.low,
+          c: bar.close + (mutatePrices && index === bars.length - 1 ? 0.01 : 0),
+          v: bar.volume,
+        }));
+        return new Response(JSON.stringify({ bars: rows, next_page_token: null }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      },
+    });
+    const server = http.createServer(app);
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+    const address = server.address();
+    if (!address || typeof address === 'string') throw new Error('Bind error');
+    const baseUrl = `http://127.0.0.1:${address.port}`;
+    try {
+      const anonymous = await fetch(`${baseUrl}/api/alpaca/research/hikyuu/parity`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ engineOutput, warmupBars: 10 }),
+      });
+      assert.equal(anonymous.status, 401);
+      assert.equal(alpacaCalls.length, 0);
+
+      const headers = { ...firebaseAuthHeaders(), 'Content-Type': 'application/json' };
+      const verified = await fetch(`${baseUrl}/api/alpaca/research/hikyuu/parity`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ engineOutput, warmupBars: 10 }),
+      });
+      assert.equal(verified.status, 200);
+      const verifiedBody = await verified.json() as any;
+      assert.equal(verifiedBody.mode, 'PAPER');
+      assert.equal(verifiedBody.researchOnly, true);
+      assert.equal(verifiedBody.sourceVerified, true);
+      assert.equal(verifiedBody.report.datasetDigest, engineOutput.datasetDigest);
+      assert.equal(verifiedBody.report.matchedRows, bars.length);
+      assert.equal(verifiedBody.report.missingRows, 0);
+      assert.equal(verifiedBody.report.promotionEligible, false);
+
+      mutatePrices = true;
+      const changed = await fetch(`${baseUrl}/api/alpaca/research/hikyuu/parity`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ engineOutput, warmupBars: 10 }),
+      });
+      assert.equal(changed.status, 409);
+      const changedBody = await changed.json() as any;
+      assert.equal(changedBody.code, 'HIKYUU_DATASET_CHANGED');
+      assert.equal(alpacaCalls.length, 2);
+    } finally {
+      server.closeAllConnections?.();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
   });
 });
 
