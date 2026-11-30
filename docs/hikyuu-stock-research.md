@@ -111,7 +111,7 @@ research records can identify the exact input dataset.
 ## Native Hikyuu rolling walk-forward
 
 Use `tools.hikyuu.run_walkforward` for Hikyuu's built-in `SYS_WalkForward`
-with `SE_PerformanceOptimal` on a bounded grid of EMA crossover candidates.
+with `SE_MaxFundsOptimal` on a bounded grid of EMA crossover candidates.
 The runner accepts the same complete Alpaca Paper/IEX/adjustment=all JSON
 response as the indicator runner:
 
