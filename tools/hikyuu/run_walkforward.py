@@ -246,7 +246,7 @@ def run_hikyuu_walkforward(payload: dict, config: dict | None = None) -> dict:
     """Execute Hikyuu SYS_WalkForward and return only the rolling OOS ledger."""
     try:
         from hikyuu import (
-            CLOSE, Datetime, EMA, MM_FixedCount, Parameter, Query, SE_PerformanceOptimal,
+            CLOSE, Datetime, DatetimeList, EMA, MM_FixedCount, Parameter, Query, SE_PerformanceOptimal,
             StrategyContext,
             SG_Cross, SP_FixedPercent, Stock, StockManager, SYS_Simple,
             SYS_WalkForward, TC_Zero, crtTM,
@@ -388,7 +388,7 @@ def run_hikyuu_walkforward(payload: dict, config: dict | None = None) -> dict:
         first_oos_index = settings["trainLen"]
         oos_dates = hku_dates[first_oos_index:]
         print(f"HIKYUU_WF_STAGE:before_nav:{len(oos_dates)}", flush=True)
-        nav_values = [float(value) for value in tm.get_funds_curve(oos_dates)]
+        nav_values = [float(value) for value in tm.get_funds_curve(DatetimeList(oos_dates), "DAY")]
         print(f"HIKYUU_WF_STAGE:after_nav:{len(nav_values)}", flush=True)
         if len(nav_values) != len(oos_dates):
             raise RuntimeError("HIKYUU_WF_NAV_LENGTH_MISMATCH")
