@@ -33,3 +33,28 @@ class HikyuuBridgeTests(unittest.TestCase):
             self.assertEqual(lines[0], "datetime,open,high,low,close,amount,volume")
             # 2023-11-14 22:13:20 UTC = 17:13:20 EST.
             self.assertTrue(lines[1].startswith("20231114171320,"))
+
+    def test_requires_complete_adjusted_paper_daily_data_and_provenance(self):
+        from datetime import datetime
+        from zoneinfo import ZoneInfo
+        market_tz = ZoneInfo("America/New_York")
+        dates = [datetime(2026, 1, 2, tzinfo=market_tz), datetime(2026, 1, 5, tzinfo=market_tz)]
+        bars = [
+            {"timestampMs": int(dt.timestamp() * 1000), "open": 10, "high": 12,
+             "low": 9, "close": 11, "volume": 100}
+            for dt in dates
+        ]
+        payload = {
+            "mode": "PAPER", "researchOnly": True, "complete": True,
+            "symbol": "SPY", "timeframe": "1Day", "feed": "iex",
+            "adjustment": "all", "timezone": "UTC",
+            "start": "2026-01-01T00:00:00Z", "end": "2026-01-06T00:00:00Z",
+            "fetchedAt": "2026-01-06T12:00:00Z", "bars": bars,
+        }
+        self.assertEqual(len(validate_research_payload(payload)), 2)
+        with self.assertRaisesRegex(ValueError, "INCOMPLETE_DATASET"):
+            validate_research_payload({**payload, "complete": False})
+        with self.assertRaisesRegex(ValueError, "UNSUPPORTED_DATA_PROVENANCE"):
+            validate_research_payload({**payload, "feed": "sip"})
+        with self.assertRaisesRegex(ValueError, "NON_DAILY_MARKET_TIMESTAMP"):
+            validate_research_payload({**payload, "bars": self.bars})
