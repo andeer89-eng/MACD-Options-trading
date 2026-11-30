@@ -78,12 +78,12 @@ class HikyuuNativeWalkForwardTests(unittest.TestCase):
         print("HIKYUU_WF_TEST:runner_returned", flush=True)
 
         self.assertEqual(result["engine"], "hikyuu")
-        self.assertEqual(result["engineVersion"], "3.0.0")
+        self.assertEqual(result["engineVersion"], "3.0.2")
         self.assertEqual(result["method"], "SYS_WalkForward")
-        self.assertEqual(result["selection"]["selector"], "PrecomputedWalkForwardSelector")
+        self.assertEqual(result["selection"]["selector"], "SE_PerformanceOptimal")
         self.assertEqual(
             result["selection"]["rankingMetric"],
-            "Training-end account equity net of estimated commission",
+            "Account Avg Annual Return %",
         )
         self.assertEqual(result["symbol"], "SPY")
         self.assertTrue(result["researchOnly"])
