@@ -1182,21 +1182,27 @@ export function createAlpacaService(options: AlpacaServiceOptions = {}) {
         String(order?.client_order_id || '').trim() === reservation.clientOrderId
       );
       if (brokerOrder) {
-        const filledQty = Math.max(0, toNum(brokerOrder.filled_qty));
-        const signedFillQty = String(brokerOrder.side || reservation.side) === 'buy'
-          ? filledQty : -filledQty;
-        const held = positions.find(position => position.symbol === reservation.symbol);
-        const brokerPositionQty = held
-          ? (String(held.side) === 'short' ? -Math.abs(Number(held.qty)) : Math.abs(Number(held.qty)))
-          : 0;
-        const expectedPositionQty = Number(reservation.baselinePositionQty) + signedFillQty;
-        // Broker order visibility alone is not enough: only stop counting the
-        // reservation after the filled portion is reflected in the position.
-        // If position propagation lags, retain the full reservation (conservative
-        // temporary double count) alongside the broker's remaining open quantity.
-        if (Number.isFinite(brokerPositionQty) &&
-            Number.isFinite(expectedPositionQty) &&
-            Math.abs(brokerPositionQty - expectedPositionQty) <= 0.000001) continue;
+        const orderMatchesReservation =
+          String(brokerOrder.symbol || '').toUpperCase() === String(reservation.symbol || '').toUpperCase() &&
+          String(brokerOrder.side || '').toLowerCase() === String(reservation.side || '').toLowerCase() &&
+          Math.abs(toNum(brokerOrder.qty, NaN) - Number(reservation.qty)) <= 0.000001;
+        if (orderMatchesReservation) {
+          const filledQty = Math.max(0, toNum(brokerOrder.filled_qty));
+          const signedFillQty = String(brokerOrder.side || reservation.side) === 'buy'
+            ? filledQty : -filledQty;
+          const held = positions.find(position => position.symbol === reservation.symbol);
+          const brokerPositionQty = held
+            ? (String(held.side) === 'short' ? -Math.abs(Number(held.qty)) : Math.abs(Number(held.qty)))
+            : 0;
+          const expectedPositionQty = Number(reservation.baselinePositionQty) + signedFillQty;
+          // Broker order visibility alone is not enough: only stop counting the
+          // reservation after the matching order's filled portion is reflected
+          // in the position. A client-ID collision/payload mismatch retains the
+          // original reservation as independent worst-case exposure.
+          if (Number.isFinite(brokerPositionQty) &&
+              Number.isFinite(expectedPositionQty) &&
+              Math.abs(brokerPositionQty - expectedPositionQty) <= 0.000001) continue;
+        }
       }
       openOrders.push({
         symbol: reservation.symbol,
