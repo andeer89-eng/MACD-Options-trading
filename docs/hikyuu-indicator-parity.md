@@ -16,3 +16,17 @@ review before a strict parity threshold is meaningful. ATR is deliberately
 marked non-comparable because Hikyuu uses SMA(True Range), while Stock Bot uses
 Wilder smoothing. The report carries the Hikyuu dataset digest so downstream
 research records can identify the exact input dataset.
+
+## End-to-end API
+
+The authenticated app endpoint `POST /api/alpaca/research/hikyuu/parity`
+accepts the Hikyuu engine output and re-fetches its original Alpaca symbol/range
+server-side. The endpoint checks completeness and recomputes the canonical
+cross-language SHA-256 digest. HTTP 409 `HIKYUU_DATASET_CHANGED` means the data
+was truncated, adjusted, or otherwise changed since the Hikyuu run. The report
+is diagnostic only; the endpoint does not authorize Stock Bot entries.
+
+The native CI workflow also generates Hikyuu output with the actual 3.0.0
+extension and feeds it to this comparator against Stock Bot's TypeScript
+indicator functions on identical synthetic bars. It checks row alignment and
+that error metrics are produced; it does not assert numerical equivalence.
