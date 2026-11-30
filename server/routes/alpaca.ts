@@ -798,8 +798,13 @@ export function createAlpacaRouter(
   ) => {
     let intent: ReturnType<typeof createOrderIntent> | null = null;
     try {
-      if (ledgerRequired && !executionLedger) {
-        res.status(503).json({ error: 'Persistent execution ledger is required but not configured.', mode: 'PAPER' });
+      if (!executionLedger) {
+        res.status(503).json({
+          error: ledgerRequired
+            ? 'Persistent execution ledger is required but not configured.'
+            : 'Persistent account-level risk serialization is required for every Alpaca order.',
+          mode: 'PAPER',
+        });
         return;
       }
 
@@ -833,6 +838,26 @@ export function createAlpacaRouter(
       }
 
       const lifecycle = intent && executionLedger ? {
+        onAcquireAccountRiskLease: async (accountId: string) => {
+          const lease = await executionLedger.acquireAccountRiskLease({
+            accountId,
+            clientOrderId: intent!.clientOrderId,
+            leaseMs: 120_000,
+          });
+          return lease ? { fencingToken: lease.fencingToken } : null;
+        },
+        onVerifyAccountRiskLease: (accountId: string, fencingToken: number) =>
+          executionLedger.isAccountRiskLeaseValid({
+            accountId,
+            clientOrderId: intent!.clientOrderId,
+            fencingToken,
+          }),
+        onReleaseAccountRiskLease: (accountId: string, fencingToken: number) =>
+          executionLedger.releaseAccountRiskLease({
+            accountId,
+            clientOrderId: intent!.clientOrderId,
+            fencingToken,
+          }),
         onRiskApproved: () => executionLedger.append({
           eventType: 'ORDER_RISK_APPROVED',
           clientOrderId: intent!.clientOrderId,
