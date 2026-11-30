@@ -132,6 +132,6 @@ or positions. The report remains diagnostic and cannot promote a strategy.
  
 ## Validation status
 
-The runner targets the published Hikyuu 3.0.0 core package (3.0.2 is the separate optional plugin package). A dedicated native integration workflow installs Hikyuu on Ubuntu 24.04 / Python 3.12 and exercises the external-Stock API against synthetic daily bars. This verifies the actual native API path, not historical Alpaca data entitlements or indicator parity with the TypeScript Stock Bot. A separate data-parity run is still required before research results are treated as validated. No Hikyuu result is eligible
+The runner targets the published Hikyuu 3.0.0 core package (3.0.2 is the separate optional plugin package). A dedicated native integration workflow installs Hikyuu on Ubuntu 24.04 / Python 3.12, exercises the external-Stock API, and runs an actual C++ Hikyuu-versus-TypeScript Stock Bot drift report on the same 80 synthetic New York daily bars. This verifies API execution, date alignment, canonical digest compatibility, and metric generation. It is not a real Alpaca dataset comparison, does not establish that indicator definitions are equivalent, and has no promotion threshold. Run the authenticated parity endpoint with a real, complete Alpaca data range for a data-specific report. No Hikyuu result is eligible
 for live or Paper execution before parity testing and a separate human-reviewed
 release.
