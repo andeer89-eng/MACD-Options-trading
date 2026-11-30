@@ -201,6 +201,81 @@ describe('Persistent Firestore execution ledger', () => {
     assert.equal(runs[0].status, 'completed');
   });
 
+  it('serializes every Alpaca order through one account-scoped lease with fencing tokens', async () => {
+    const keys = generateKeyPairSync('rsa', { modulusLength: 2048 });
+    const privateKey = keys.privateKey.export({ type: 'pkcs8', format: 'pem' }).toString();
+    const mock = createFirestoreMock();
+    let clock = Date.UTC(2026, 10, 30, 12, 0, 0);
+    const ledger = createExecutionLedger({
+      projectId: 'test-project',
+      serviceAccountJson: JSON.stringify({ client_email: 'ledger@test-project.iam.gserviceaccount.com', private_key: privateKey }),
+      fetchImpl: mock.fetchImpl,
+      now: () => clock,
+    });
+
+    const first = await ledger.acquireAccountRiskLease({
+      accountId: 'paper-account-001',
+      clientOrderId: 'manual-order-001',
+      leaseMs: 12_000,
+    });
+    assert.ok(first);
+    assert.equal(first.fencingToken, 1);
+    assert.equal(await ledger.isAccountRiskLeaseValid({
+      accountId: 'paper-account-001',
+      clientOrderId: 'manual-order-001',
+      fencingToken: 1,
+    }), true);
+
+    assert.equal(await ledger.acquireAccountRiskLease({
+      accountId: 'paper-account-001',
+      clientOrderId: 'option-bot-order-002',
+      leaseMs: 12_000,
+    }), null, 'manual and automated orders must contend on the same Alpaca account lease');
+
+    const independentAccount = await ledger.acquireAccountRiskLease({
+      accountId: 'paper-account-002',
+      clientOrderId: 'manual-order-003',
+      leaseMs: 12_000,
+    });
+    assert.ok(independentAccount, 'separate broker accounts do not share a risk lock');
+
+    assert.equal(await ledger.releaseAccountRiskLease({
+      accountId: 'paper-account-001',
+      clientOrderId: 'manual-order-001',
+      fencingToken: 1,
+    }), true);
+    clock += 2_001;
+
+    const successor = await ledger.acquireAccountRiskLease({
+      accountId: 'paper-account-001',
+      clientOrderId: 'option-bot-order-002',
+      leaseMs: 12_000,
+    });
+    assert.ok(successor);
+    assert.equal(successor.fencingToken, 2);
+    assert.equal(await ledger.isAccountRiskLeaseValid({
+      accountId: 'paper-account-001',
+      clientOrderId: 'manual-order-001',
+      fencingToken: 1,
+    }), false);
+    assert.equal(await ledger.releaseAccountRiskLease({
+      accountId: 'paper-account-001',
+      clientOrderId: 'manual-order-001',
+      fencingToken: 1,
+    }), false, 'a stale request must not release a successor order lease');
+
+    assert.equal(await ledger.releaseAccountRiskLease({
+      accountId: 'paper-account-001',
+      clientOrderId: 'option-bot-order-002',
+      fencingToken: 2,
+    }), true);
+    assert.equal(await ledger.releaseAccountRiskLease({
+      accountId: 'paper-account-002',
+      clientOrderId: 'manual-order-003',
+      fencingToken: 1,
+    }), true);
+  });
+
   it('uses owner-scoped STOCK and OPTION leases with monotonic fencing tokens', async () => {
     const keys = generateKeyPairSync('rsa', { modulusLength: 2048 });
     const privateKey = keys.privateKey.export({ type: 'pkcs8', format: 'pem' }).toString();
