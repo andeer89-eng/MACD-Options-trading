@@ -1622,6 +1622,7 @@ export function createAlpacaService(options: AlpacaServiceOptions = {}) {
     getOrderHistorySnapshot,
     getOptionContracts,
     getOptionSnapshots,
+    getHistoricalEquityBars,
     submitOrder,
     closePosition,
     cancelOrder,
