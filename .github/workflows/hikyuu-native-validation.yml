@@ -37,3 +37,11 @@ jobs:
         run: python -m unittest discover -s tools/hikyuu -p 'test_*.py' -v
       - name: Run native Hikyuu engine smoke test
         run: python -m unittest tools.hikyuu.native_engine_smoke -v
+      - name: Set up Bun for Stock Bot parity diagnostics
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+      - name: Generate fixture with actual native Hikyuu outputs
+        run: python -m tools.hikyuu.generate_native_parity_fixture /tmp/hikyuu-native-parity.json
+      - name: Compare native Hikyuu against Stock Bot indicators
+        run: bun run tools/hikyuu/verify_native_parity.ts /tmp/hikyuu-native-parity.json
