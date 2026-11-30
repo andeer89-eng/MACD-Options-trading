@@ -975,40 +975,133 @@ def detect_trullas_divergences(symbol, timeframe, candles):
 # ==========================================
 def send_telegram_alert(bot_token, chat_id, message):
     if not bot_token or not chat_id:
-        return
+        return False
     url = f"https://api.telegram.org/bot{bot_token}/sendMessage"
     payload = json.dumps({"chat_id": chat_id, "text": message, "parse_mode": "Markdown"}).encode('utf-8')
     req = urllib.request.Request(url, data=payload, headers={"Content-Type": "application/json"})
     try:
-        with urllib.request.urlopen(req, timeout=5) as r:
-            pass
+        with urllib.request.urlopen(req, timeout=5) as response:
+            return 200 <= response.status < 300
     except Exception as e:
         log(f"Telegram alert error: {e}", "WARN")
+        return False
 
 def send_discord_webhook(webhook_url, message):
     if not webhook_url:
-        return
+        return False
     payload = json.dumps({"content": message}).encode('utf-8')
     req = urllib.request.Request(webhook_url, data=payload, headers={"Content-Type": "application/json"})
     try:
-        with urllib.request.urlopen(req, timeout=5) as r:
-            pass
+        with urllib.request.urlopen(req, timeout=5) as response:
+            return 200 <= response.status < 300
     except Exception as e:
-        log(f"Discord alert error: {e}", "WARN")
+        log(f"Discord webhook error: {e}", "WARN")
+        return False
+
+def default_seen_signals_path():
+    configured = os.getenv("TRULLAS_SCANNER_STATE_FILE")
+    if configured:
+        return os.path.abspath(os.path.expanduser(configured))
+    return os.path.join(
+        os.path.expanduser("~"),
+        ".local",
+        "state",
+        "trullas_scanner",
+        "seen_signals.json",
+    )
+
+def load_seen_signal_keys(state_path=None):
+    """Load per-channel delivery keys. A corrupt state file fails closed."""
+    path = state_path or default_seen_signals_path()
+    try:
+        with open(path, "r", encoding="utf-8") as handle:
+            payload = json.load(handle)
+        if not isinstance(payload, dict) or payload.get("schemaVersion") != 1:
+            raise ValueError("Unsupported scanner alert-state schema.")
+        keys = payload.get("deliveredKeys")
+        if not isinstance(keys, list) or not all(isinstance(key, str) for key in keys):
+            raise ValueError("Scanner alert-state deliveredKeys must be a string array.")
+        return set(keys)
+    except FileNotFoundError:
+        return set()
+    except Exception as error:
+        raise RuntimeError(f"Unable to read persistent scanner alert state at {path}: {error}") from error
+
+def save_seen_signal_keys(keys, state_path=None):
+    """Atomically persist recent delivery keys; retain a bounded rolling history."""
+    path = state_path or default_seen_signals_path()
+    directory = os.path.dirname(os.path.abspath(path))
+    os.makedirs(directory, exist_ok=True)
+    retained = sorted(set(keys))[-20000:]
+    temporary_path = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            dir=directory,
+            prefix=".seen_signals.",
+            suffix=".tmp",
+            delete=False,
+        ) as handle:
+            temporary_path = handle.name
+            json.dump({"schemaVersion": 1, "deliveredKeys": retained}, handle, separators=(",", ":"))
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temporary_path, path)
+        return True
+    except Exception:
+        if temporary_path and os.path.exists(temporary_path):
+            try:
+                os.unlink(temporary_path)
+            except OSError:
+                pass
+        raise
+
+def build_signal_dedupe_key(setup):
+    """Stable identity: symbol + timeframe + setup type + third pivot timestamp."""
+    p3 = setup.get("p3") or {}
+    pivot_timestamp = p3.get("date") or p3.get("timestamp") or p3.get("index")
+    if pivot_timestamp is None:
+        raise ValueError("A Trullas signal requires a stable P3 timestamp for deduplication.")
+    return "|".join((
+        str(setup.get("symbol", "")).upper(),
+        str(setup.get("timeframe", "")),
+        str(setup.get("type", "")),
+        str(pivot_timestamp),
+    ))
 
 # ==========================================
 # 7. SCAN ENGINE
 # ==========================================
-def run_scan_cycle(tickers, timeframe="1d", telegram_token=None, chat_id=None, webhook_url=None, min_atr_pct=0.0):
+def run_scan_cycle(
+    tickers,
+    timeframe="1d",
+    telegram_token=None,
+    chat_id=None,
+    webhook_url=None,
+    min_atr_pct=0.0,
+    seen_signals_path=None,
+):
     log(f"Starting Scan Cycle across {len(tickers)} symbols on timeframe [{timeframe}] (Min ATR%: {min_atr_pct}%)...", "HEADER")
     found_count = 0
     stagnant_count = 0
-    
+    state_path = seen_signals_path or default_seen_signals_path()
+    try:
+        seen_keys = load_seen_signal_keys(state_path)
+    except RuntimeError as error:
+        # Never silently reset a corrupt deduplication journal and re-broadcast
+        # three months of historical signals.
+        log(str(error), "ERROR")
+        return 0
+
+    telegram_configured = bool(telegram_token and chat_id)
+    discord_configured = bool(webhook_url)
+
     for symbol in tickers:
         candles = fetch_yahoo_candles(symbol, timeframe=timeframe, range_param="3mo")
         if not candles:
             continue
-            
+
         # Volatility / Liquidity ATR check
         if min_atr_pct > 0.0:
             atr_vals = calculate_atr(candles, 14)
@@ -1020,41 +1113,76 @@ def run_scan_cycle(tickers, timeframe="1d", telegram_token=None, chat_id=None, w
                 continue
 
         setups = detect_trullas_divergences(symbol, timeframe, candles)
-        if setups:
-            found_count += len(setups)
-            # SEC Filings check for US tickers
-            sec_filings = fetch_sec_filings(symbol)
-            filing_str = f" | SEC Filings: {len(sec_filings)} found" if sec_filings else ""
-            
-            for s in setups:
-                setup_name = "🟢 BULLISH TRIPLE DIVERGENCE" if "BULLISH" in s["type"] else "🔴 BEARISH TRIPLE DIVERGENCE"
-                log(f"{setup_name} detected on {symbol} (Score: {s['score']}%{filing_str})", "SUCCESS")
-                log(f"  Price: ${s['currentPrice']} | Stop Loss: ${s['stopLoss']} | Trigger (23.6% Fib): ${s['triggerPrice']}", "INFO")
-                log(f"  Targets: TP1 (38.2%) = ${s['tp1_382']} | TP2 (61.8% Golden Pocket) = ${s['tp2_618']} | R:R = 1:{s['riskRewardRatio']}", "INFO")
-                log(f"  Points: P1={s['p1']['price']} -> P2={s['p2']['price']} -> P3={s['p3']['price']}", "INFO")
-                log(f"  Trullas Scaling: Tranche 1 (33%) at Trigger, Tranche 2 (33%) on Retest, Tranche 3 (34%) on Trend Expansion", "INFO")
-                
-                # Push notifications
-                alert_text = (
-                    f"*{setup_name} Detected!*\n"
-                    f"• *Symbol:* `{symbol}` ({timeframe})\n"
-                    f"• *Score:* {s['score']}%\n"
-                    f"• *Current Price:* ${s['currentPrice']}\n"
-                    f"• *Trigger (23.6% Fib):* ${s['triggerPrice']}\n"
-                    f"• *Stop Loss:* ${s['stopLoss']}\n"
-                    f"• *Target 1 (38.2%):* ${s['tp1_382']}\n"
-                    f"• *Target 2 (61.8%):* ${s['tp2_618']}\n"
-                    f"• *Risk/Reward:* 1:{s['riskRewardRatio']}\n"
-                    f"• *Trullàs Scaling:* 33% / 33% / 34% Tranches"
-                )
-                if sec_filings:
-                    latest_form = sec_filings[0]
-                    alert_text += f"\n• *SEC EDGAR:* Form {latest_form['form']} filed on {latest_form['filingDate']}"
-                
-                send_telegram_alert(telegram_token, chat_id, alert_text)
-                send_discord_webhook(webhook_url, alert_text)
-                
-    log(f"Scan cycle complete. Found {found_count} setups. (Excluded {stagnant_count} stagnant symbols below ATR threshold)", "INFO")
+        actionable = []
+        for setup in setups:
+            try:
+                signal_key = build_signal_dedupe_key(setup)
+            except ValueError as error:
+                log(f"Skipping unkeyed signal for {symbol}: {error}", "WARN")
+                continue
+            telegram_key = signal_key + "|telegram"
+            discord_key = signal_key + "|discord"
+            needs_telegram = telegram_configured and telegram_key not in seen_keys
+            needs_discord = discord_configured and discord_key not in seen_keys
+            needs_local_log = not telegram_configured and not discord_configured and signal_key not in seen_keys
+            if needs_telegram or needs_discord or needs_local_log:
+                actionable.append((setup, signal_key, needs_telegram, needs_discord, needs_local_log))
+
+        if not actionable:
+            continue
+
+        found_count += len(actionable)
+        # SEC filings are fetched only for newly confirmed, not-yet-delivered signals.
+        sec_filings = fetch_sec_filings(symbol)
+        filing_str = f" | SEC Filings: {len(sec_filings)} found" if sec_filings else ""
+
+        for setup, signal_key, needs_telegram, needs_discord, needs_local_log in actionable:
+            setup_name = "🟢 BULLISH TRIPLE DIVERGENCE" if "BULLISH" in setup["type"] else "🔴 BEARISH TRIPLE DIVERGENCE"
+            log(f"{setup_name} confirmed on {symbol} (Score: {setup['score']}%{filing_str})", "SUCCESS")
+            log(f"  P3: {setup['p3'].get('date', 'unknown')} | Confirmed: {setup.get('confirmationDate', 'unknown')}", "INFO")
+            log(f"  Price: ${setup['currentPrice']} | Stop Loss: ${setup['stopLoss']} | Trigger (23.6% Fib): ${setup['triggerPrice']}", "INFO")
+            log(f"  Targets: TP1 (38.2%) = ${setup['tp1_382']} | TP2 (61.8% Golden Pocket) = ${setup['tp2_618']} | R:R = 1:{setup['riskRewardRatio']}", "INFO")
+            log(f"  Points: P1={setup['p1']['price']} -> P2={setup['p2']['price']} -> P3={setup['p3']['price']}", "INFO")
+
+            alert_text = (
+                f"*{setup_name} Confirmed!*\n"
+                f"• *Symbol:* `{symbol}` ({timeframe})\n"
+                f"• *P3:* {setup['p3'].get('date', 'unknown')} | *Confirmed:* {setup.get('confirmationDate', 'unknown')}\n"
+                f"• *Score:* {setup['score']}%\n"
+                f"• *Current Price:* ${setup['currentPrice']}\n"
+                f"• *Trigger (23.6% Fib):* ${setup['triggerPrice']}\n"
+                f"• *Stop Loss:* ${setup['stopLoss']}\n"
+                f"• *Target 1 (38.2%):* ${setup['tp1_382']}\n"
+                f"• *Target 2 (61.8%):* ${setup['tp2_618']}\n"
+                f"• *Risk/Reward:* 1:{setup['riskRewardRatio']}\n"
+                f"• *Trullàs Scaling:* 33% / 33% / 34% Tranches"
+            )
+            if sec_filings:
+                latest_form = sec_filings[0]
+                alert_text += f"\n• *SEC EDGAR:* Form {latest_form['form']} filed on {latest_form['filingDate']}"
+
+            if needs_telegram and send_telegram_alert(telegram_token, chat_id, alert_text):
+                seen_keys.add(signal_key + "|telegram")
+                try:
+                    save_seen_signal_keys(seen_keys, state_path)
+                except Exception as error:
+                    log(f"Could not persist Telegram dedupe key; a later cycle may retry: {error}", "ERROR")
+
+            if needs_discord and send_discord_webhook(webhook_url, alert_text):
+                seen_keys.add(signal_key + "|discord")
+                try:
+                    save_seen_signal_keys(seen_keys, state_path)
+                except Exception as error:
+                    log(f"Could not persist Discord dedupe key; a later cycle may retry: {error}", "ERROR")
+
+            if needs_local_log:
+                seen_keys.add(signal_key)
+                try:
+                    save_seen_signal_keys(seen_keys, state_path)
+                except Exception as error:
+                    log(f"Could not persist local signal dedupe key: {error}", "ERROR")
+
+    log(f"Scan cycle complete. Found {found_count} new confirmed signals. (Excluded {stagnant_count} stagnant symbols below ATR threshold)", "INFO")
     return found_count
 
 def main():
