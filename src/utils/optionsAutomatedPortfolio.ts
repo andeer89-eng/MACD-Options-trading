@@ -91,8 +91,11 @@ export interface OptionsTradeLog {
   positionId: string;
   contract: string;
   action:
+    | 'BUY_TO_OPEN'
+    | 'SELL_TO_CLOSE'
     | 'SELL_TO_OPEN'
     | 'BUY_TO_CLOSE'
+    | 'UNKNOWN'
     | 'EXPIRED_WORTHLESS'
     | 'EXPIRED_ITM_ASSIGNED'
     | 'EXPIRED_ITM_EXERCISED'
