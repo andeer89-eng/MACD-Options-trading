@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import unittest
+import json
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
@@ -14,18 +15,22 @@ MARKET_TZ = ZoneInfo("America/New_York")
 def build_payload():
     bars = []
     first_day = datetime(2026, 1, 2, tzinfo=MARKET_TZ)
-    for index in range(80):
-        day = first_day + timedelta(days=index)
-        close = 100.0 + index * 0.15 + ((index % 7) - 3) * 0.08
-        open_price = close - 0.12
-        bars.append({
-            "timestampMs": int(day.timestamp() * 1000),
-            "open": open_price,
-            "high": close + 0.9,
-            "low": open_price - 0.9,
-            "close": close,
-            "volume": 100_000 + index * 1_000,
-        })
+    index = 0
+    day = first_day
+    while index < 80:
+        if day.weekday() < 5:
+            close = 100.0 + index * 0.15 + ((index % 7) - 3) * 0.08
+            open_price = close - 0.12
+            bars.append({
+                "timestampMs": int(day.timestamp() * 1000),
+                "open": open_price,
+                "high": close + 0.9,
+                "low": open_price - 0.9,
+                "close": close,
+                "volume": 100_000 + index * 1_000,
+            })
+            index += 1
+        day += timedelta(days=1)
     return {
         "mode": "PAPER",
         "researchOnly": True,
@@ -57,9 +62,12 @@ class HikyuuNativeEngineTests(unittest.TestCase):
         self.assertEqual(len(result["datasetDigest"]), 64)
         self.assertGreater(len(result["indicatorRows"]), 0)
         self.assertIsNotNone(result["last"])
-        self.assertIn("ema12_value", result["last"])
-        self.assertIn("ema26_value", result["last"])
+        self.assertIn("ema12_value0", result["last"])
+        self.assertIn("ema26_value0", result["last"])
+        self.assertIn("rsi14_value0", result["last"])
+        self.assertIn("atr_sma14_value0", result["last"])
         self.assertTrue(any(key.startswith("macd_value") for key in result["last"]))
+        json.dumps(result, allow_nan=False)
 
 
 if __name__ == "__main__":
