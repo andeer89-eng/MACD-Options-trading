@@ -42,5 +42,5 @@ test('calculates out-of-sample equity metrics with peak-to-trough drawdown', () 
   assert.equal(metrics.observations, 3);
   assert.equal(metrics.maxDrawdownPct, 10);
   assert.ok(Number.isFinite(metrics.sharpe));
-  assert.equal(metrics.totalReturnPct, 8.900000000000002);
+  assert.ok(Math.abs(metrics.totalReturnPct - 8.9) < 1e-9);
 });
