@@ -320,6 +320,7 @@ def run_hikyuu_walkforward(payload: dict, config: dict | None = None) -> dict:
             fast = EMA(CLOSE(), n=candidate["fast"])
             slow = EMA(CLOSE(), n=candidate["slow"])
             system = SYS_Simple(
+                tm=tm,
                 mm=MM_FixedCount(settings["sharesPerEntry"]),
                 sg=SG_Cross(fast, slow),
                 sp=SP_FixedPercent(settings["slippagePct"]),
