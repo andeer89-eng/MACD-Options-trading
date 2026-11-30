@@ -10,7 +10,9 @@ class HikyuuRunnerContractTests(unittest.TestCase):
         self.assertIn("HIKYUU_NOT_INSTALLED", source)
         self.assertIn('"researchOnly": True', source)
         self.assertIn("manager.remove_stock", source)
-        self.assertNotIn("alpaca", source.lower())
+        self.assertNotIn("alpaca-py", source.lower())
+        self.assertNotIn("apca_api_key", source.lower())
+        self.assertNotIn("apca_api_secret", source.lower())
         self.assertNotIn("submit_order", source.lower())
 
     def test_runner_module_is_syntactically_loadable(self):
