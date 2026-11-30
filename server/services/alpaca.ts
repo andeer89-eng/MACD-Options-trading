@@ -898,7 +898,7 @@ export function createAlpacaService(options: AlpacaServiceOptions = {}) {
     if (!start || !end || !Number.isFinite(startMs) || !Number.isFinite(endMs) || startMs >= endMs) {
       throw new AlpacaApiError(400, 'start and end must be valid ISO-8601 timestamps with start earlier than end.');
     }
-    if (!/[TtZz]|[+-]\d{2}:?\d{2}$/.test(start) || !/[TtZz]|[+-]\d{2}:?\d{2}$/.test(end)) {
+    if (!/(?:[Zz]|[+-]\d{2}:?\d{2})$/.test(start) || !/(?:[Zz]|[+-]\d{2}:?\d{2})$/.test(end)) {
       throw new AlpacaApiError(400, 'Historical research timestamps must include an explicit timezone.');
     }
     const requestedLimit = params.limit ?? 10000;
