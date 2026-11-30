@@ -1155,7 +1155,7 @@ export function alpacaOrdersToAutomatedLogs(orders: AlpacaOrderDTO[]): Automated
  * no fixed UTC offset is assumed.
  */
 export function getOptionExpirationMarketCloseMs(expirationDate: string): number | null {
-  const match = /^(\\d{4})-(\\d{2})-(\\d{2})$/.exec(expirationDate);
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(expirationDate);
   if (!match) return null;
   const year = Number(match[1]);
   const month = Number(match[2]);
