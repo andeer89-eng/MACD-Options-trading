@@ -323,8 +323,14 @@ export function validateOrderRequest(
   if (raw.stop_price !== undefined && Number.isFinite(Number(raw.stop_price))) {
     payload.stop_price = Number(Number(raw.stop_price).toFixed(2));
   }
-  if (typeof raw.client_order_id === 'string' && raw.client_order_id.trim()) {
-    payload.client_order_id = raw.client_order_id.trim().slice(0, 48);
+  if (raw.client_order_id !== undefined) {
+    const clientOrderId = typeof raw.client_order_id === 'string' ? raw.client_order_id.trim() : '';
+    if (!/^[A-Za-z0-9_-]{1,48}$/.test(clientOrderId)) {
+      return { ok: false, error: 'client_order_id must contain 1-48 alphanumeric, dash, or underscore characters.' };
+    }
+    // Preserve the exact validated identifier. Never truncate an ID after it
+    // has been bound to an immutable order intent in the execution ledger.
+    payload.client_order_id = clientOrderId;
   }
   if (!isOption && raw.order_class === 'bracket') {
     payload.order_class = 'bracket';
