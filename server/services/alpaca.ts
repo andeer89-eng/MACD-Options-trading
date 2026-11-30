@@ -1216,7 +1216,7 @@ export function createAlpacaService(options: AlpacaServiceOptions = {}) {
 
     let proposedRiskExposureUsd = 0;
     if (isOpeningShortPutSell) {
-      const match = validated.payload.symbol.match(/P(\\d{8})$/);
+      const match = validated.payload.symbol.match(/P(\d{8})$/);
       proposedRiskExposureUsd = match ? (Number(match[1]) / 1000) * 100 * validated.payload.qty : 0;
       if (!(proposedRiskExposureUsd > 0)) {
         throw new AlpacaApiError(400, 'Short-put strike collateral could not be calculated from the OCC symbol.');
