@@ -59,6 +59,23 @@ describe('portfolioRiskEngine', () => {
     assert.ok((report.monthlyDrawdownPct ?? 0) >= 8);
   });
 
+  it('measures weekly and monthly drawdown from each rolling window high-water mark', () => {
+    const points = history(100_000);
+    points.push({
+      timestamp: Math.floor((now.getTime() - 3 * 86_400_000) / 1000),
+      equity: 105_000,
+    });
+    points.push({
+      timestamp: Math.floor((now.getTime() - 20 * 86_400_000) / 1000),
+      equity: 115_000,
+    });
+    const report = evaluatePortfolioRisk(baseParams({ equityHistory: points }));
+    assert.equal(report.weeklyDrawdownPct, 4.76);
+    assert.equal(report.monthlyDrawdownPct, 13.04);
+    assert.equal(report.allowNewEntries, false);
+    assert.ok(report.reasons.some(reason => reason.includes('Monthly drawdown')));
+  });
+
   it('fails closed if rolling equity history is missing or stale', () => {
     const report = evaluatePortfolioRisk(baseParams({ equityHistory: [] }));
     assert.equal(report.allowNewEntries, false);
