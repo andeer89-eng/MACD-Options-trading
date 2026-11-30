@@ -82,9 +82,6 @@ bars are not supported by this first runner.
 
 ## Validation status
 
-The runner targets the Hikyuu 3.0.2 Python API. The repository CI does not install
-or execute the native Hikyuu extension; an environment with the pinned wheel
-must still execute the CLI and compare indicator values against an independent
-reference before results are treated as validated. No Hikyuu result is eligible
+The runner targets the published Hikyuu 3.0.0 core package (3.0.2 is the separate optional plugin package). A dedicated native integration workflow installs Hikyuu on Ubuntu 24.04 / Python 3.12 and exercises the external-Stock API against synthetic daily bars. This verifies the actual native API path, not historical Alpaca data entitlements or indicator parity with the TypeScript Stock Bot. A separate data-parity run is still required before research results are treated as validated. No Hikyuu result is eligible
 for live or Paper execution before parity testing and a separate human-reviewed
 release.
