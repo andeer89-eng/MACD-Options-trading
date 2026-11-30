@@ -1149,6 +1149,50 @@ export function alpacaOrdersToAutomatedLogs(orders: AlpacaOrderDTO[]): Automated
     });
 }
 
+/**
+ * Resolve the standard US equity-option market-close instant for an OCC
+ * expiration date. Intl's IANA timezone database handles EST/EDT transitions;
+ * no fixed UTC offset is assumed.
+ */
+export function getOptionExpirationMarketCloseMs(expirationDate: string): number | null {
+  const match = /^(\\d{4})-(\\d{2})-(\\d{2})$/.exec(expirationDate);
+  if (!match) return null;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const targetLocalAsUtc = Date.UTC(year, month - 1, day, 16, 0, 0);
+  if (new Date(targetLocalAsUtc).toISOString().slice(0, 10) !== expirationDate) return null;
+
+  const formatter = new Intl.DateTimeFormat('en-US', {
+    timeZone: 'America/New_York',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    hourCycle: 'h23',
+  });
+
+  // Iteratively solve UTC = desired local wall time - timezone offset.
+  let candidateUtc = targetLocalAsUtc;
+  for (let attempt = 0; attempt < 4; attempt++) {
+    const parts = Object.fromEntries(
+      formatter.formatToParts(new Date(candidateUtc))
+        .filter(part => part.type !== 'literal')
+        .map(part => [part.type, Number(part.value)]),
+    ) as Record<string, number>;
+    const observedLocalAsUtc = Date.UTC(
+      parts.year, parts.month - 1, parts.day,
+      parts.hour, parts.minute, parts.second,
+    );
+    const correction = targetLocalAsUtc - observedLocalAsUtc;
+    candidateUtc += correction;
+    if (correction === 0) break;
+  }
+  return Number.isFinite(candidateUtc) ? candidateUtc : null;
+}
+
 export function alpacaPositionsToOptionsPositions(
   optionPositions: AlpacaPositionDTO[],
   orders: AlpacaOrderDTO[],
@@ -1158,7 +1202,7 @@ export function alpacaPositionsToOptionsPositions(
   return optionPositions.map((pos) => {
     const parsed = parseOccOptionSymbol(pos.symbol);
     const matchingOrder = orders.find((o) => o.symbol === pos.symbol && o.filled_qty > 0);
-    const expMs = parsed.expiration ? new Date(`${parsed.expiration}T20:00:00Z`).getTime() : nowMs + 7 * 86_400_000;
+    const expMs = parsed.expiration ? (getOptionExpirationMarketCloseMs(parsed.expiration) ?? nowMs) : nowMs + 7 * 86_400_000;
     const dte = Math.max(0, Math.ceil((expMs - nowMs) / 86_400_000));
     const contracts = Math.max(1, Math.abs(pos.qty));
     const entryPrem = Number(pos.avg_entry_price.toFixed(2));
