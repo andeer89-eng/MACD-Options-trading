@@ -1,4 +1,4 @@
-import { evaluatePortfolioRisk, evaluateShortPutOrderRisk } from '../../src/utils/portfolioRiskEngine.ts';
+import { evaluatePortfolioRisk, evaluateLongOptionOrderRisk, evaluateShortPutOrderRisk } from '../../src/utils/portfolioRiskEngine.ts';
 import { validateShortPutEntryQuote } from './optionQuotePolicy.ts';
 
 export const ALPACA_PAPER_ENDPOINT = 'https://paper-api.alpaca.markets';
@@ -1006,6 +1006,9 @@ export function createAlpacaService(options: AlpacaServiceOptions = {}) {
     const positions = (Array.isArray(rawPositions) ? rawPositions : []).map((p) => ({
       symbol: String(p?.symbol || '').toUpperCase(), asset_class: String(p?.asset_class || ''),
       qty: toNum(p?.qty), side: String(p?.side || ''), market_value: toNum(p?.market_value),
+      option_max_loss_usd: String(p?.asset_class || '') === 'us_option' && toNum(p?.qty) > 0
+        ? Math.max(Math.abs(toNum(p?.cost_basis, 0)), Math.abs(toNum(p?.market_value, 0)))
+        : 0,
       current_price: toNum(p?.current_price, 0),
     }));
     const rawWorkingOrders = Array.isArray(rawOpenOrders) ? rawOpenOrders : [];
@@ -1027,7 +1030,51 @@ export function createAlpacaService(options: AlpacaServiceOptions = {}) {
     }
     const isRiskReducing = requestsClose && validated.payload.qty <= Math.max(0, heldQty - pendingCloseQty);
     const isOpeningShortPutSell = isShortPutSell && !isRiskReducing;
-    // Every working equity order contributes remaining notional to gross exposure.
+    const isOpeningShortCallSell = validated.isOption &&
+      validated.payload.side === 'sell' &&
+      /C\\d{8}$/.test(validated.payload.symbol) &&
+      !isRiskReducing;
+    if (isOpeningShortCallSell) {
+      throw new AlpacaApiError(409, 'Opening short calls are disabled: covered-call collateral and adjusted-deliverable risk are not certified by the current portfolio risk model.');
+    }
+    const isOpeningLongOptionBuy = validated.isOption &&
+      validated.payload.side === 'buy' &&
+      !isRiskReducing;
+
+    // Price all opening/working long-option buys with a fresh OPRA ask when no
+    // limit cap exists. An unpriceable working option order fails closed.
+    const optionBuySymbols = new Set<string>();
+    for (const order of rawWorkingOrders) {
+      const symbol = String(order?.symbol || '').toUpperCase();
+      const isOptionOrder = String(order?.asset_class || '') === 'us_option' || isOccOptionSymbol(symbol);
+      const side = String(order?.side || '');
+      const remaining = Math.max(0, toNum(order?.qty) - toNum(order?.filled_qty));
+      const position = positions.find((item) => item.symbol === symbol);
+      const positionSide = String(position?.side || (Number(position?.qty) < 0 ? 'short' : 'long'));
+      const closesExisting = Boolean(position && remaining > 0 &&
+        ((positionSide === 'short' && side === 'buy') || (positionSide === 'long' && side === 'sell')));
+      if (isOptionOrder && side === 'buy' && remaining > 0 && !closesExisting && !toNullableNum(order?.limit_price)) {
+        optionBuySymbols.add(symbol);
+      }
+    }
+    if (isOpeningLongOptionBuy && validated.payload.limit_price === undefined) {
+      optionBuySymbols.add(validated.payload.symbol);
+    }
+    const optionAskBySymbol = new Map<string, AlpacaOptionSnapshotItem>();
+    if (optionBuySymbols.size > 0) {
+      const askSnapshot = await getOptionSnapshots({ symbols: [...optionBuySymbols], feed: 'opra' });
+      for (const quote of askSnapshot.snapshots) optionAskBySymbol.set(quote.symbol, quote);
+    }
+    const resolveLongOptionAsk = (symbol: string): number => {
+      const quote = optionAskBySymbol.get(symbol);
+      if (!quote || quote.quoteStatus !== 'FRESH' || !quote.isUsable ||
+          quote.askPrice === null || quote.askPrice <= 0 || quote.askSize <= 0) {
+        throw new AlpacaApiError(503, `A fresh, usable OPRA ask is required to price long-option exposure for ${symbol}.`);
+      }
+      return quote.askPrice;
+    };
+
+    // Every working equity order contributes remaining notional to gross exposure.    // Every working equity order contributes remaining notional to gross exposure.
     // If no order price is known, use the held position mark or a fresh IEX trade;
     // inability to price a working order fails closed rather than understating exposure.
     const openOrders = await Promise.all(rawWorkingOrders.map(async (o) => {
@@ -1038,13 +1085,24 @@ export function createAlpacaService(options: AlpacaServiceOptions = {}) {
       const limitPrice = toNullableNum(o?.limit_price);
       const stopPrice = toNullableNum(o?.stop_price);
       const isEquity = assetClass === 'us_equity' || /^[A-Z][A-Z0-9.\\-]{0,9}$/.test(symbol);
+      const isOptionOrder = assetClass === 'us_option' || isOccOptionSymbol(symbol);
+      const heldPositionForOrder = positions.find((p) => p.symbol === symbol);
+      const heldSideForOrder = String(heldPositionForOrder?.side ||
+        (Number(heldPositionForOrder?.qty) < 0 ? 'short' : 'long'));
+      const closesExistingOption = Boolean(heldPositionForOrder && remainingQty > 0 &&
+        ((heldSideForOrder === 'short' && side === 'buy') ||
+         (heldSideForOrder === 'long' && side === 'sell')));
       let estimatedExposureUsd: number | undefined;
       if (isEquity && remainingQty > 0) {
         const heldMark = positions.find((p) => p.symbol === symbol)?.current_price || 0;
         const referencePrice = limitPrice ?? stopPrice ?? (heldMark > 0 ? heldMark : await fetchLatestEquityPrice(symbol));
         estimatedExposureUsd = referencePrice * remainingQty;
+      } else if (isOptionOrder && side === 'buy' && remainingQty > 0 && !closesExistingOption) {
+        const premiumCap = limitPrice ?? resolveLongOptionAsk(symbol);
+        estimatedExposureUsd = premiumCap * 100 * remainingQty;
       }
       return {
+        symbol, asset_class: assetClass, side, qty: remainingQty,      return {
         symbol, asset_class: assetClass, side, qty: remainingQty,
         status: String(o?.status || ''), limit_price: limitPrice,
         ...(estimatedExposureUsd !== undefined ? { estimated_exposure_usd: estimatedExposureUsd } : {}),
@@ -1054,6 +1112,27 @@ export function createAlpacaService(options: AlpacaServiceOptions = {}) {
       symbol: validated.payload.symbol, asset_class: 'us_option', side: 'sell' as const,
       qty: validated.payload.qty, status: 'new', limit_price: validated.payload.limit_price ?? null,
     });
+    if (isOpeningLongOptionBuy) {
+      const premiumCap = validated.payload.limit_price ?? resolveLongOptionAsk(validated.payload.symbol);
+      const longOptionRisk = evaluateLongOptionOrderRisk({
+        symbol: validated.payload.symbol,
+        contracts: validated.payload.qty,
+        premiumPerShare: premiumCap,
+        equity,
+      });
+      if (!longOptionRisk.allowed) {
+        throw new AlpacaApiError(409, longOptionRisk.reason || 'Long-option maximum premium loss limit exceeded.');
+      }
+      openOrders.push({
+        symbol: validated.payload.symbol,
+        asset_class: 'us_option',
+        side: 'buy' as const,
+        qty: validated.payload.qty,
+        status: 'new',
+        limit_price: validated.payload.limit_price ?? null,
+        estimated_exposure_usd: longOptionRisk.maxLossUsd,
+      });
+    }
     if (!validated.isOption && !isRiskReducing) {
       const positionMark = positions.find((p) => p.symbol === validated.payload.symbol)?.current_price || 0;
       const orderReferencePrice = validated.payload.limit_price ?? validated.payload.stop_price ??
