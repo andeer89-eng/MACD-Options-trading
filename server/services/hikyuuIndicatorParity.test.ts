@@ -77,6 +77,7 @@ function buildParityFixture(count = 45) {
       start: '2026-01-01T00:00:00Z',
       end: '2026-03-10T00:00:00Z',
       fetchedAt: '2026-03-10T12:00:00Z',
+      amountSemantics: 'zero_placeholder_not_supplied_by_daily_bars_adapter',
     },
     bars: bars.length,
     indicatorRows,
@@ -100,7 +101,7 @@ describe('Hikyuu indicator parity diagnostics', () => {
     assert.equal(report.metrics.ema12.meanAbsoluteError, 0);
     assert.equal(report.metrics.macdHistogram.maxAbsoluteError, 0);
     assert.equal(report.metrics.atr14.methodComparable, false);
-    assert.equal(report.datasetDigest, 'a'.repeat(64));
+    assert.equal(report.datasetDigest, fixture.engineOutput.datasetDigest);
     assert.equal(report.diagnosticOnly, true);
     assert.equal(report.promotionEligible, false);
   });
