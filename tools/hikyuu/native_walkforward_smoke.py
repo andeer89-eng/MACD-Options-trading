@@ -80,7 +80,7 @@ class HikyuuNativeWalkForwardTests(unittest.TestCase):
         self.assertEqual(result["engine"], "hikyuu")
         self.assertEqual(result["engineVersion"], "3.0.0")
         self.assertEqual(result["method"], "SYS_WalkForward")
-        self.assertEqual(result["selection"]["selector"], "crtSEOptimal")
+        self.assertEqual(result["selection"]["selector"], "PrecomputedWalkForwardSelector")
         self.assertEqual(
             result["selection"]["rankingMetric"],
             "Training-end account equity net of estimated commission",
