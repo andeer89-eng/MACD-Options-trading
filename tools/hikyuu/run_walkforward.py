@@ -131,7 +131,7 @@ def run_hikyuu_walkforward(payload: dict, config: dict | None = None) -> dict:
     """Execute Hikyuu SYS_WalkForward and return only the rolling OOS ledger."""
     try:
         from hikyuu import (
-            CLOSE, Datetime, EMA, MM_FixedCount, Query, SelectorBase, SystemWeight,
+            CLOSE, Datetime, EMA, MM_FixedCount, Query, SE_PerformanceOptimal,
             SG_Cross, SP_FixedPercent, Stock, StockManager, SYS_Simple,
             SYS_WalkForward, TC_Zero, crtTM,
         )
@@ -211,129 +211,11 @@ def run_hikyuu_walkforward(payload: dict, config: dict | None = None) -> dict:
             candidate_systems.append(system)
 
         print(f"HIKYUU_WF_STAGE:candidates_ready:{len(candidate_systems)}", flush=True)
-        close_by_market_date = {
-            datetime.fromtimestamp(ts / 1000, tz=US_EQUITY_TZ).strftime("%Y-%m-%d"): close
-            for ts, _open, _high, _low, close, _volume in bars
-        }
-
-        def training_equity(system, end_date) -> float:
-            """Cash plus marked long shares minus estimated training commissions."""
-            cash_balance = settings["initialBalance"]
-            shares_held = 0.0
-            cumulative_commission = 0.0
-            for trade in system.get_trade_record_list():
-                business = getattr(trade, "business", None)
-                business_name = str(getattr(business, "name", business)).split(".")[-1].upper()
-                number = float(getattr(trade, "number", 0.0) or 0.0)
-                real_price = float(getattr(trade, "real_price", 0.0) or 0.0)
-                cash_balance = float(getattr(trade, "cash", cash_balance))
-                if business_name in ("BUY", "BUSINESS_BUY"):
-                    shares_held += number
-                elif business_name in ("SELL", "BUSINESS_SELL"):
-                    shares_held -= number
-                else:
-                    continue
-                notional = abs(real_price * number)
-                if notional > 0:
-                    cumulative_commission += max(
-                        notional * settings["commissionRate"],
-                        settings["minimumCommission"],
-                    )
-
-            close = close_by_market_date.get(_market_date_key(end_date))
-            if close is None or shares_held < -1e-8:
-                return float("nan")
-            return cash_balance + max(0.0, shares_held) * close - cumulative_commission
-
-        # Score each candidate on the trailing training window with native
-        # Hikyuu System/TradeManager objects. Only the winning candidate ID is
-        # exposed to the following OOS window.
-        selection_by_date = {}
-        selection_windows = []
-        train_start = 0
-        while train_start + settings["trainLen"] < len(bars):
-            train_end = train_start + settings["trainLen"]
-            test_start = train_end
-            test_end = min(test_start + settings["testLen"], len(bars))
-            train_kdata = kdata.get_sub_kdata(train_start, train_end)
-            if len(train_kdata) != settings["trainLen"]:
-                raise RuntimeError("HIKYUU_WF_TRAINING_SLICE_LENGTH_MISMATCH")
-
-            candidate_scores = []
-            for candidate in settings["candidates"]:
-                training_tm = crtTM(
-                    hku_dates[train_start],
-                    settings["initialBalance"],
-                    TC_Zero(),
-                    f"HIKYUU_TRAIN_{candidate['id']}",
-                )
-                train_system = SYS_Simple(
-                    tm=training_tm,
-                    mm=MM_FixedCount(settings["sharesPerEntry"]),
-                    sg=SG_Cross(
-                        EMA(CLOSE(), n=candidate["fast"]),
-                        EMA(CLOSE(), n=candidate["slow"]),
-                    ),
-                    sp=SP_FixedPercent(settings["slippagePct"]),
-                )
-                train_system.name = candidate["id"]
-                train_system.run(train_kdata, True, False)
-                score = training_equity(train_system, hku_dates[train_end - 1])
-                candidate_scores.append((score, candidate["id"]))
-
-            valid_scores = [item for item in candidate_scores if math.isfinite(item[0])]
-            selected_candidate = max(valid_scores, key=lambda item: item[0])[1] if valid_scores else None
-            for index in range(test_start, test_end):
-                selection_by_date[_market_date_key(hku_dates[index])] = selected_candidate
-            selection_windows.append({
-                "trainingStart": _to_iso(hku_dates[train_start]),
-                "trainingEndExclusive": _to_iso(hku_dates[test_start]),
-                "outOfSampleStart": _to_iso(hku_dates[test_start]),
-                "outOfSampleEndInclusive": _to_iso(hku_dates[test_end - 1]),
-                "selectedCandidateId": selected_candidate,
-                "trainingBars": settings["trainLen"],
-                "outOfSampleBars": test_end - test_start,
-                "trainingCandidateScores": {
-                    candidate_id: round(score, 8) if math.isfinite(score) else None
-                    for score, candidate_id in candidate_scores
-                },
-            })
-            train_start += settings["testLen"]
-        print(f"HIKYUU_WF_STAGE:training_selection_done:{len(selection_windows)}", flush=True)
-
-        candidate_ids = [item["id"] for item in settings["candidates"]]
-
-        class PrecomputedWalkForwardSelector(SelectorBase):
-            def __init__(self, selection_map, ids):
-                super().__init__("HIKYUU_PRECOMPUTED_WALK_FORWARD")
-                self._selection_map = dict(selection_map)
-                self._candidate_ids = list(ids)
-
-            def _calculate(self):
-                # Training choices are frozen before the native OOS driver starts.
-                return None
-
-            def _reset(self):
-                return None
-
-            def _clone(self):
-                return PrecomputedWalkForwardSelector(self._selection_map, self._candidate_ids)
-
-            def get_selected(self, date):
-                candidate_id = self._selection_map.get(_market_date_key(date))
-                if candidate_id is None:
-                    return []
-                try:
-                    candidate_index = self._candidate_ids.index(candidate_id)
-                    prototypes = self.proto_sys_list
-                    if candidate_index >= len(prototypes):
-                        return []
-                    return [SystemWeight(prototypes[candidate_index], 1.0)]
-                except (ValueError, IndexError):
-                    return []
-
-        print("HIKYUU_WF_STAGE:before_selector", flush=True)
-        selector = PrecomputedWalkForwardSelector(selection_by_date, candidate_ids)
+        # Native Hikyuu 3.0.2 OptimalSelectorBase implementation. The older
+        # 3.0.0 wheel had a native crash in these selector constructors; keep
+        # the runtime pin and smoke test coupled to this supported API.
+        selector = SE_PerformanceOptimal("Account Avg Annual Return %", 0)
+        selector.set_param("trace", False)
         print("HIKYUU_WF_STAGE:selector_constructed", flush=True)
         print("HIKYUU_WF_STAGE:before_walkforward_constructor", flush=True)
         walkforward = SYS_WalkForward(
@@ -435,8 +317,8 @@ def run_hikyuu_walkforward(payload: dict, config: dict | None = None) -> dict:
             "datasetDigest": dataset_digest,
             "researchOnly": True,
             "selection": {
-                "selector": "PrecomputedWalkForwardSelector",
-                "rankingMetric": "Training-end account equity net of estimated commission",
+                "selector": "SE_PerformanceOptimal",
+                "rankingMetric": "Account Avg Annual Return %",
                 "candidateGrid": settings["candidates"],
                 "selectedCandidateIds": selected_ids,
                 "windows": selection_windows,
@@ -475,7 +357,7 @@ def run_hikyuu_walkforward(payload: dict, config: dict | None = None) -> dict:
                 "trades": trade_records,
             },
             "limitations": [
-                "This is Hikyuu's native rolling train/test SYS_WalkForward driver with a custom SelectorBase bridge. Each candidate is backtested by native Hikyuu on an isolated trailing training slice; the selector passes the frozen training winner to the following OOS window.",
+                "This is Hikyuu's native rolling train/test SYS_WalkForward with SE_PerformanceOptimal. Each candidate is evaluated only on its trailing training window; the selected native Hikyuu System trades the following OOS window.",
                 "Candidate systems are long-only EMA crossover baselines, not a port of the Stock Bot's Trullas/TTM/EMA-pullback entry logic.",
                 "Hikyuu executes through native TC_Zero to keep parallel selector workers free of Python callbacks. Estimated commissions (rate plus per-trade minimum) are deducted from the realized OOS NAV by fill date after the native run; they do not affect native order-feasibility checks. US regulatory/exchange fees, borrow costs, dividends and tax are not modelled.",
                 "The Alpaca data adapter supplies no dollar turnover; Hikyuu amount remains a zero placeholder and amount-based indicators are excluded.",
