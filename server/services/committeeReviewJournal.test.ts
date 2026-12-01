@@ -237,9 +237,11 @@ test('marks missing Judge after Committee advance as INCOMPLETE, not REJECT', as
     judgeDisposition: null,
     judgeSummary: null,
     judgeConfidence: null,
+    riskMultiplier: 0,
   };
   const saved = await journal.recordCommitteeReview('owner_1', incomplete);
   assert.equal(saved.event.review.governanceDisposition, 'INCOMPLETE');
+  assert.equal(saved.event.review.riskMultiplier, 0);
 });
 
 test('rejects invalid OPTION identity, mismatched candidate and invalid verdict mapping', async () => {
