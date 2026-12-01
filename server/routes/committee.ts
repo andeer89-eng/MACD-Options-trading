@@ -20,6 +20,13 @@ import { selectClosedValidDailyCandles } from '../services/stockBotShadowStrateg
 import { evaluateCandidate360Confluence } from '../../src/utils/confluenceScoringEngine.ts';
 import { summarizeCboeOptionsChain } from '../../src/utils/cboeOptionsEngine.ts';
 import { SP500_UNIVERSE } from '../../src/data/sp500Universe.ts';
+import { buildCommitteeReviewInput } from '../services/committeeReviewSnapshot.ts';
+import {
+  CommitteeReviewJournalError,
+  type CommitteeReviewJournal,
+  type CommitteeReviewAssetClass,
+} from '../services/committeeReviewJournal.ts';
+import { FirebaseAuthUnavailableError } from '../services/firebaseAuth.ts';
 
 const VALID_SYMBOL_REGEX = /^[A-Z][A-Z0-9.\-]{0,14}$/;
 const OCC_OPTION_REGEX = /^([A-Z]{1,6})(\d{6})([CP])(\d{8})$/;
@@ -72,12 +79,16 @@ export interface CommitteeAdapters {
   getUsageSnapshot?: () => GeminiRequestUsageRecord[];
 }
 
+type VerifyToken = (token: string) => Promise<{ uid: string }>;
+
 export interface CommitteeRouterOptions {
   marketData: MarketDataService;
   alpaca?: CommitteeAlpacaDependency;
   apiKeyOverride?: string;
   modelOverride?: string;
   adaptersFactoryOverride?: () => CommitteeAdapters;
+  reviewJournal?: Pick<CommitteeReviewJournal, 'recordCommitteeReview' | 'getCommitteeReviews'>;
+  verifyToken?: VerifyToken;
   now?: () => number;
 }
 
@@ -97,8 +108,107 @@ export function createCommitteeRouter(options: CommitteeRouterOptions): Router {
   const router = Router();
   const now = options.now ?? Date.now;
 
+  router.get('/api/research/committee/reviews', async (req: Request, res: Response) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('Vary', 'Authorization');
+    if (!options.reviewJournal || !options.verifyToken) {
+      res.status(503).json({ error: 'Authenticated Committee review journal is not configured.' });
+      return;
+    }
+    const authorization = req.header('authorization') || '';
+    const match = /^Bearer\s+([^\s]+)$/i.exec(authorization);
+    if (!match) {
+      res.status(401).json({ error: 'Firebase authentication required.' });
+      return;
+    }
+    let uid: string;
+    try {
+      uid = (await options.verifyToken(match[1])).uid;
+    } catch (error) {
+      if (error instanceof FirebaseAuthUnavailableError) {
+        res.status(503).json({ error: 'Authentication service temporarily unavailable.' });
+      } else {
+        res.status(401).json({ error: 'Invalid or expired Firebase ID token.' });
+      }
+      return;
+    }
+    if (typeof uid !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(uid)) {
+      res.status(403).json({ error: 'Authenticated account is not eligible for Committee review data.' });
+      return;
+    }
+
+    const rawAssetClass = req.query.assetClass;
+    if (rawAssetClass !== undefined && rawAssetClass !== 'STOCK' && rawAssetClass !== 'OPTION') {
+      res.status(400).json({ error: 'assetClass must be STOCK or OPTION.' });
+      return;
+    }
+    const rawSymbol = req.query.symbol;
+    const symbol = rawSymbol === undefined ? undefined
+      : typeof rawSymbol === 'string' ? rawSymbol.trim().toUpperCase() : '';
+    if (symbol !== undefined && !VALID_SYMBOL_REGEX.test(symbol)) {
+      res.status(400).json({ error: 'symbol must be a valid ticker symbol.' });
+      return;
+    }
+    const parseInteger = (raw: unknown, fallback: number, max: number): number | null => {
+      if (raw === undefined) return fallback;
+      if (typeof raw !== 'string' || !/^\d{1,6}$/.test(raw)) return null;
+      const value = Number(raw);
+      return Number.isSafeInteger(value) && value >= 0 && value <= max ? value : null;
+    };
+    const limit = parseInteger(req.query.limit, 50, 100);
+    const offset = parseInteger(req.query.offset, 0, 100_000);
+    if (limit === null || limit < 1 || offset === null) {
+      res.status(400).json({ error: 'limit must be 1-100 and offset must be 0-100000.' });
+      return;
+    }
+
+    try {
+      const result = await options.reviewJournal.getCommitteeReviews(uid, {
+        ...(rawAssetClass ? { assetClass: rawAssetClass as CommitteeReviewAssetClass } : {}),
+        ...(symbol ? { symbol } : {}),
+        limit,
+        offset,
+      });
+      res.json({ ...result, readOnly: true, executionEligible: false });
+    } catch (error) {
+      if (error instanceof CommitteeReviewJournalError) {
+        res.status(error.status).json({ error: error.message });
+      } else {
+        res.status(503).json({ error: 'Committee review history is temporarily unavailable.' });
+      }
+    }
+  });
+
   router.post('/api/research/committee', async (req: Request, res: Response) => {
     res.setHeader('Cache-Control', 'no-store');
+
+    let authenticatedUid: string | null = null;
+    const authorization = req.header('authorization');
+    if (authorization !== undefined) {
+      const match = /^Bearer\s+([^\s]+)$/i.exec(authorization);
+      if (!match) {
+        res.status(401).json({ error: 'Invalid Firebase authorization header.' });
+        return;
+      }
+      if (!options.verifyToken) {
+        res.status(503).json({ error: 'Firebase authentication is not configured for Committee journaling.' });
+        return;
+      }
+      try {
+        authenticatedUid = (await options.verifyToken(match[1])).uid;
+      } catch (error) {
+        if (error instanceof FirebaseAuthUnavailableError) {
+          res.status(503).json({ error: 'Authentication service temporarily unavailable.' });
+        } else {
+          res.status(401).json({ error: 'Invalid or expired Firebase ID token.' });
+        }
+        return;
+      }
+      if (!authenticatedUid || !/^[A-Za-z0-9_-]{1,128}$/.test(authenticatedUid)) {
+        res.status(403).json({ error: 'Authenticated account is not eligible for Committee journaling.' });
+        return;
+      }
+    }
 
     const body = req.body;
     if (!body || typeof body !== 'object' || Array.isArray(body)) {
@@ -605,6 +715,36 @@ export function createCommitteeRouter(options: CommitteeRouterOptions): Router {
         });
       }
 
+      let journalStatus: 'JOURNALED' | 'NOT_JOURNALED' | 'FAILED' = 'NOT_JOURNALED';
+      let journalReviewId: string | null = null;
+      let journalReason: string | null = !authenticatedUid
+        ? 'FIREBASE_AUTH_REQUIRED'
+        : !options.reviewJournal
+          ? 'FIRESTORE_REVIEW_JOURNAL_NOT_CONFIGURED'
+          : null;
+      let journalReplayed = false;
+      if (authenticatedUid && options.reviewJournal) {
+        try {
+          const reviewInput = buildCommitteeReviewInput({
+            ownerId: authenticatedUid,
+            pack: packResult.pack,
+            committee,
+            judge,
+            capturedAt: now(),
+          });
+          const saved = await options.reviewJournal.recordCommitteeReview(authenticatedUid, reviewInput);
+          journalStatus = 'JOURNALED';
+          journalReviewId = saved.event.review.reviewId;
+          journalReplayed = saved.replayed;
+          journalReason = null;
+        } catch (error) {
+          journalStatus = 'FAILED';
+          journalReason = error instanceof CommitteeReviewJournalError
+            ? `COMMITTEE_JOURNAL_${error.status}`
+            : 'COMMITTEE_JOURNAL_UNAVAILABLE';
+        }
+      }
+
       res.status(200).json({
         symbol: targetSymbol,
         assetClass,
@@ -648,6 +788,12 @@ export function createCommitteeRouter(options: CommitteeRouterOptions): Router {
           : null,
         committee,
         judge,
+        journal: {
+          status: journalStatus,
+          reviewId: journalReviewId,
+          reason: journalReason,
+          replayed: journalReplayed,
+        },
         aiRequestUsage: adapters.getUsageSnapshot?.() ?? [],
       });
     } catch (err) {
