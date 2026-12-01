@@ -125,6 +125,11 @@ export type CommitteeReviewEvent =
       eventHash: string;
     };
 
+export type CommitteeReviewRecordedEvent =
+  Extract<CommitteeReviewEvent, { eventType: 'COMMITTEE_REVIEW_RECORDED' }>;
+export type CommitteeReviewOutcomeRecordedEvent =
+  Extract<CommitteeReviewEvent, { eventType: 'COMMITTEE_REVIEW_OUTCOME_RECORDED' }>;
+
 export interface CommitteeReviewIntegrity {
   valid: boolean;
   headMatches: boolean;
@@ -601,7 +606,7 @@ export function createFirestoreCommitteeReviewJournal(options: {
     };
   }
 
-  async function append(ownerId: string, input: CommitteeReviewInput): Promise<{ event: CommitteeReviewEvent; replayed: boolean }> {
+  async function append(ownerId: string, input: CommitteeReviewInput): Promise<{ event: CommitteeReviewRecordedEvent; replayed: boolean }> {
     if (!/^[A-Za-z0-9_-]{1,128}$/.test(ownerId)) throw new CommitteeReviewJournalError('Invalid Committee review owner.', 400);
     validateCommitteeReviewInput(input, now());
     const inputSha256 = hash(canonical(input));
@@ -618,7 +623,7 @@ export function createFirestoreCommitteeReviewJournal(options: {
       const saved = await existingEventResponse.json() as { fields?: Record<string, { stringValue?: string }> };
       const stored = saved.fields?.eventJson?.stringValue;
       if (!stored) throw new CommitteeReviewJournalError('Existing Committee review event is malformed.', 500);
-      return { event: JSON.parse(stored) as CommitteeReviewEvent, replayed: true };
+      return { event: JSON.parse(stored) as CommitteeReviewRecordedEvent, replayed: true };
     }
     if (existingEventResponse.status !== 404) throw new CommitteeReviewJournalError('Committee review idempotency lookup failed.', 503);
     if (indexResponse.ok) {
@@ -665,7 +670,7 @@ export function createFirestoreCommitteeReviewJournal(options: {
         },
       };
       const eventBody = { ...body, sequence: sequence + 1, prevHash: previousHash };
-      const event: CommitteeReviewEvent = { ...eventBody, eventHash: hash(canonical(eventBody)) };
+      const event: CommitteeReviewRecordedEvent = { ...eventBody, eventHash: hash(canonical(eventBody)) };
       const eventName = resourceRoot + '/' + eventsPath(ownerId) + '/' + eventId;
       const indexName = resourceRoot + '/' + indexPath(ownerId, input.reviewId);
       const headName = resourceRoot + '/' + headPath(ownerId);
@@ -715,7 +720,7 @@ export function createFirestoreCommitteeReviewJournal(options: {
         if (replay.ok) {
           const saved = await replay.json() as { fields?: Record<string, { stringValue?: string }> };
           const stored = saved.fields?.eventJson?.stringValue;
-          if (stored) return { event: JSON.parse(stored) as CommitteeReviewEvent, replayed: true };
+          if (stored) return { event: JSON.parse(stored) as CommitteeReviewRecordedEvent, replayed: true };
         }
         continue;
       }
@@ -727,7 +732,7 @@ export function createFirestoreCommitteeReviewJournal(options: {
   async function appendOutcome(
     ownerId: string,
     input: CommitteeReviewCounterfactualOutcomeInput,
-  ): Promise<{ event: CommitteeReviewEvent; replayed: boolean }> {
+  ): Promise<{ event: CommitteeReviewOutcomeRecordedEvent; replayed: boolean }> {
     if (!/^[A-Za-z0-9_-]{1,128}$/.test(ownerId)) {
       throw new CommitteeReviewJournalError('Invalid Committee review owner.', 400);
     }
@@ -745,7 +750,7 @@ export function createFirestoreCommitteeReviewJournal(options: {
       const saved = await existingEventResponse.json() as { fields?: Record<string, { stringValue?: string }> };
       const stored = saved.fields?.eventJson?.stringValue;
       if (!stored) throw new CommitteeReviewJournalError('Existing Committee review outcome event is malformed.', 500);
-      return { event: JSON.parse(stored) as CommitteeReviewEvent, replayed: true };
+      return { event: JSON.parse(stored) as CommitteeReviewOutcomeRecordedEvent, replayed: true };
     }
     if (existingEventResponse.status !== 404) {
       throw new CommitteeReviewJournalError('Committee review outcome idempotency lookup failed.', 503);
@@ -797,7 +802,7 @@ export function createFirestoreCommitteeReviewJournal(options: {
         outcome: snapshot,
       };
       const eventBody = { ...body, sequence: sequence + 1, prevHash: previousHash };
-      const event: CommitteeReviewEvent = {
+      const event: CommitteeReviewOutcomeRecordedEvent = {
         ...eventBody,
         eventHash: hash(canonical(eventBody)),
       };
@@ -850,7 +855,7 @@ export function createFirestoreCommitteeReviewJournal(options: {
         if (replay.ok) {
           const saved = await replay.json() as { fields?: Record<string, { stringValue?: string }> };
           const stored = saved.fields?.eventJson?.stringValue;
-          if (stored) return { event: JSON.parse(stored) as CommitteeReviewEvent, replayed: true };
+          if (stored) return { event: JSON.parse(stored) as CommitteeReviewOutcomeRecordedEvent, replayed: true };
         }
         continue;
       }
@@ -859,14 +864,17 @@ export function createFirestoreCommitteeReviewJournal(options: {
     throw new CommitteeReviewJournalError('Committee review journal remained contended after retry limit.', 409);
   }
 
-  async function recordCommitteeReview(ownerId: string, input: CommitteeReviewInput) {
+  async function recordCommitteeReview(
+    ownerId: string,
+    input: CommitteeReviewInput,
+  ): Promise<{ event: CommitteeReviewRecordedEvent; replayed: boolean }> {
     validateCommitteeReviewInput(input, now());
     const events = await readEvents(ownerId);
     const integrity = await verify(ownerId, events);
     if (!integrity.valid || !integrity.headMatches) {
       throw new CommitteeReviewJournalError('Committee review journal integrity verification failed; append is blocked.', 409);
     }
-    const existing = events.find(event =>
+    const existing = events.find((event): event is CommitteeReviewRecordedEvent =>
       event.eventType === 'COMMITTEE_REVIEW_RECORDED' && event.review.reviewId === input.reviewId);
     const inputSha256 = hash(canonical(input));
     if (existing) {
@@ -943,7 +951,7 @@ export function createFirestoreCommitteeReviewJournal(options: {
     ownerId: string,
     reviewId: string,
     input: CommitteeReviewCounterfactualOutcomeInput,
-  ): Promise<{ event: CommitteeReviewEvent; replayed: boolean }> {
+  ): Promise<{ event: CommitteeReviewOutcomeRecordedEvent; replayed: boolean }> {
     if (!/^[A-Za-z0-9_-]{1,128}$/.test(ownerId) ||
         !/^[a-f0-9]{64}$/.test(reviewId) || input.reviewId !== reviewId) {
       throw new CommitteeReviewJournalError('Invalid Committee outcome identity.', 400);
@@ -953,7 +961,7 @@ export function createFirestoreCommitteeReviewJournal(options: {
     if (!integrity.valid || !integrity.headMatches) {
       throw new CommitteeReviewJournalError('Committee review journal integrity verification failed; outcome append is blocked.', 409);
     }
-    const existing = events.find(event =>
+    const existing = events.find((event): event is CommitteeReviewOutcomeRecordedEvent =>
       event.eventType === 'COMMITTEE_REVIEW_OUTCOME_RECORDED' && event.outcome.reviewId === reviewId);
     const inputSha256 = hash(canonical(input));
     if (existing) {

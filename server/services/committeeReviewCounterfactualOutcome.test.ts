@@ -61,8 +61,9 @@ function review(disposition: 'APPROVE' | 'REDUCE' | 'REJECT' = 'REJECT'): Commit
 function candles(): Candle[] {
   return [
     // The pre-decision bar must be excluded even though it reaches the target.
+    // It must sit before the Committee review time, otherwise it is tradable.
     {
-      timestamp: signalAt + 86_400_000,
+      timestamp: reviewAt - 3_600_000,
       dateStr: '2026-01-06',
       open: 100,
       high: 120,
