@@ -31,7 +31,7 @@ function buildValidCandles(count = 75) {
 function createCommitteeTestMarketDataService(
   options: Parameters<typeof createMarketDataService>[0] = {},
 ) {
-  return createCommitteeTestMarketDataService({
+  return createMarketDataService({
     ...options,
     fetchSECCompanyFactsOverride: options.fetchSECCompanyFactsOverride ?? (async (symbol, asOfMs) => {
       const filingDate = new Date(asOfMs - 86_400_000).toISOString().slice(0, 10);
