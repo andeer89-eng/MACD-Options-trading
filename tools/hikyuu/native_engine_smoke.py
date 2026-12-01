@@ -54,7 +54,7 @@ class HikyuuNativeEngineTests(unittest.TestCase):
         result = run_hikyuu(build_payload())
 
         self.assertEqual(result["engine"], "hikyuu")
-        self.assertEqual(result["engineVersion"], "3.0.0")
+        self.assertEqual(result["engineVersion"], "3.0.2")
         self.assertEqual(result["symbol"], "SPY")
         self.assertEqual(result["timeframe"], "1d")
         self.assertEqual(result["bars"], 160)

@@ -52,3 +52,14 @@ The report includes the selected candidate per fold and OOS-only aggregates for 
 The total OOS return is explicitly calculated as the sum of fold OOS net P&L divided by one fixed starting balance. It is not a compounded equity curve because each fold's underlying backtest is initialized separately. Drawdown is reported as the worst and mean fold drawdown, not as a continuous portfolio drawdown across folds.
 
 OOS metrics remain report-only and do not influence any fold's candidate selection.
+
+
+## Hikyuu native walk-forward boundary
+
+The TypeScript Stock Bot walk-forward evaluator and Hikyuu's native
+`SYS_WalkForward` serve different purposes. The former evaluates the existing
+Stock Bot strategy modes and their bounded configuration fields. The latter is
+an independent research baseline using native Hikyuu EMA-crossover systems,
+`SE_PerformanceOptimal`, and rolling train/test windows. Their results must
+not be mixed or treated as identical strategy implementations. The Hikyuu
+runner's cost model, share sizing and OOS NAV are recorded with every output.

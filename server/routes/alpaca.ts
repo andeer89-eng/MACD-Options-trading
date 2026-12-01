@@ -123,7 +123,7 @@ export function createAlpacaRouter(
         typeof source.start !== 'string' || typeof source.end !== 'string' ||
         !Number.isSafeInteger(warmupBars) || warmupBars < 0 || warmupBars >= barCount) {
       res.status(400).json({
-        error: 'A complete Hikyuu engineOutput, source range, 2-10000 bars, and valid warm-up are required.',
+        error: 'A complete Hikyuu engineOutput, source range, 2-5000 bars, and valid warm-up are required.',
         code: 'HIKYUU_PARITY_INVALID_REQUEST',
         mode: 'PAPER',
         researchOnly: true,

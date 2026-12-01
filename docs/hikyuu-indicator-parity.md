@@ -26,7 +26,7 @@ cross-language SHA-256 digest. HTTP 409 `HIKYUU_DATASET_CHANGED` means the data
 was truncated, adjusted, or otherwise changed since the Hikyuu run. The report
 is diagnostic only; the endpoint does not authorize Stock Bot entries.
 
-The native CI workflow also generates Hikyuu output with the actual 3.0.0
+The native CI workflow also generates Hikyuu output with the actual 3.0.2
 extension and feeds it to this comparator against Stock Bot's TypeScript
 indicator functions on identical synthetic bars. It checks row alignment and
 that error metrics are produced; it does not assert numerical equivalence.

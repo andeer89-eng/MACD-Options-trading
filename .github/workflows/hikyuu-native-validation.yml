@@ -19,7 +19,7 @@ permissions:
 
 jobs:
   native:
-    name: Hikyuu 3.0.0 native smoke tests
+    name: Hikyuu 3.0.2 native smoke tests
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
@@ -45,3 +45,5 @@ jobs:
         run: python -m tools.hikyuu.generate_native_parity_fixture /tmp/hikyuu-native-parity.json
       - name: Compare native Hikyuu against Stock Bot indicators
         run: bun run tools/hikyuu/verify_native_parity.ts /tmp/hikyuu-native-parity.json
+      - name: Run native Hikyuu SYS_WalkForward integration test
+        run: python -m unittest tools.hikyuu.native_walkforward_smoke -v
