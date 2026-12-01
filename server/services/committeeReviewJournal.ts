@@ -72,13 +72,58 @@ export type CommitteeReviewSnapshot = CommitteeReviewInput & {
   snapshotSha256: string;
 };
 
-export interface CommitteeReviewEvent {
-  sequence: number;
-  eventType: 'COMMITTEE_REVIEW_RECORDED';
-  review: CommitteeReviewSnapshot;
-  prevHash: string;
-  eventHash: string;
+export interface CommitteeReviewCounterfactualOutcomeInput {
+  reviewId: string;
+  assetClass: 'STOCK';
+  symbol: string;
+  candidateId: string;
+  counterfactual: true;
+  disposition: 'APPROVE' | 'REDUCE' | 'REJECT';
+  status: 'CLOSED';
+  outcomeClass: 'POSITIVE' | 'NEUTRAL' | 'NEGATIVE';
+  signalTimestamp: number;
+  decisionTimestamp: number;
+  realizedAt: number;
+  observedAt: number;
+  entryFillPrice: number;
+  exitPrice: number;
+  exitReason: string;
+  barsHeld: number;
+  rGross: number;
+  costR: number;
+  rNet: number;
+  mfeR: number;
+  maeR: number;
+  policyVersion: 'X1_fixed_v1';
+  dataSource: 'YAHOO_FINANCE_DAILY';
+  dataSha256: string;
+  barsObserved: number;
+  labelSource: 'COMMITTEE_STOCK_TRIPLE_BARRIER_COUNTERFACTUAL_V1';
 }
+
+export type CommitteeReviewCounterfactualOutcomeSnapshot =
+  CommitteeReviewCounterfactualOutcomeInput & {
+    schemaVersion: '1.0.0';
+    recordedAt: number;
+    inputSha256: string;
+    snapshotSha256: string;
+  };
+
+export type CommitteeReviewEvent =
+  | {
+      sequence: number;
+      eventType: 'COMMITTEE_REVIEW_RECORDED';
+      review: CommitteeReviewSnapshot;
+      prevHash: string;
+      eventHash: string;
+    }
+  | {
+      sequence: number;
+      eventType: 'COMMITTEE_REVIEW_OUTCOME_RECORDED';
+      outcome: CommitteeReviewCounterfactualOutcomeSnapshot;
+      prevHash: string;
+      eventHash: string;
+    };
 
 export interface CommitteeReviewIntegrity {
   valid: boolean;
@@ -191,18 +236,72 @@ export function validateCommitteeReviewInput(input: CommitteeReviewInput, now = 
   }
 }
 
+export function validateCommitteeReviewCounterfactualOutcome(
+  outcome: CommitteeReviewCounterfactualOutcomeInput,
+  review: CommitteeReviewSnapshot,
+  now = Date.now(),
+): void {
+  const candidate = review.candidate;
+  if (!outcome ||
+      review.assetClass !== 'STOCK' ||
+      review.governanceDisposition === 'INCOMPLETE' ||
+      !candidate || candidate.assetClass !== 'STOCK' ||
+      outcome.reviewId !== review.reviewId ||
+      outcome.candidateId !== review.reviewId ||
+      outcome.assetClass !== 'STOCK' ||
+      outcome.symbol !== review.symbol ||
+      outcome.counterfactual !== true ||
+      outcome.disposition !== review.governanceDisposition ||
+      outcome.status !== 'CLOSED' ||
+      !['POSITIVE', 'NEUTRAL', 'NEGATIVE'].includes(outcome.outcomeClass) ||
+      !finite(outcome.signalTimestamp) ||
+      outcome.signalTimestamp !== candidate.data.signalTimestamp ||
+      !finite(outcome.decisionTimestamp) ||
+      outcome.decisionTimestamp !== review.createdAt ||
+      !finite(outcome.realizedAt) ||
+      outcome.realizedAt <= review.createdAt ||
+      !finite(outcome.observedAt) ||
+      outcome.observedAt < outcome.realizedAt ||
+      outcome.observedAt > now ||
+      !finite(outcome.entryFillPrice) || outcome.entryFillPrice <= 0 ||
+      !finite(outcome.exitPrice) || outcome.exitPrice <= 0 ||
+      !text(outcome.exitReason) || outcome.exitReason.length > 64 ||
+      !Number.isSafeInteger(outcome.barsHeld) || outcome.barsHeld < 1 || outcome.barsHeld > 15 ||
+      ![outcome.rGross, outcome.costR, outcome.rNet, outcome.mfeR, outcome.maeR].every(finite) ||
+      Math.abs(outcome.rNet - (outcome.rGross - outcome.costR)) > 0.0002 ||
+      outcome.policyVersion !== 'X1_fixed_v1' ||
+      outcome.dataSource !== 'YAHOO_FINANCE_DAILY' ||
+      !digest(outcome.dataSha256) ||
+      !Number.isSafeInteger(outcome.barsObserved) ||
+      outcome.barsObserved < outcome.barsHeld || outcome.barsObserved > 1000 ||
+      outcome.labelSource !== 'COMMITTEE_STOCK_TRIPLE_BARRIER_COUNTERFACTUAL_V1') {
+    throw new CommitteeReviewJournalError('Invalid Committee counterfactual outcome.', 400);
+  }
+}
+
 export function verifyCommitteeReviewJournal(events: CommitteeReviewEvent[]): CommitteeReviewIntegrity {
   let previous = GENESIS;
   for (let i = 0; i < events.length; i++) {
-    const { eventHash, ...body } = events[i];
-    if (events[i].sequence !== i + 1 || events[i].prevHash !== previous ||
-        hash(canonical(body)) !== eventHash || events[i].eventType !== 'COMMITTEE_REVIEW_RECORDED') {
+    const event = events[i];
+    const { eventHash, ...body } = event;
+    let snapshotValid = true;
+    if (event.eventType === 'COMMITTEE_REVIEW_RECORDED') {
+      const { snapshotSha256, ...snapshotBody } = event.review;
+      snapshotValid = digest(snapshotSha256) && hash(canonical(snapshotBody)) === snapshotSha256;
+    } else if (event.eventType === 'COMMITTEE_REVIEW_OUTCOME_RECORDED') {
+      const { snapshotSha256, ...snapshotBody } = event.outcome;
+      snapshotValid = digest(snapshotSha256) && hash(canonical(snapshotBody)) === snapshotSha256;
+    } else {
+      snapshotValid = false;
+    }
+    if (event.sequence !== i + 1 || event.prevHash !== previous ||
+        hash(canonical(body)) !== eventHash || !snapshotValid) {
       return {
         valid: false,
         headMatches: false,
         length: events.length,
         headHash: events.at(-1)?.eventHash ?? GENESIS,
-        brokenAtSequence: events[i].sequence,
+        brokenAtSequence: event.sequence,
       };
     }
     previous = eventHash;
@@ -219,6 +318,7 @@ export function verifyCommitteeReviewJournal(events: CommitteeReviewEvent[]): Co
 export class InMemoryCommitteeReviewJournal {
   private events: CommitteeReviewEvent[] = [];
   private reviews = new Map<string, CommitteeReviewSnapshot>();
+  private outcomes = new Map<string, CommitteeReviewCounterfactualOutcomeSnapshot>();
 
   constructor(private readonly now: () => number = Date.now) {}
 
@@ -229,6 +329,15 @@ export class InMemoryCommitteeReviewJournal {
   getReview(reviewId: string): CommitteeReviewSnapshot | null {
     const review = this.reviews.get(reviewId);
     return review ? structuredClone(review) : null;
+  }
+
+  getOutcome(reviewId: string): CommitteeReviewCounterfactualOutcomeSnapshot | null {
+    const outcome = this.outcomes.get(reviewId);
+    return outcome ? structuredClone(outcome) : null;
+  }
+
+  listOutcomes(): CommitteeReviewCounterfactualOutcomeSnapshot[] {
+    return structuredClone([...this.outcomes.values()]);
   }
 
   record(input: CommitteeReviewInput): { event: CommitteeReviewEvent; replayed: boolean } {
@@ -271,6 +380,56 @@ export class InMemoryCommitteeReviewJournal {
     return { event: structuredClone(event), replayed: false };
   }
 
+  recordOutcome(
+    reviewId: string,
+    input: CommitteeReviewCounterfactualOutcomeInput,
+  ): { event: CommitteeReviewEvent; replayed: boolean } {
+    if (!/^[a-f0-9]{64}$/.test(reviewId) || input.reviewId !== reviewId) {
+      throw new CommitteeReviewJournalError('Invalid Committee outcome identity.', 400);
+    }
+    const review = this.reviews.get(reviewId);
+    if (!review) throw new CommitteeReviewJournalError('Committee review does not exist.', 404);
+    validateCommitteeReviewCounterfactualOutcome(input, review, this.now());
+    const inputSha256 = hash(canonical(input));
+    const existing = this.outcomes.get(reviewId);
+    if (existing) {
+      if (existing.inputSha256 !== inputSha256) {
+        throw new CommitteeReviewJournalError('Committee review outcome is already labeled differently.', 409);
+      }
+      const event = this.events.find(item =>
+        item.eventType === 'COMMITTEE_REVIEW_OUTCOME_RECORDED' && item.outcome.reviewId === reviewId);
+      if (!event) throw new CommitteeReviewJournalError('Committee review outcome index is inconsistent.', 500);
+      return { event: structuredClone(event), replayed: true };
+    }
+
+    const snapshotBody = {
+      ...structuredClone(input),
+      schemaVersion: '1.0.0' as const,
+      recordedAt: this.now(),
+      inputSha256,
+    };
+    const outcome: CommitteeReviewCounterfactualOutcomeSnapshot = {
+      ...snapshotBody,
+      snapshotSha256: hash(canonical(snapshotBody)),
+    };
+    const eventBody = {
+      eventType: 'COMMITTEE_REVIEW_OUTCOME_RECORDED' as const,
+      outcome,
+      sequence: this.events.length + 1,
+      prevHash: this.events.at(-1)?.eventHash ?? GENESIS,
+    };
+    const event: CommitteeReviewEvent = {
+      ...eventBody,
+      eventHash: hash(canonical(eventBody)),
+    };
+    this.events.push(event);
+    this.outcomes.set(reviewId, outcome);
+    if (!verifyCommitteeReviewJournal(this.events).valid) {
+      throw new CommitteeReviewJournalError('Committee review journal chain is invalid.', 500);
+    }
+    return { event: structuredClone(event), replayed: false };
+  }
+
   list(options: {
     assetClass?: CommitteeReviewAssetClass;
     symbol?: string;
@@ -286,7 +445,10 @@ export class InMemoryCommitteeReviewJournal {
       throw new CommitteeReviewJournalError('Invalid Committee review query.', 400);
     }
     const integrity = verifyCommitteeReviewJournal(this.events);
-    const reviews = this.events.map(event => event.review)
+    const reviews = this.events
+      .filter((event): event is Extract<CommitteeReviewEvent, { eventType: 'COMMITTEE_REVIEW_RECORDED' }> =>
+        event.eventType === 'COMMITTEE_REVIEW_RECORDED')
+      .map(event => event.review)
       .filter(review =>
         (!options.assetClass || review.assetClass === options.assetClass) &&
         (!options.symbol || review.symbol === options.symbol))
