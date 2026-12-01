@@ -70,6 +70,8 @@ export interface StockCandidateEvaluation {
     atrPercent: number;
     setups: DivergenceSetup[];
     fetchedAtMs: number;
+    evaluatedBarTimestamp: number;
+    evaluatedBarDate: string;
     confluenceScore: number;
   };
   confluenceProfile: {
@@ -317,6 +319,8 @@ export function evaluateStockCandidatePointInTime(
       atrPercent: volatility.atrPercent,
       setups,
       fetchedAtMs,
+      evaluatedBarTimestamp,
+      evaluatedBarDate,
       confluenceScore,
     },
     confluenceProfile: {
