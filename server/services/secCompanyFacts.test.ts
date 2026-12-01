@@ -178,7 +178,7 @@ test('excludes same-day facts when acceptance timestamp is missing or after the 
     companyFacts: modified,
     submissions: { filings: { recent: { accessionNumber: [], acceptanceDateTime: [] } } },
   });
-  assert.equal(noAcceptance.available, false);
+  assert.equal(noAcceptance.facts.some((fact) => fact.metric === 'revenue'), false);
   assert.ok(noAcceptance.missingMetrics.includes('revenue'));
 
   const afterCutoff = normalizeSecCompanyFacts({
@@ -193,7 +193,8 @@ test('excludes same-day facts when acceptance timestamp is missing or after the 
       },
     },
   });
-  assert.equal(afterCutoff.available, false);
+  assert.equal(afterCutoff.facts.some((fact) => fact.metric === 'revenue'), false);
+  assert.ok(afterCutoff.missingMetrics.includes('revenue'));
 });
 
 test('returns unavailable instead of substituting custom taxonomy or non-standard period facts', () => {
