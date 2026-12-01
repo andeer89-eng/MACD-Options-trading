@@ -88,6 +88,9 @@ export function labelStockBotDecisionCounterfactual(params: {
     return null;
   }
 
+  const usedCandles = forwardCandles.filter((candle) => candle.timestamp <= labeled.exitTimestamp!);
+  if (usedCandles.length < labeled.barsHeld || usedCandles.length === 0) return null;
+
   return {
     schemaVersion: '1.0.0',
     decisionId: decision.decisionId,
@@ -117,11 +120,11 @@ export function labelStockBotDecisionCounterfactual(params: {
       symbol: decision.symbol,
       decisionId: decision.decisionId,
       decisionCreatedAt: decision.createdAt,
-      bars: forwardCandles.map((candle) => [
+      bars: usedCandles.map((candle) => [
         candle.timestamp, candle.open, candle.high, candle.low, candle.close, candle.volume,
       ]),
     }),
-    barsObserved: forwardCandles.length,
+    barsObserved: usedCandles.length,
     labelSource: 'SHADOW_TRIPLE_BARRIER_COUNTERFACTUAL_V1',
   };
 }
