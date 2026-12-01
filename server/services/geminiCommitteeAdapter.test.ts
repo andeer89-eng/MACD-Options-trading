@@ -127,8 +127,8 @@ test('reuses only a validated agent response for the same immutable pack and reh
   assert.equal(providerCalls, 1);
   assert.equal((first as any).generatedAt === (second as any).generatedAt, false);
   assert.equal((second as any).generatedAt, secondGeneratedAt);
-  assert.equal(adapters.getResponseCacheStats()?.hits, 1);
-  assert.equal(adapters.getResponseCacheStats()?.writes, 1);
+  assert.equal(responseCache.getStats().hits, 1);
+  assert.equal(responseCache.getStats().writes, 1);
 });
 
 test('does not cache malformed, oversized, or unrecognized agent response fields', async () => {
@@ -183,7 +183,7 @@ test('does not cache malformed, oversized, or unrecognized agent response fields
   await adapters.runAgent('BULL', pack, { ...context, generatedAt: context.generatedAt + 2 });
 
   assert.equal(providerCalls, 3);
-  assert.equal(adapters.getResponseCacheStats()?.writes, 0);
+  assert.equal(responseCache.getStats().writes, 0);
 });
 
 test('Judge cache ignores transport generatedAt but invalidates when committee evidence changes', async () => {
@@ -236,7 +236,7 @@ test('Judge cache ignores transport generatedAt but invalidates when committee e
   assert.equal((first as any).committeeGeneratedAt, firstCommitteeAt);
   assert.equal((second as any).committeeGeneratedAt, secondCommitteeAt);
   assert.equal((second as any).generatedAt, secondCommitteeAt + 5);
-  assert.equal(adapters.getResponseCacheStats()?.hits, 1);
+  assert.equal(responseCache.getStats().hits, 1);
 
   const changedCommittee = committeeFor(pack, secondCommitteeAt + 1);
   changedCommittee.assessments[1].finding.summary = 'A materially different bullish argument.';
