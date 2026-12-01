@@ -179,7 +179,7 @@ export function validateCommitteeReviewInput(input: CommitteeReviewInput, now = 
         (input.candidate !== null && (input.candidate.assetClass !== 'OPTION' || !validateOptionCandidate(input.candidate.data, input))))) ||
       (input.judgeDisposition !== null && input.governanceDisposition !== input.judgeDisposition) ||
       (input.judgeDisposition === null && (input.judgeSummary !== null || input.judgeConfidence !== null)) ||
-      (input.judgeDisposition !== null && (!text(input.judgeSummary) || input.judgeConfidence === null)) ||
+      (input.judgeDisposition !== null && !text(input.judgeSummary)) ||
       (input.committeeDecision === 'VETO' && input.judgeDisposition !== null) ||
       (input.committeeDecision === 'VETO' && input.committeeAssessmentsReceived === 4 &&
         (input.governanceDisposition !== 'REJECT' || input.riskMultiplier !== 0)) ||
