@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import express from 'express';
+import express, { type Express } from 'express';
 import type { AddressInfo } from 'node:net';
 import { createMarketDataService } from '../services/marketData.ts';
 import { AlpacaApiError } from '../services/alpaca.ts';
@@ -10,7 +10,10 @@ import {
   createCommitteeRouter,
   type CommitteeAlpacaDependency,
 } from './committee.ts';
-import { COMMITTEE_PROMPT_VERSION } from '../services/multiAgentCommittee.ts';
+import { COMMITTEE_PROMPT_VERSION, type CommitteeAgent } from '../services/multiAgentCommittee.ts';
+import type { IndependentJudge } from '../services/independentJudge.ts';
+import { createApp } from '../../server.ts';
+import { FirestorePredictionJournalError } from '../services/predictionJournalFirestore.ts';
 
 function createTestGeminiCommitteeAdapters(
   options: Parameters<typeof createGeminiCommitteeAdapters>[0] = {},
@@ -142,13 +145,7 @@ function buildMockAlpaca(overrides: {
   };
 }
 
-async function withCommitteeServer(
-  options: Parameters<typeof createCommitteeRouter>[0],
-  fn: (baseUrl: string) => Promise<void>,
-) {
-  const app = express();
-  app.use(express.json({ limit: '1mb' }));
-  app.use(createCommitteeRouter(options));
+async function withExpressServer(app: Express, fn: (baseUrl: string) => Promise<void>) {
   const server = await new Promise<ReturnType<typeof app.listen>>((resolve) => {
     const s = app.listen(0, '127.0.0.1', () => resolve(s));
   });
@@ -158,6 +155,16 @@ async function withCommitteeServer(
   } finally {
     await new Promise<void>((resolve, reject) => server.close((err) => (err ? reject(err) : resolve())));
   }
+}
+
+async function withCommitteeServer(
+  options: Parameters<typeof createCommitteeRouter>[0],
+  fn: (baseUrl: string) => Promise<void>,
+) {
+  const app = express();
+  app.use(express.json({ limit: '1mb' }));
+  app.use(createCommitteeRouter(options));
+  await withExpressServer(app, fn);
 }
 
 test('POST /api/research/committee rejects invalid inputs with HTTP 400', async () => {
@@ -794,3 +801,498 @@ test('POST /api/research/committee falls back to indicative for OPTION when OPRA
   );
 });
 
+test('createApp wires the authenticated prediction journal into Committee/Judge decision capture', async () => {
+  const runAgent: CommitteeAgent = async (role, pack, context) => ({
+    role,
+    assetClass: context.assetClass,
+    packSha256: pack.canonicalSha256,
+    generatedAt: context.generatedAt,
+    finding: {
+      summary: `${role} wiring-test assessment.`,
+      stance: role === 'BEAR' ? 'BEARISH' : role === 'RISK' ? 'NEUTRAL' : 'BULLISH',
+      confidence: 0.7,
+      sourceRefs: [context.allowedSourceRefs[0]],
+      risks: ['Wiring test risk.'],
+    },
+    ...(role === 'RISK'
+      ? { riskControls: { vetoNewRisk: false, maxRiskMultiplier: 0.8, reasons: ['Wiring test risk budget.'] } }
+      : {}),
+  });
+  const judge: IndependentJudge = async (pack, committee, context) => ({
+    schemaVersion: '1.0.0',
+    packId: pack.packId,
+    packSha256: pack.canonicalSha256,
+    assetClass: pack.assetClass,
+    committeeGeneratedAt: committee.generatedAt,
+    generatedAt: context.generatedAt,
+    disposition: 'APPROVE',
+    summary: 'Wiring-test independent review.',
+    confidence: 0.75,
+    sourceRefs: [context.allowedSourceRefs[0]],
+    conflictDetected: false,
+    evidenceCompleteness: 'COMPLETE',
+    riskMultiplier: 0.5,
+    reasons: ['Wiring-test review completed.'],
+    stockReview: { thesisInvalidationReviewed: true, fundamentalsReviewed: true },
+  });
+
+  const captured: Array<{ ownerId: string; input: any }> = [];
+  const { app } = await createApp({
+    attachFrontend: false,
+    fetchYahooDataOverride: async (symbol) => {
+      const candles = buildValidCandles(75);
+      if (symbol === '^VVIX') return candles.map((c) => ({ ...c, open: 84, high: 86, low: 82, close: 84 }));
+      if (symbol === '^VIX' || symbol === '^VIX3M') {
+        return candles.map((c) => ({ ...c, open: 16, high: 17, low: 15.5, close: 16.2 }));
+      }
+      return candles;
+    },
+    // SEC and CBOE evidence is irrelevant here; overriding both keeps the test offline.
+    fetchSECCompanyFactsOverride: async () => {
+      throw new Error('offline wiring test: SEC evidence not expected');
+    },
+    fetchCboeRawChainOverride: async () => null,
+    committeeAdaptersFactoryOverride: () => ({
+      model: 'wiring-test-model',
+      runAgent,
+      judge,
+      getLastUpstreamError: () => null,
+    }),
+    committeeVerifyTokenOverride: async () => ({ uid: 'committee_wiring_owner' }),
+    predictionJournalOverride: {
+      recordCommitteeJudgeDecision: async (ownerId: string, input: any) => {
+        captured.push({ ownerId, input });
+        return {
+          replayed: false,
+          event: { eventType: 'COMMITTEE_JUDGE_DECISION_RECORDED', decision: { ...input } },
+        };
+      },
+    } as any,
+  });
+
+  await withExpressServer(app, async (baseUrl) => {
+    const res = await fetch(`${baseUrl}/api/research/committee`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer valid-token' },
+      body: JSON.stringify({ symbol: 'AAPL', direction: 'BULLISH' }),
+    });
+    const body = (await res.json()) as any;
+    assert.equal(res.status, 200, JSON.stringify(body));
+    assert.equal(body.journalCapture.counterfactualOnly, true);
+    assert.equal(body.journalCapture.status, 'PERSISTED');
+    assert.equal(captured.length, 1);
+    assert.equal(captured[0].ownerId, 'committee_wiring_owner');
+    assert.equal(captured[0].input.symbol, 'AAPL');
+    assert.equal(body.journalCapture.decisionId, captured[0].input.decisionId);
+    assert.equal(body.journalCapture.candidateId, captured[0].input.candidateId);
+  });
+});
+
+const JUDGE_LABEL_DECISION_AT = Date.parse('2026-01-05T21:00:00.000Z');
+const JUDGE_LABEL_OBSERVED_AT = Date.parse('2026-02-01T21:00:00.000Z');
+
+function buildJudgeLabelCandles(closes: number[], spread = 0.2) {
+  return closes.map((close, idx) => {
+    const open = idx === 0 ? close : closes[idx - 1];
+    const timestamp = JUDGE_LABEL_DECISION_AT + idx * 86_400_000;
+    return {
+      timestamp,
+      dateStr: new Date(timestamp).toISOString().slice(0, 10),
+      open,
+      high: Number((Math.max(open, close) + spread).toFixed(2)),
+      low: Number((Math.min(open, close) - spread).toFixed(2)),
+      close,
+      volume: 1_000_000,
+    };
+  });
+}
+
+function buildPendingJudgeDecision(decisionId: string, symbol: string) {
+  return {
+    decisionId,
+    candidateId: 'c'.repeat(64),
+    assetClass: 'STOCK',
+    symbol,
+    direction: 'BULLISH',
+    createdAt: JUDGE_LABEL_DECISION_AT,
+    packId: 'pack-fixture',
+    packSha256: 'd'.repeat(64),
+    asOf: JUDGE_LABEL_DECISION_AT - 60_000,
+    sourceCount: 1,
+    committeeGeneratedAt: JUDGE_LABEL_DECISION_AT - 30_000,
+    committeeDecision: 'ADVANCE_TO_JUDGE',
+    committeeRiskMultiplierCeiling: 0.5,
+    committeeReasons: ['Fixture reason.'],
+    committeeAssessments: [],
+    judge: {
+      generatedAt: JUDGE_LABEL_DECISION_AT - 10_000,
+      disposition: 'APPROVE',
+      riskMultiplier: 0.5,
+      confidence: 0.7,
+      summary: 'Fixture judge summary.',
+      evidenceCompleteness: 'COMPLETE',
+      sourceRefs: [],
+      reasons: [],
+    },
+    model: 'fixture-model',
+    promptVersion: 'fixture-prompt-v1',
+    outcomeContext: {
+      schemaVersion: '1.0.0',
+      assetClass: 'STOCK',
+      signalTimestamp: JUDGE_LABEL_DECISION_AT - 60_000,
+      signalDate: '2026-01-05',
+      direction: 'long',
+      entryReferencePrice: 100,
+      stopPrice: 98,
+      atr: 2,
+      policyVersion: 'X1_fixed_v1',
+    },
+  };
+}
+
+test('judge outcome maturation fails closed without an outcome-capable journal', async () => {
+  await withCommitteeServer({
+    marketData: createCommitteeTestMarketDataService({ fetchYahooDataOverride: async () => [] }),
+    verifyToken: async () => ({ uid: 'committee_owner' }),
+    journal: { recordCommitteeJudgeDecision: async () => { throw new Error('unused'); } } as any,
+  }, async (baseUrl) => {
+    const res = await fetch(`${baseUrl}/api/research/committee/decisions/outcomes/label-matured`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer valid-token' },
+      body: JSON.stringify({}),
+    });
+    assert.equal(res.status, 503);
+  });
+});
+
+test('judge outcome maturation requires auth and rejects unbounded requests', async () => {
+  const journal = {
+    recordCommitteeJudgeDecision: async () => { throw new Error('unused'); },
+    getPendingCommitteeJudgeOutcomes: async () => ({ integrity: {}, total: 0, limit: 100, offset: 0, hasMore: false, decisions: [] }),
+    labelCommitteeJudgeOutcome: async () => { throw new Error('unused'); },
+  } as any;
+  await withCommitteeServer({
+    marketData: createCommitteeTestMarketDataService({ fetchYahooDataOverride: async () => [] }),
+    verifyToken: async () => ({ uid: 'committee_owner' }),
+    journal,
+  }, async (baseUrl) => {
+    const missingAuth = await fetch(`${baseUrl}/api/research/committee/decisions/outcomes/label-matured`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({}),
+    });
+    assert.equal(missingAuth.status, 401);
+
+    const extraKey = await fetch(`${baseUrl}/api/research/committee/decisions/outcomes/label-matured`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer valid-token' },
+      body: JSON.stringify({ offset: 0 }),
+    });
+    assert.equal(extraKey.status, 400);
+
+    const oversizedLimit = await fetch(`${baseUrl}/api/research/committee/decisions/outcomes/label-matured`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer valid-token' },
+      body: JSON.stringify({ limit: 26 }),
+    });
+    assert.equal(oversizedLimit.status, 400);
+  });
+});
+
+test('judge outcome maturation labels matured decisions and reports open and unavailable bars', async () => {
+  const labeled: Array<{ uid: string; decisionId: string; outcome: any }> = [];
+  const decisions = [
+    buildPendingJudgeDecision('e'.repeat(64), 'AAPL'),
+    buildPendingJudgeDecision('f'.repeat(64), 'NVDA'),
+    buildPendingJudgeDecision('a1'.repeat(32), 'MSFT'),
+  ];
+  const journal = {
+    recordCommitteeJudgeDecision: async () => { throw new Error('unused'); },
+    getPendingCommitteeJudgeOutcomes: async (uid: string, query: { limit?: number; offset?: number }) => ({
+      integrity: { valid: true, headMatches: true, length: 3, headHash: 'b'.repeat(64) },
+      total: decisions.length,
+      limit: query.limit,
+      offset: query.offset,
+      hasMore: false,
+      decisions,
+    }),
+    labelCommitteeJudgeOutcome: async (uid: string, decisionId: string, outcome: any) => {
+      labeled.push({ uid, decisionId, outcome });
+      return { replayed: false, event: { eventType: 'COMMITTEE_JUDGE_OUTCOME_RECORDED', outcome } };
+    },
+  } as any;
+
+  await withCommitteeServer({
+    marketData: createCommitteeTestMarketDataService({
+      fetchYahooDataOverride: async (symbol) => {
+        if (symbol === 'AAPL') return buildJudgeLabelCandles([100, 101, 103, 106, 107, 108]);
+        if (symbol === 'NVDA') return buildJudgeLabelCandles([100, 100.5, 101]);
+        return [];
+      },
+    }),
+    verifyToken: async () => ({ uid: 'committee_owner' }),
+    journal,
+    now: () => JUDGE_LABEL_OBSERVED_AT,
+  }, async (baseUrl) => {
+    const res = await fetch(`${baseUrl}/api/research/committee/decisions/outcomes/label-matured`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer valid-token' },
+      body: JSON.stringify({ limit: 5 }),
+    });
+    const body = (await res.json()) as any;
+    assert.equal(res.status, 200, JSON.stringify(body));
+    assert.equal(body.counterfactualOnly, true);
+    assert.equal(body.syntheticFillsCreated, false);
+    assert.equal(body.pendingTotal, 3);
+    assert.equal(body.scanned, 3);
+    assert.equal(body.labeled, 1);
+    assert.equal(body.stillOpen, 1);
+    assert.equal(body.unavailable, 1);
+    assert.equal(body.errors.length, 1);
+    assert.equal(body.errors[0].symbol, 'MSFT');
+    assert.equal(body.errors[0].code, 'HISTORICAL_DATA_UNAVAILABLE');
+    assert.deepEqual(body.optionOutcomes.status, 'NOT_COMPUTED');
+
+    assert.equal(labeled.length, 1);
+    assert.equal(labeled[0].uid, 'committee_owner');
+    assert.equal(labeled[0].decisionId, decisions[0].decisionId);
+    assert.equal(labeled[0].outcome.effectiveDisposition, 'APPROVE');
+    assert.equal(labeled[0].outcome.status, 'CLOSED');
+    assert.equal(labeled[0].outcome.counterfactual, true);
+    assert.equal(labeled[0].outcome.exitReason, 'tp1');
+    assert.equal(labeled[0].outcome.labelSource, 'COMMITTEE_JUDGE_TRIPLE_BARRIER_COUNTERFACTUAL_V1');
+  });
+});
+
+test('judge outcome maturation reports one journal rejection without aborting the pass', async () => {
+  const decisions = [
+    buildPendingJudgeDecision('1'.repeat(64), 'AAPL'),
+    buildPendingJudgeDecision('2'.repeat(64), 'MSFT'),
+  ];
+  const labeled: Array<{ decisionId: string; symbol: string }> = [];
+  const journal = {
+    recordCommitteeJudgeDecision: async () => { throw new Error('unused'); },
+    getPendingCommitteeJudgeOutcomes: async () => ({
+      integrity: { valid: true, headMatches: true, length: 2, headHash: 'c'.repeat(64) },
+      total: 2,
+      limit: 100,
+      offset: 0,
+      hasMore: false,
+      decisions,
+    }),
+    labelCommitteeJudgeOutcome: async (_uid: string, decisionId: string, outcome: any) => {
+      if (decisionId === decisions[0].decisionId) {
+        throw new FirestorePredictionJournalError(
+          'Committee/Judge outcome validation failed: COMMITTEE_JUDGE_OUTCOME_ALREADY_LABELED.',
+          409,
+        );
+      }
+      labeled.push({ decisionId, symbol: outcome.symbol });
+      return { replayed: false, event: { eventType: 'COMMITTEE_JUDGE_OUTCOME_RECORDED', outcome } };
+    },
+  } as any;
+
+  await withCommitteeServer({
+    marketData: createCommitteeTestMarketDataService({
+      fetchYahooDataOverride: async () => buildJudgeLabelCandles([100, 101, 103, 106, 107, 108]),
+    }),
+    verifyToken: async () => ({ uid: 'committee_owner' }),
+    journal,
+    now: () => JUDGE_LABEL_OBSERVED_AT,
+  }, async (baseUrl) => {
+    const res = await fetch(`${baseUrl}/api/research/committee/decisions/outcomes/label-matured`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer valid-token' },
+      body: JSON.stringify({}),
+    });
+    const body = (await res.json()) as any;
+    assert.equal(res.status, 200, JSON.stringify(body));
+    assert.equal(body.scanned, 2);
+    assert.equal(body.labeled, 1);
+    assert.equal(body.stillOpen, 0);
+    assert.equal(body.unavailable, 0);
+    assert.equal(body.errors.length, 1);
+    assert.equal(body.errors[0].decisionId, decisions[0].decisionId);
+    assert.equal(body.errors[0].symbol, 'AAPL');
+    assert.equal(body.errors[0].code, 'JOURNAL_409');
+    assert.equal(body.labeledDecisions[0].symbol, 'MSFT');
+    assert.deepEqual(labeled, [{ decisionId: decisions[1].decisionId, symbol: 'MSFT' }]);
+  });
+});
+
+test('judge outcome maturation isolates a failing market data fetch', async () => {
+  const decisions = [
+    buildPendingJudgeDecision('3'.repeat(64), 'AAPL'),
+    buildPendingJudgeDecision('4'.repeat(64), 'MSFT'),
+  ];
+  const labeled: string[] = [];
+  const journal = {
+    recordCommitteeJudgeDecision: async () => { throw new Error('unused'); },
+    getPendingCommitteeJudgeOutcomes: async () => ({
+      integrity: { valid: true, headMatches: true, length: 2, headHash: 'd'.repeat(64) },
+      total: 2,
+      limit: 100,
+      offset: 0,
+      hasMore: false,
+      decisions,
+    }),
+    labelCommitteeJudgeOutcome: async (_uid: string, decisionId: string, outcome: any) => {
+      labeled.push(decisionId);
+      return { replayed: false, event: { eventType: 'COMMITTEE_JUDGE_OUTCOME_RECORDED', outcome } };
+    },
+  } as any;
+
+  await withCommitteeServer({
+    marketData: createCommitteeTestMarketDataService({
+      fetchYahooDataOverride: async (symbol: string) => {
+        if (symbol === 'AAPL') throw new Error('yahoo unavailable');
+        return buildJudgeLabelCandles([100, 101, 103, 106]);
+      },
+    }),
+    verifyToken: async () => ({ uid: 'committee_owner' }),
+    journal,
+    now: () => JUDGE_LABEL_OBSERVED_AT,
+  }, async (baseUrl) => {
+    const res = await fetch(`${baseUrl}/api/research/committee/decisions/outcomes/label-matured`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer valid-token' },
+      body: JSON.stringify({}),
+    });
+    const body = (await res.json()) as any;
+    assert.equal(res.status, 200, JSON.stringify(body));
+    assert.equal(body.scanned, 2);
+    assert.equal(body.labeled, 1);
+    assert.equal(body.stillOpen, 0);
+    assert.equal(body.unavailable, 1);
+    assert.equal(body.errors.length, 1);
+    assert.equal(body.errors[0].symbol, 'AAPL');
+    assert.equal(body.errors[0].code, 'HISTORICAL_DATA_UNAVAILABLE');
+    assert.deepEqual(labeled, [decisions[1].decisionId]);
+  });
+});
+
+test('judge outcome maturation rejects an ineligible authenticated account', async () => {
+  let pendingCalls = 0;
+  const journal = {
+    recordCommitteeJudgeDecision: async () => { throw new Error('unused'); },
+    getPendingCommitteeJudgeOutcomes: async () => {
+      pendingCalls++;
+      return {
+        integrity: { valid: true, headMatches: true, length: 0, headHash: 'e'.repeat(64) },
+        total: 0,
+        limit: 100,
+        offset: 0,
+        hasMore: false,
+        decisions: [],
+      };
+    },
+    labelCommitteeJudgeOutcome: async () => { throw new Error('unused'); },
+  } as any;
+
+  await withCommitteeServer({
+    marketData: createCommitteeTestMarketDataService({ fetchYahooDataOverride: async () => [] }),
+    verifyToken: async () => ({ uid: 'committee owner' }),
+    journal,
+  }, async (baseUrl) => {
+    const res = await fetch(`${baseUrl}/api/research/committee/decisions/outcomes/label-matured`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer valid-token' },
+      body: JSON.stringify({}),
+    });
+    assert.equal(res.status, 403);
+    assert.equal(pendingCalls, 0);
+  });
+});
+
+test('judge outcome maturation enforces limit bounds', async () => {
+  const journal = {
+    recordCommitteeJudgeDecision: async () => { throw new Error('unused'); },
+    getPendingCommitteeJudgeOutcomes: async (_uid: string, query: { limit?: number; offset?: number }) => ({
+      integrity: { valid: true, headMatches: true, length: 0, headHash: 'f'.repeat(64) },
+      total: 0,
+      limit: query.limit,
+      offset: query.offset,
+      hasMore: false,
+      decisions: [],
+    }),
+    labelCommitteeJudgeOutcome: async () => { throw new Error('unused'); },
+  } as any;
+
+  await withCommitteeServer({
+    marketData: createCommitteeTestMarketDataService({ fetchYahooDataOverride: async () => [] }),
+    verifyToken: async () => ({ uid: 'committee_owner' }),
+    journal,
+  }, async (baseUrl) => {
+    const post = (body: unknown) => fetch(`${baseUrl}/api/research/committee/decisions/outcomes/label-matured`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer valid-token' },
+      body: JSON.stringify(body),
+    });
+
+    for (const limit of [0, -1, 1.5, '5', 26, null]) {
+      const res = await post({ limit });
+      assert.equal(res.status, 400, `limit ${JSON.stringify(limit)} must be rejected`);
+    }
+
+    for (const limit of [1, 25]) {
+      const res = await post({ limit });
+      const body = (await res.json()) as any;
+      assert.equal(res.status, 200, JSON.stringify(body));
+      assert.equal(body.scanned, 0);
+    }
+  });
+});
+
+test('judge outcome maturation stops at the requested label count', async () => {
+  const decisions = [
+    buildPendingJudgeDecision('5'.repeat(64), 'AAPL'),
+    buildPendingJudgeDecision('6'.repeat(64), 'MSFT'),
+  ];
+  const fetched: string[] = [];
+  const labeled: string[] = [];
+  let pendingQuery: { limit?: number; offset?: number } | null = null;
+  const journal = {
+    recordCommitteeJudgeDecision: async () => { throw new Error('unused'); },
+    getPendingCommitteeJudgeOutcomes: async (_uid: string, query: { limit?: number; offset?: number }) => {
+      pendingQuery = query;
+      return {
+        integrity: { valid: true, headMatches: true, length: 2, headHash: 'a'.repeat(64) },
+        total: 2,
+        limit: query.limit,
+        offset: query.offset,
+        hasMore: false,
+        decisions,
+      };
+    },
+    labelCommitteeJudgeOutcome: async (_uid: string, decisionId: string, outcome: any) => {
+      labeled.push(decisionId);
+      return { replayed: false, event: { eventType: 'COMMITTEE_JUDGE_OUTCOME_RECORDED', outcome } };
+    },
+  } as any;
+
+  await withCommitteeServer({
+    marketData: createCommitteeTestMarketDataService({
+      fetchYahooDataOverride: async (symbol: string) => {
+        fetched.push(symbol);
+        return buildJudgeLabelCandles([100, 101, 103, 106]);
+      },
+    }),
+    verifyToken: async () => ({ uid: 'committee_owner' }),
+    journal,
+    now: () => JUDGE_LABEL_OBSERVED_AT,
+  }, async (baseUrl) => {
+    const res = await fetch(`${baseUrl}/api/research/committee/decisions/outcomes/label-matured`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer valid-token' },
+      body: JSON.stringify({ limit: 1 }),
+    });
+    const body = (await res.json()) as any;
+    assert.equal(res.status, 200, JSON.stringify(body));
+    assert.equal(body.labeled, 1);
+    assert.equal(body.scanned, 1);
+    assert.equal(body.errors.length, 0);
+    assert.deepEqual(labeled, [decisions[0].decisionId]);
+    assert.deepEqual(fetched, ['AAPL']);
+    assert.deepEqual(pendingQuery, { limit: 100, offset: 0 });
+  });
+});

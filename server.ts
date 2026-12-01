@@ -40,9 +40,11 @@ const isProduction = process.env.NODE_ENV === 'production';
 
 type PredictionJournalAdapter = Pick<ReturnType<typeof createFirestorePredictionJournal>,
   'getCalibrationSnapshot' | 'getPendingPredictions' | 'getBotDecisions' |
-  'recordPrediction' | 'recordBotPrediction' | 'recordBotDecision' | 'labelOutcome'> &
+  'recordPrediction' | 'recordBotPrediction' | 'recordBotDecision' | 'labelOutcome' |
+  'recordCommitteeJudgeDecision'> &
   Partial<Pick<ReturnType<typeof createFirestorePredictionJournal>,
-    'getBotDecisionOutcomes' | 'getPendingBotDecisionOutcomes' | 'labelBotDecisionOutcome'>>;
+    'getBotDecisionOutcomes' | 'getPendingBotDecisionOutcomes' | 'labelBotDecisionOutcome' |
+    'getPendingCommitteeJudgeOutcomes' | 'labelCommitteeJudgeOutcome'>>;
 
 export interface CreateAppOptions extends MarketDataServiceOptions {
   attachFrontend?: boolean;
@@ -79,6 +81,8 @@ export async function createApp(options: CreateAppOptions = {}): Promise<{ app: 
   const marketData = createMarketDataService({
     fetchYahooDataOverride: options.fetchYahooDataOverride,
     fetchSECFilingsOverride: options.fetchSECFilingsOverride,
+    fetchSECCompanyFactsOverride: options.fetchSECCompanyFactsOverride,
+    fetchCboeRawChainOverride: options.fetchCboeRawChainOverride,
   });
   const alpaca = createAlpacaService({
     fetchImpl: options.alpacaFetchOverride,
@@ -146,6 +150,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<{ app: 
     apiKeyOverride: options.committeeApiKeyOverride,
     adaptersFactoryOverride: options.committeeAdaptersFactoryOverride,
     reviewJournal: committeeReviewJournal,
+    journal: predictionJournal,
     verifyToken: verifyFirebaseToken,
   }));
 

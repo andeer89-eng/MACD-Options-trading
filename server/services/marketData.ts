@@ -102,6 +102,14 @@ export interface MarketDataServiceOptions {
   ) => Promise<Candle[]>;
   fetchSECFilingsOverride?: (symbol: string) => Promise<any>;
   fetchSECCompanyFactsOverride?: (symbol: string, asOfMs: number) => Promise<SecCompanyFactsReport>;
+  fetchCboeRawChainOverride?: (
+    symbol: string,
+    forceRefresh: boolean
+  ) => Promise<{
+    rawOptions: RawCboeOptionRecord[];
+    currentPrice: number | null;
+    sourceProvider: 'cboe' | 'yahoo_options';
+  } | null>;
 }
 
 export function createMarketDataService(options: MarketDataServiceOptions = {}) {
@@ -565,6 +573,9 @@ export function createMarketDataService(options: MarketDataServiceOptions = {}) 
     currentPrice: number | null;
     sourceProvider: 'cboe' | 'yahoo_options';
   } | null> {
+    if (options.fetchCboeRawChainOverride) {
+      return options.fetchCboeRawChainOverride(symbol, forceRefresh);
+    }
     const cboeSym = normalizeSymbolForCboe(symbol);
     if (cboeSym.endsWith('-USD') || cboeSym.includes('=X') || cboeSym.includes('=F')) {
       return null;

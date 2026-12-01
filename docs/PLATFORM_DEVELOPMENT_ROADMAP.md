@@ -1,15 +1,15 @@
 # Plan de dezvoltare a platformei — MACD Options Trading
 
-> **Status:** referință tehnică aprobată (revizia v3.4 — Sprint 1 & Sprint 2 implementate; P2.2 governance/cache integrate; Committee Review Journal și analiza Triple-Barrier din review-uri integrate prin PR #152; Shadow STOCK counterfactual outcomes integrați prin PR #155; Paper Rehearsal încă blocat)  
+> **Status:** referință tehnică aprobată (revizia v3.5 — Sprint 1 & Sprint 2 implementate; P2.2 governance/cache integrate; Committee Review Journal și analiza Triple-Barrier din review-uri integrate prin PR #152; Shadow STOCK counterfactual outcomes prin PR #155; captură counterfactual Committee/Judge (PR #156) și persistarea outcome-urilor review-urilor (PR #157) integrate; cablarea jurnalului în producție doar pe branch; Paper Rehearsal încă blocat)  
 > **Data evaluării:** 1 decembrie 2026  
 > **Repository evaluat:** `andeer89-eng/MACD-Options-trading`  
 > **Branch:** `main`  
-> **Bază de cod inspectată:** `main` HEAD `a37f3ae261b66b757eb9b1a11ba2a47944dc53e4` (PR #152 merge); PR #155 merge commit `20446532169dca9cf67f202468cf5eeb167fe90c`; PR #154 merge commit `473b39cbb1a143cfd1d7e05d93b239c97f3afbde`  
+> **Bază de cod inspectată:** `main` HEAD `7703afbb879165a6af07572c54cad6ab5724cfe6` (PR #157 merge); PR #156 merge commit `7e212aef48242e46066731a93773ae5430afebf3`; PR #155 merge commit `20446532169dca9cf67f202468cf5eeb167fe90c`; PR #154 merge commit `473b39cbb1a143cfd1d7e05d93b239c97f3afbde`  
 > **Domeniu:** Stock Bot, Options Bot, OPRA Forward Recorder, backtesting, AI committee, cross-bot risk, Triple Barrier, accounting și operațiuni
 
 ---
 
-## 0. Stare de implementare verificată — Revizia v3.4 (1 decembrie 2026)
+## 0. Stare de implementare verificată — Revizia v3.5 (1 decembrie 2026)
 
 Această secțiune este snapshot-ul operațional al roadmap-ului, verificat în repository, nu doar o recapitulare a task-urilor declarate. Ea prevalează asupra etichetelor de status din auditul istoric de mai jos dacă acestea diferă.
 
@@ -23,6 +23,8 @@ Pe PR #151 head `975d306cf348db0a401c13ccc093aaa0f94b1430` au trecut:
 - P0 Validation: PASS, inclusiv Firestore Emulator, TypeScript validation și Production build.
 
 PR #149 — SEC Company Facts numeric și point-in-time — este integrat în `main` prin commitul `75ba5e374e08faa38c0778ccad3d3f4d2ea224c3`. PR #150 a eliminat implementarea/testul Committee legacy și a integrat Revizia v3 în `main` prin commitul `8dcb5696999b7f913c3afdcf909fb39e6b51d0b5`. PR #151 — AI request governance — este integrat în `main` prin merge commitul `e6a5867a9d4a2e114fed4c86711997b48c51af2b`. PR #154 — bounded Gemini response cache — este integrat în `main` prin merge commitul `473b39cbb1a143cfd1d7e05d93b239c97f3afbde`. PR #155 — Shadow STOCK counterfactual outcome journal — este integrat prin merge commitul `20446532169dca9cf67f202468cf5eeb167fe90c`. PR #152 — Committee/Judge review journal, captură autentificată din UI și analiză Triple-Barrier din review-urile persistate — este integrat prin merge commitul `a37f3ae261b66b757eb9b1a11ba2a47944dc53e4`. CI PR #152 PASS pe HEAD `0a8532d85ab51a53ee13a57c3f8d12674282bf58`: 812/812 teste Node, 8/8 teste Python, Firestore Emulator, TypeScript, Production build, Options Accounting și P1.4 Portfolio Risk.
+
+PR #156 — Committee/Judge counterfactual attribution — este integrat în `main` prin merge commitul `7e212aef48242e46066731a93773ae5430afebf3`. PR #157 — persistarea outcome-urilor counterfactual pentru review-urile Committee — este integrat prin merge commitul `7703afbb879165a6af07572c54cad6ab5724cfe6`. Verificarea locală pe `main` după ambele merge-uri: **817/817** teste Node și `tsc --noEmit` exit 0. Cablarea jurnalului autentificat în ruta Committee (`journal: predictionJournal` către `createCommitteeRouter`, astfel încât `journalCapture` să fie `PERSISTED`, nu `NOT_REQUESTED`) există doar pe branch-ul local `feat/wire-committee-judge-decision-capture`; nu este încă pe `main`.
 
 > CI-ul dovedește comportamentul testat în fixtures și emulator. Nu certifică OPRA entitlement, volum suficient de date acumulate, sincronizarea unui cont Alpaca Paper sau Paper Rehearsal pe un cont real.
 
@@ -60,6 +62,16 @@ PR #149 a introdus `server/services/secCompanyFacts.ts` și integrarea în `mark
 
 Testele CI folosesc fixture-uri SEC deterministe. Nu a fost declarată o certificare end-to-end asupra tuturor răspunsurilor live SEC sau a tuturor taxonomiilor custom ale emitenților.
 
+### Captură counterfactual Committee/Judge — PR #156 și PR #157
+
+**PR #156** a introdus `committeeJudgeDecisionCapture.ts` și `committeeJudgeOutcomeLabeller.ts`: `POST /api/research/committee` persistă sub UID-ul autentificat un snapshot bounded (`COMMITTEE_JUDGE_DECISION_RECORDED`) cu `decisionId`/`candidateId` derivate SHA-256; pentru STOCK snapshot-ul include `outcomeContext` point-in-time (`X1_fixed_v1`) marcat `counterfactualOnly: true`; `labelCommitteeJudgeCounterfactual` derivă outcome-ul doar din bare daily închise după `createdAt` (VETO → REJECT); eșecul de persistență este fail-closed (409 la coliziune, 503 altfel).
+
+**PR #157** a introdus `committeeReviewCounterfactualOutcome.ts` și rutele `POST .../committee-reviews/label-matured` (maxim 25 per apel) și `GET .../committee-review-outcomes`: outcome-urile STOCK se persistă append-only hash-chain (`COMMITTEE_REVIEW_OUTCOME_RECORDED`, `syntheticFillsCreated: false`), ruta read-only rămâne `NOT_STORED`, iar OPTION rămâne `NOT_COMPUTED`.
+
+Maturarea deciziilor Judge este expusă prin `POST /api/research/committee/decisions/outcomes/label-matured`: UID autentificat, maximum 25 de outcome-uri per apel, fereastră oldest-first de maximum 100 decizii pending (cele deja etichetate sunt excluse de jurnal), bare Yahoo daily închise și `X1_fixed_v1`; fiecare outcome se persistă append-only sub `COMMITTEE_JUDGE_OUTCOME_RECORDED`, cu `counterfactualOnly: true` și `syntheticFillsCreated: false`. Deciziile OPTION rămân `NOT_COMPUTED` (lipsesc lifecycle-ul OCC și dovezile de fill reconciliat).
+
+Limite rămase: listarea outcome-urilor Judge nu are încă rută HTTP, corelarea cu decizii broker reconciliate lipsește, iar eșantioanele trebuie lăsate să se acumuleze.
+
 ### P2.2 — AI Request Governance (PR #151, CI PASS)
 
 - Governor per proces Node, comun pentru toate rolurile Committee și Independent Judge.
@@ -78,6 +90,7 @@ Etapa rămâne **BLOCKED / NOT EXECUTED** până la disponibilitatea și autoriz
 
 - Sprint 1 și Sprint 2 sunt implementate în cod, cu limitele de evidență de mai sus.
 - P1.4 SEC XBRL numeric este implementat și trecut prin CI.
+- P1.3 counterfactual capture pentru Committee/Judge este implementat (PR #156, PR #157), cu decizii/outcome-uri persistate în hash-chain separat de execuții; maturarea deciziilor Judge este expusă prin `POST /api/research/committee/decisions/outcomes/label-matured` (maximum 25 de outcome-uri per apel, fereastră oldest-first de 100 decizii pending), iar eșantioanele trebuie lăsate să se acumuleze.
 - P0.1/P0.3 Paper Rehearsal nu poate fi marcat complet până când cele opt scenarii sunt executate și documentate pe contul real autorizat.
 - Istoricul OPRA forward trebuie lăsat să se acumuleze; 2–3 capturi/zi nu reprezintă un feed istoric complet de NBBO și nu pot susține singure un simulator realist de fill multi-leg.
 
@@ -1066,13 +1079,14 @@ Următoarele work packages sunt ordonate după dependențe și riscul pe care î
 
 ### P1.3 — Outcome attribution matur
 
-**Status: parțial implementat prin PR #155 și PR #152 — Shadow STOCK + Committee/Judge review.**
+**Status: parțial implementat prin PR #152, PR #155, PR #156 și PR #157 — Shadow STOCK, Committee/Judge review și captură counterfactual.**
 
 1. **Shadow STOCK outcome journaling este implementat prin PR #155:** deciziile Shadow STOCK păstrează `outcomeContext` point-in-time (bară, preț de referință, ATR și stop), inclusiv candidații long respinși de risk gates; endpoint-ul autentificat `POST /api/research/bot-decisions/outcomes/label-matured` folosește bare Yahoo daily închise și politica `X1_fixed_v1`, apoi persistă `BOT_DECISION_OUTCOME_RECORDED` în hash-chain, separat de forecast-uri și execuții. Rezultatul este marcat `counterfactual`; nu creează fills Alpaca.
 2. **Committee/Judge review journaling și ablație read-only sunt implementate prin PR #152:** `POST /api/research/committee` persistă review-ul sub Firebase UID atunci când utilizatorul este autentificat; `GET /api/research/committee/reviews` oferă listing owner-scoped. `POST /api/research/quant-validation/triple-barrier/committee-reviews` derivă cohorte STOCK din review-urile persistate și bare daily închise; exclude separat `INCOMPLETE` și review-urile complete fără candidat. UI trimite ID token Firebase și afișează starea jurnalizării.
-3. **Încă neimplementat:** persistarea outcome-urilor Triple-Barrier pentru review-urile Committee/Judge (`outcomePersistence: NOT_STORED`), corelarea directă cu deciziile broker reconciliate și extinderea automată către toate strategiile Shadow.
-4. **OPTION rămâne separat și `NOT_COMPUTED`:** lifecycle OCC (close/expiry/assignment/exercise), quote marks și fill evidence verificabile sunt necesare; nu substituim randamentul underlying-ului cu P&L de opțiune.
-5. Raportăm cohort size, benchmark, cost model, confidence interval, coverage și false-rejection rate înainte de orice concluzie despre alpha incremental AI. Nu generalizăm din eșantioane insuficiente.
+3. **Persistarea outcome-urilor counterfactual este parțial implementată prin PR #156 și PR #157:** deciziile Committee/Judge se persistă ca snapshot counterfactual-only (`COMMITTEE_JUDGE_DECISION_RECORDED`) atunci când jurnalul autentificat este cablat în rută; review-urile STOCK mature se etichetează prin `POST /api/research/quant-validation/triple-barrier/committee-reviews/label-matured` și se persistă append-only hash-chain (`COMMITTEE_REVIEW_OUTCOME_RECORDED`), cu listing owner-scoped prin `GET /api/research/quant-validation/triple-barrier/committee-review-outcomes`. Cablarea `journal: predictionJournal` în `createCommitteeRouter` este implementată pe branch-ul `feat/wire-committee-judge-decision-capture`, încă neintegrată în `main`; fără ea, `journalCapture` rămâne `NOT_REQUESTED` în producție.
+4. **Încă neimplementat:** endpoint HTTP de maturare pentru deciziile Judge (labeller-ul `committeeJudgeOutcomeLabeller.ts` nu este expus), corelarea directă cu deciziile broker reconciliate și extinderea automată către toate strategiile Shadow. Ruta read-only de evaluare raportează în continuare `outcomePersistence: NOT_STORED`.
+5. **OPTION rămâne separat și `NOT_COMPUTED`:** lifecycle OCC (close/expiry/assignment/exercise), quote marks și fill evidence verificabile sunt necesare; nu substituim randamentul underlying-ului cu P&L de opțiune.
+6. Raportăm cohort size, benchmark, cost model, confidence interval, coverage și false-rejection rate înainte de orice concluzie despre alpha incremental AI. Nu generalizăm din eșantioane insuficiente.
 
 ### P0.1/P0.3/P0.4 — Paper Rehearsal
 

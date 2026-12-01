@@ -21,7 +21,9 @@ import { evaluateCandidate360Confluence } from '../../src/utils/confluenceScorin
 import { summarizeCboeOptionsChain } from '../../src/utils/cboeOptionsEngine.ts';
 import { SP500_UNIVERSE } from '../../src/data/sp500Universe.ts';
 import { buildCommitteeJudgeDecisionSnapshot } from '../services/committeeJudgeDecisionCapture.ts';
+import { labelCommitteeJudgeCounterfactual } from '../services/committeeJudgeOutcomeLabeller.ts';
 import { buildCommitteeReviewInput } from '../services/committeeReviewSnapshot.ts';
+import type { Candle } from '../../src/utils/trullasStrategy.ts';
 import {
   CommitteeReviewJournalError,
   type CommitteeReviewJournal,
@@ -91,7 +93,10 @@ type VerifyCommitteeToken = (token: string) => Promise<{ uid: string }>;
 type CommitteeJournalAdapter = Pick<
   ReturnType<typeof createFirestorePredictionJournal>,
   'recordCommitteeJudgeDecision'
->;
+> & Partial<Pick<
+  ReturnType<typeof createFirestorePredictionJournal>,
+  'getPendingCommitteeJudgeOutcomes' | 'labelCommitteeJudgeOutcome'
+>>;
 
 export interface CommitteeRouterOptions {
   marketData: MarketDataService;
@@ -874,6 +879,140 @@ export function createCommitteeRouter(options: CommitteeRouterOptions): Router {
         error: err instanceof Error ? err.message : 'Internal AI Investment Committee error.',
         code: 'COMMITTEE_INTERNAL_ERROR',
       });
+    }
+  });
+
+  router.post('/api/research/committee/decisions/outcomes/label-matured', async (req: Request, res: Response) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('Vary', 'Authorization');
+    const journal = options.journal;
+    if (!journal || typeof journal.getPendingCommitteeJudgeOutcomes !== 'function' ||
+        typeof journal.labelCommitteeJudgeOutcome !== 'function') {
+      res.status(503).json({ error: 'Committee/Judge counterfactual outcome journal is not configured.' });
+      return;
+    }
+    if (!verifyToken) {
+      res.status(503).json({ error: 'Firebase authentication is not configured.' });
+      return;
+    }
+    const authorization = req.header('authorization') || '';
+    const match = /^Bearer\s+([^\s]+)$/i.exec(authorization);
+    if (!match) {
+      res.status(401).json({ error: 'Firebase authentication required.' });
+      return;
+    }
+    let uid: string;
+    try {
+      uid = (await verifyToken(match[1])).uid;
+    } catch (error) {
+      if (error instanceof FirebaseAuthUnavailableError) {
+        res.status(503).json({ error: 'Authentication service temporarily unavailable.' });
+      } else {
+        res.status(401).json({ error: 'Invalid or expired Firebase ID token.' });
+      }
+      return;
+    }
+    if (typeof uid !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(uid)) {
+      res.status(403).json({ error: 'Authenticated account is not eligible for Committee/Judge counterfactual outcomes.' });
+      return;
+    }
+
+    const body = req.body && typeof req.body === 'object' && !Array.isArray(req.body)
+      ? req.body as Record<string, unknown>
+      : {};
+    if (!Object.keys(body).every((key) => key === 'limit')) {
+      res.status(400).json({ error: 'Only a limit field is accepted.' });
+      return;
+    }
+    const resultLimit = body.limit === undefined ? 25 : body.limit;
+    if (typeof resultLimit !== 'number' || !Number.isSafeInteger(resultLimit) ||
+        resultLimit < 1 || resultLimit > 25) {
+      res.status(400).json({ error: 'limit must be an integer from 1 to 25.' });
+      return;
+    }
+
+    try {
+      // Read a bounded oldest-first batch once before writing: already labeled
+      // decisions are excluded by the journal, so a single pass makes progress.
+      const pending = await journal.getPendingCommitteeJudgeOutcomes(uid, { limit: 100, offset: 0 });
+      const candlesBySymbol = new Map<string, Candle[]>();
+      const labeled: Array<{ decisionId: string; symbol: string; outcome: unknown; replayed: boolean }> = [];
+      const errors: Array<{ decisionId: string; symbol: string; code: string }> = [];
+      let stillOpen = 0;
+      let unavailable = 0;
+      let scanned = 0;
+
+      for (const decision of pending.decisions) {
+        if (labeled.length >= resultLimit) break;
+        scanned++;
+        let candles = candlesBySymbol.get(decision.symbol);
+        if (!candles) {
+          try {
+            candles = await options.marketData.fetchYahooData(decision.symbol, '1d', '1y', 60);
+          } catch {
+            candles = [];
+          }
+          candlesBySymbol.set(decision.symbol, candles);
+        }
+        if (!Array.isArray(candles) || candles.length === 0) {
+          errors.push({ decisionId: decision.decisionId, symbol: decision.symbol, code: 'HISTORICAL_DATA_UNAVAILABLE' });
+          unavailable++;
+          continue;
+        }
+        const outcome = labelCommitteeJudgeCounterfactual({ decision, candles, observedAt: now() });
+        if (!outcome) {
+          stillOpen++;
+          continue;
+        }
+        try {
+          const saved = await journal.labelCommitteeJudgeOutcome(uid, decision.decisionId, outcome);
+          if (saved.event.eventType !== 'COMMITTEE_JUDGE_OUTCOME_RECORDED') {
+            throw new Error('Invalid Committee/Judge counterfactual outcome event type.');
+          }
+          labeled.push({
+            decisionId: decision.decisionId,
+            symbol: decision.symbol,
+            outcome: saved.event.outcome,
+            replayed: saved.replayed,
+          });
+        } catch (error) {
+          errors.push({
+            decisionId: decision.decisionId,
+            symbol: decision.symbol,
+            code: error instanceof FirestorePredictionJournalError
+              ? `JOURNAL_${error.status}`
+              : 'OUTCOME_PERSISTENCE_FAILED',
+          });
+        }
+      }
+
+      res.status(200).json({
+        readOnly: true,
+        counterfactualOnly: true,
+        brokerSideEffects: false,
+        syntheticFillsCreated: false,
+        journalIntegrity: pending.integrity,
+        pendingTotal: pending.total,
+        scanned,
+        hasMore: pending.hasMore,
+        labeled: labeled.length,
+        stillOpen,
+        unavailable,
+        labeledDecisions: labeled,
+        errors,
+        dataProvider: 'YAHOO_FINANCE_DAILY',
+        outcomePolicy: 'X1_fixed_v1',
+        optionOutcomes: {
+          status: 'NOT_COMPUTED',
+          reason: 'OCC lifecycle or reconciled broker-fill evidence is required; underlying-price substitution is prohibited.',
+        },
+      });
+    } catch (error) {
+      if (error instanceof FirestorePredictionJournalError) {
+        res.status(error.status).json({ error: error.message });
+        return;
+      }
+      res.status(503).json({ error: 'Committee/Judge counterfactual outcome labeling is temporarily unavailable.' });
     }
   });
 
