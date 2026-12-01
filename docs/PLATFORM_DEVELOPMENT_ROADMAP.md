@@ -1,11 +1,74 @@
 # Plan de dezvoltare a platformei — MACD Options Trading
 
-> **Status:** referință tehnică aprobată (revizia v2 — Sprint 1 & contracte canonice fixate)  
+> **Status:** referință tehnică aprobată (revizia v3 — Sprint 1 & Sprint 2 implementate; Paper Rehearsal încă blocat)  
 > **Data evaluării:** 1 decembrie 2026  
 > **Repository evaluat:** `andeer89-eng/MACD-Options-trading`  
 > **Branch:** `main`  
-> **Bază de cod inspectată:** HEAD `a945f56a7f91cb3e934ae6101346677d5e9143cd` + audit `Committee` / `Shadow` / `PortfolioRisk`  
+> **Bază de cod inspectată:** `main` HEAD `75ba5e374e08faa38c0778ccad3d3f4d2ea224c3`; SEC XBRL integrat prin PR #149; CI verificat pe commitul `8912dbe820e4b7d8a4cf8d424011182ccaddb755`  
 > **Domeniu:** Stock Bot, Options Bot, OPRA Forward Recorder, backtesting, AI committee, cross-bot risk, Triple Barrier, accounting și operațiuni
+
+---
+
+## 0. Stare de implementare verificată — Revizia v3 (1 decembrie 2026)
+
+Această secțiune este snapshot-ul operațional al roadmap-ului, verificat în repository, nu doar o recapitulare a task-urilor declarate. Ea prevalează asupra etichetelor de status din auditul istoric de mai jos dacă acestea diferă.
+
+### Dovezi CI verificate
+
+Pe commitul `8912dbe820e4b7d8a4cf8d424011182ccaddb755` (head-ul corectat al PR #149, înainte de merge și de eliminarea ultimei dubluri Committee) au trecut:
+- `npm test`: **780/780** teste;
+- Options Accounting Validation: PASS;
+- P1.4 Portfolio Risk Validation: PASS;
+- P0 Validation: PASS, inclusiv Firestore Emulator, TypeScript validation și Production build.
+
+PR #149 — SEC Company Facts numeric și point-in-time — a fost integrat în `main` prin commitul `75ba5e374e08faa38c0778ccad3d3f4d2ea224c3`. Cleanup-ul final al vechiului Committee este livrat pe branch-ul acestei revizii și trebuie să treacă propriul CI înainte de merge.
+
+> CI-ul dovedește comportamentul testat în fixtures și emulator. Nu certifică OPRA entitlement, volum suficient de date acumulate, sincronizarea unui cont Alpaca Paper sau Paper Rehearsal pe un cont real.
+
+### Sprint 1 — status în cod
+
+| Inițiativă | Implementare verificată | Limită rămasă |
+|---|---|---|
+| OPRA Forward Snapshot Recorder | `server/services/opraSnapshotRecorder.ts`, `opraDataQualityAudit.ts`, `server/routes/opraSnapshots.ts`; sloturi NY, univers inițial, DTE/moneyness, batching, SHA-256 și carantină `indicative` | Existența recorder-ului nu demonstrează încă 60–90 de zile de istoric și nici o arhivă tick/NBBO continuă |
+| Backtest ↔ Shadow Parity | `src/utils/stockCandidateEvaluation.ts`, testele sale și integrarea în fluxurile STOCK | Paritatea contractuală este testată; robustețea statistică pe suficiente regimuri și eșantioane OOS trebuie acumulată și raportată |
+| Committee Consolidation | `multiAgentCommittee.ts` deține model, prompt version, limitations și evaluările tipizate | `aiInvestmentCommittee.ts` a rămas în repository fără apeluri active; Revizia v3 îl elimină împreună cu testul duplicat, păstrând testele canonice |
+| Committee OPTION (P1.5) | `committee.ts`, `multiAssetEvidencePack.ts`, `multiAgentCommittee.ts`, `independentJudge.ts` și `geminiCommitteeAdapter.ts` validează contractul OPTION și `optionReview` | Committee este research-only (`executionEligible: false`); nu acordă drept de execuție |
+| Cross-Bot Portfolio Risk | `portfolioRiskEngine.ts` + `crossBotStressSuite.ts`: expunere delta agregată, fallback conservator la delta indisponibilă/stale și scenariu Gamma la șoc `-10%` | Stress fixtures nu substituie testarea pe poziții reale Paper și cotații sincronizate la momentul evaluării |
+
+### Sprint 2 — status în cod
+
+Cele cinci motoare sunt prezente în repository și expuse prin `server/routes/quantValidation.ts` / `Quant Lab → Sprint 2 Validation`:
+
+1. OPRA Data Quality Audit — verifică integritatea, prospețimea și separarea feed-urilor; `indicative` este carantinat din măsurătorile de lichiditate OPRA.
+2. Backtest–Shadow Statistical Parity — raportează deviațiile și acoperirea evaluărilor comparate.
+3. Cross-Bot Stress Suite — testează fallback-ul de delta și sensibilitatea Gamma.
+4. Triple-Barrier Outcome Labeller — etichetează outcome-uri și permite ablația contrafactuală a verdictelor Committee/Judge.
+5. Implementation Shortfall Monitor — compară referința Shadow/Backtest cu fills și activitățile efectiv reconciliate din Paper; nu inventează fill-uri.
+
+Ruta de audit este read-only. Existența ei și trecerea testelor nu înseamnă că monitorul are deja un eșantion matur de execuții Paper sau că toate cohortele au suficiente observații.
+
+### P1.4 — SEC XBRL numeric și point-in-time
+
+PR #149 a introdus `server/services/secCompanyFacts.ts` și integrarea în `marketData.ts` + `committee.ts`:
+- standard `us-gaap` facts cu metric, unitate, perioadă, form, accession, tag și URI;
+- revenue, gross profit, operating income, net income, operating cash flow, capex, cash, debt și shares outstanding;
+- facts trimestriale/anuale/instant, cu excluderea perioadelor YTD necomparabile;
+- cutoff pe `asOf`; pentru filing-urile din aceeași zi este obligatoriu `acceptanceDateTime` asociat accession-ului;
+- lipsurile și erorile SEC sunt raportate ca `PARTIAL` / `UNAVAILABLE`, fără completare AI;
+- proveniență și digest SHA-256 atașate Evidence Pack-ului STOCK.
+
+Testele CI folosesc fixture-uri SEC deterministe. Nu a fost declarată o certificare end-to-end asupra tuturor răspunsurilor live SEC sau a tuturor taxonomiilor custom ale emitenților.
+
+### Paper Rehearsal — încă blocat
+
+Etapa rămâne **BLOCKED / NOT EXECUTED** până la disponibilitatea și autorizarea credențialelor Alpaca Paper și Firestore, a contului Paper țintă și a operatorului + reviewer-ului independenți. Nu se transformă un mock, un test CI sau un audit read-only în dovadă de rehearsal.
+
+### Consecință pentru planificare
+
+- Sprint 1 și Sprint 2 sunt implementate în cod, cu limitele de evidență de mai sus.
+- P1.4 SEC XBRL numeric este implementat și trecut prin CI.
+- P0.1/P0.3 Paper Rehearsal nu poate fi marcat complet până când cele opt scenarii sunt executate și documentate pe contul real autorizat.
+- Istoricul OPRA forward trebuie lăsat să se acumuleze; 2–3 capturi/zi nu reprezintă un feed istoric complet de NBBO și nu pot susține singure un simulator realist de fill multi-leg.
 
 ---
 
@@ -54,23 +117,25 @@ Tabelul diferențiază implementarea prezentă de funcționalitatea care trebuie
 | Concurență la nivel de cont | Lease persistent, fencing token și account risk reservations înainte de submit; ordinele manuale și boturile trec prin aceeași limită server-side | **Implementat; necesită rehearsal** |
 | Timeout recovery | După răspuns ambiguu, serviciul încearcă să rezolve ordinul după \`client_order_id\`; nu trebuie să repete orbește POST-ul | **Implementat; necesită teste end-to-end și operaționale** |
 | Reconciliation worker | Lease/heartbeat, verificare hash-chain, reconciliere cu brokerul și eliberarea rezervărilor numai după confirmarea istoricului de fills și a poziției | **Implementat; extindere pentru cazuri limită** |
-| Portfolio risk | Risk engine comun STOCK/OPTION, evaluare server-side, istoric de cont și working orders, limite de drawdown/exposure/collateral | **Implementat; limitele trebuie validate prin Paper rehearsal** |
+| Portfolio risk | Risk engine STOCK/OPTION cu limite de drawdown, gross exposure, collateral, delta agregată și Cross-Bot stress suite | **Implementat în cod; Paper validation rămasă** |
 | Stock shadow | Strategie server-side, input manifest, snapshot imutabil, journal și replay determinist | **Implementat** |
 | Option shadow | Strategie server-side V2/V3, date OCC/OPRA, quote gates, risk checks, snapshot și replay; scope-ul automatizat curent este short PUT | **Implementat parțial ca univers de strategii** |
 | Evidence Pack | \`multiAssetEvidencePack.ts\` diferențiază STOCK și OPTION, păstrează proveniența și calculează SHA-256 | **Implementat** |
 | AI Committee | \`multiAgentCommittee.ts\` definește STRATEGIST/BULL/BEAR/RISK și reguli fail-closed | **Implementat ca nucleu research** |
-| Al doilea Committee | \`aiInvestmentCommittee.ts\` definește un contract diferit pentru roluri similare | **Dublură arhitecturală de consolidat** |
+| Al doilea Committee | `aiInvestmentCommittee.ts` a fost un contract legacy neapelat; Revizia v3 elimină serviciul și testul duplicat | **Eliminat în branch-ul Revizia v3; canonical `multiAgentCommittee.ts` păstrat** |
 | Independent Judge | \`independentJudge.ts\` verifică pack-ul, rolurile, sursele și riscul; are reguli distincte STOCK/OPTION | **Nucleu implementat** |
-| Ruta Committee | \`server/routes/committee.ts\` acceptă numai STOCK; respinge explicit OPTION | **Gap funcțional** |
-| Gemini Judge | Schema din \`geminiCommitteeAdapter.ts\` cere \`stockReview\`, nu construiește un răspuns complet \`optionReview\` | **Gap funcțional pentru OPTION** |
-| SEC research | \`fetchSECFilings\` citește metadata din SEC submissions; ruta Committee transformă filing metadata în facts cu \`value: null\` | **Insuficient pentru Equity Research numeric** |
+| Ruta Committee | `server/routes/committee.ts` construiește Evidence Pack STOCK sau OPTION pe contractul canonic | **Implementat; research-only** |
+| Gemini Judge | `geminiCommitteeAdapter.ts` folosește schema STOCK/OPTION separată și construiește `optionReview` verificat de `independentJudge.ts` | **Implementat; research-only** |
+| SEC research | `secCompanyFacts.ts` normalizează Company Facts numeric `us-gaap`, accession/acceptance time, perioade și proveniență point-in-time | **Implementat prin PR #149; fixture CI PASS, live coverage încă nedemonstrată** |
 | Options analytics | \`cboeOptionsEngine.ts\` include Black-Scholes/Greeks, chain analytics, GEX, Max Pain, skew/IV summaries | **Bază existentă; nu este un Volatility Surface & Portfolio Risk Engine complet** |
 | Option lifecycle | Ledger pentru OPASN/OPEXC/OPEXP/OPTRD/OPCA/OPCSH, reconciliere și settlement preview pentru cazurile suportate | **Implementat parțial; ajustări și fees rămân limitări** |
-| Prediction Journal | Captură manuală/research, journal hash-chained, verificare, metrici multiclass și cohorte STOCK/OPTION | **Nucleu existent; automatizarea outcome-urilor și integrarea completă lipsesc** |
+| Prediction Journal | Journal hash-chained, calibrare/cohorte, Triple-Barrier Labeller și ablație contrafactuală prin Quant Validation | **Implementat ca motor de audit; maturitatea cohortelor depinde de outcomes reale acumulate** |
 | Bot decision capture | Deciziile shadow STOCK/OPTION sunt capturate separat de forecast-uri probabilistice | **Implementat; trebuie păstrată distincția semantică** |
-| STOCK backtest | Cost model versionat, partial exits, manifest, walk-forward, DSR/PBO și Monte Carlo pe trade sequence | **Bază robustă; lipsesc unele verificări și integrarea completă** |
-| OPTION backtest | Există date și risc de opțiuni, dar nu un motor istoric complet cu quote/IV replay, fills multi-leg și lifecycle economic | **Gap major** |
+| STOCK backtest | Cost model, manifest, walk-forward, DSR/PBO, robustness și evaluator comun Backtest–Shadow `StockCandidateEvaluation` | **Implementat și testat; extindere OOS/regime coverage în continuare** |
+| OPTION backtest | OPRA Forward Recorder furnizează snapshot-uri forward; nu există încă istoric multi-anual NBBO/tick și fill replay complet multi-leg | **Gap major; colectarea forward este în curs, simulatorul complet depinde de dataset/vendor** |
 | Hikyuu | Research offline STOCK, indicator parity și native rolling walk-forward; feed IEX ajustat, daily; ATR și amount au limitări documentate | **Referință independentă, nu motorul Stock Bot** |
+| OPRA Forward Recorder | `opraSnapshotRecorder.ts`, `opraDataQualityAudit.ts`, route dedicată, sloturi NY, batching și hashing | **Implementat; volum/durată reală de acumulare încă insuficiente pentru istoric complet** |
+| Quant Validation | `quantValidation.ts`, `QuantValidationView.tsx` și cele cinci motoare read-only Sprint 2 | **Implementat; rapoartele depind de eșantionul de date disponibil** |
 | Release gate | Gate read-only cu nouă domenii; PAPER_RELEASE este blocat până la dovezi operaționale și rehearsal real | **Corect conservator; nu trebuie ocolit** |
 
 ### 2.1 Componente existente de păstrat
@@ -97,21 +162,25 @@ Acestea sunt infrastructură activă și nu trebuie rescrise doar pentru a semă
 - \`src/utils/probabilityBacktestOverfitting.ts\`
 - \`src/utils/tradeSequenceRobustness.ts\`
 
-### 2.2 Gap-uri confirmate cu impact real
+### 2.2 Gap-uri și limitări rămase după Sprint 1–2
 
-**A. Committee-ul avea două contracte paralele și era STOCK-only la rută/Judge.** `multiAssetEvidencePack.ts`, `multiAgentCommittee.ts` și `independentJudge.ts` suportă deja STOCK și OPTION, în timp ce `aiInvestmentCommittee.ts` este nefolosit în rute (păstrând doar `model`, `promptVersion`, `limitations[]`), iar `server/routes/committee.ts` + `geminiCommitteeAdapter.ts` restricționau endpoint-ul și `JUDGE_SCHEMA` la STOCK. Consolidarea și activarea OPTION devin PR-uri dedicate (**Committee Consolidation** + **Committee OPTION P1.5**), fără a aștepta întregul simulator istoric Options.
+**A. Committee legacy — închis prin Revizia v3.** Căutarea în cod nu identifică apeluri active către `runAIInvestmentCommittee`; serviciul legacy și testul său separat sunt eliminate în branch-ul curent. Singurul contract activ este `multiAgentCommittee.ts` + `independentJudge.ts`. Metadatele `model`, `promptVersion` și `limitations[]` rămân pe contractul canonic.
 
-**B. Lipsa parității verificate între Backtest și Shadow STOCK.** `backtestEngine.ts` folosește motoare distincte (`trullasStrategy` + `tosScansEngine` + filtre proprii), în timp ce `stockBotShadowStrategy.ts` și `stockBotShadowReplay.ts` evaluează prin `evaluateCandidate360Confluence()` + profilul causal ML4T 1D. Este obligatoriu un evaluator pur și determinist (`StockCandidateEvaluation`) care separă stratul pur OHLCV de overlay-ul Market Health reconstruit strict point-in-time.
+**B. Backtest–Shadow parity — implementat; dovezile statistice continuă să se acumuleze.** `stockCandidateEvaluation.ts` oferă evaluarea comună deterministă a candidatului, iar auditul Sprint 2 raportează paritatea pe datele disponibile. Rămâne necesară extinderea pe eșantioane OOS și regimuri istorice diverse; testul de paritate nu demonstrează singur alpha sau robustețe economică.
 
-**C. Lipsa colectării forward OPRA/OCC.** Datele istorice OPRA nu pot fi recuperate retroactiv gratuit. `AlpacaOptionSnapshotItem` (`server/services/alpaca.ts`) conține `bid/ask/sizes/IV/Greeks/feed`, dar nu include `open_interest` (din `AlpacaOptionContractItem`) și `underlyingPrice`. Este urgent un **OPRA Forward Snapshot Recorder** imutabil, batched (≤100 contracte/request), cu distincție strictă `opra` vs `indicative`.
+**C. OPRA — collector și audit implementate; istoricul este încă scurt.** Snapshot-urile OPEN/MIDDAY/CLOSE sunt point-in-time și separă feed-ul OPRA de indicative. Capturile zilnice nu sunt un stream tick/NBBO continuu, nu pot reproduce legging intraday și nu înlocuiesc o arhivă istorică multi-anuală. P1.2 rămâne blocat de această limită de date până la acumulare suficientă sau vendor extern.
 
-**D. Lipsa agregării Delta și a stresului cross-bot în `portfolioRiskEngine.ts`.** Motorul calculează drawdown, `grossExposureUsd`, `shortPutCollateralUsd` și `maxSingleOptionLossPct`, dar pozițiile Alpaca `/v2/positions` nu includ `delta` și nu agregă expunerea delta-echivalentă STOCK + OPTION pe underlying/sector sau șocul `-10%` cu Gamma.
+**D. Cross-Bot risk — implementat în cod; operațional încă de validat.** Delta agregată, fallback conservator și Gamma stress `-10%` există în engine/suite. Aceste calcule trebuie validate pe poziții Paper reale, cotații OPRA proaspete și maparea sector/underlying completă. Colateralul și maximum loss rămân controale independente.
 
-**E. Datele fundamentale SEC nu sunt încă numerice.** Metadata despre filings confirmă documentele și proveniența, dar `value: null` nu poate susține un DCF, trend al marjelor sau analiză numerică de bilanț. Este necesar SEC XBRL Company Facts, cu reguli stricte point-in-time.
+**E. SEC XBRL point-in-time — implementat prin PR #149.** Numeric standard `us-gaap` facts și filtrele pe accession/acceptance time sunt integrate în Committee Evidence Pack STOCK. Coverage-ul rămâne limitat de mapping-ul CIK și de conceptele standard selectate; taxonomiile custom, unele unități/perioade și calculele financiare avansate cer extensii separate. SEC upstream nu este considerat garantat; răspunsurile unavailable/partial nu sunt completate de AI.
 
-**F. Triple Barrier Outcome Labeling & selection bias pe AI Judge.** `trullasOutcomeEngine.ts` oferă `X1_fixed_v1` (`2R`, 15 bare `1d`, `10 bps`), dar nu garantează automat `-1R` ATR, nu modelează OCC `assignment/exercise`, și nu are worker care să eticheteze **contrafactual** inclusiv candidații respinși de Judge (`REJECT`/`REDUCE`) pentru a elimina bias-ul de selecție.
+**F. Triple Barrier și AI Judge — motoare implementate; măsurarea incrementală cere eșantion.** Labeller-ul și ablația contrafactuală există în Quant Validation. Trebuie acumulate outcomes pentru toți candidații shadow, inclusiv `REJECT`/`REDUCE`, și păstrată separarea dintre forecast probabilistic, verdictul de guvernanță și P&L-ul executat.
 
-**G. Dovezile din cod nu înlocuiesc dovezile operaționale.** Gate-ul `PAPER_RELEASE` (`paperProductionReleaseGate.ts`) rămâne blocat până la o repetiție controlată cu credențiale Alpaca Paper, Firestore și reviewer independent.
+**G. Options Volatility Surface & Historical Backtest — încă deschise.** Chain analytics și Greeks snapshot nu formează o suprafață IV istorică densă, iar capturile 2–3/zi nu oferă încă un fill model multi-leg suficient de realist. P1.1/P1.2 se construiesc incremental, cu limite de calitate explicite.
+
+**H. AI resource governance — încă deschisă.** `multiAgentCommittee.ts` lansează cele patru roluri în paralel, iar Gemini adapter nu are încă un governor comun de concurență/deadline/cost. Înainte de specialiști sau extinderea automată a volumului trebuie introdus un request budget fail-closed și triage determinist pentru a limita apelurile complete la top 1–3 candidați sau la audit la cerere.
+
+**I. Dovezile din cod nu înlocuiesc dovezile operaționale.** Gate-ul `PAPER_RELEASE` rămâne blocat până la o repetiție controlată, autorizată, pe contul Alpaca Paper și Firestore reale, cu account fingerprint, fills/activities reconciliate și reviewer independent. Nici CI, nici un browser check, nici un raport read-only nu înlocuiește cele opt scenarii Paper.
 
 ---
 
@@ -923,7 +992,10 @@ Niciun pas nu este sărit pe baza unui rezultat LLM sau a existenței unei func�
 
 ---
 
-## 11. Primul sprint aprobat (Sprint 1 — Ordine de execuție)
+## 11. Sprint 1 — planul inițial (ordine istorică; starea livrată este în Secțiunea 0)
+
+> Această secțiune consemnează planul inițial. Sprint 1 și Sprint 2 sunt acum implementate în cod; nu trebuie tratate ca task-uri încă neîncepute. Paper Rehearsal rămâne separat și blocat până la dovada operațională reală.
+
 
 Sprint 1 fixează arhitectura țintă și începe imediat execuția în paralel a colectării forward OPRA și a garanției de paritate Backtest–Shadow, fără a amâna acumularea datelor istorice:
 
@@ -959,3 +1031,37 @@ Cea mai mare valoare incrementală vine din patru direcții:
 Ordinea este intenționată: întâi corectitudine și control, apoi capabilități Options și validare statistică, apoi AI intelligence, iar dynamic allocation/RL rămân opționale și condiționate de dovezi.
 
 **Regula finală:** AI-ul poate îmbunătăți cercetarea și explica dovezile. Numai codul determinist, folosind starea curentă și verificată a contului, poate decide dacă un ordin este permis.
+
+## 13. Ordinea de continuare — Revizia v3
+
+Următoarele work packages sunt ordonate după dependențe și riscul pe care îl reduc. Nu se pornește un task care cere date/credențiale indisponibile doar pentru a produce un status aparent complet.
+
+### PR următor — AI Request Governance (P2.2)
+
+1. Introducem un governor comun pentru toate cele patru roluri și Judge: concurrency cap per proces, queue bounded, deadline per request și deadline total pentru Committee.
+2. Un timeout sau queue overflow produce `INCOMPLETE`/`VETO`, niciodată APPROVE implicit.
+3. Request-ul upstream care a depășit deadline-ul își păstrează slotul de concurență până la terminarea efectivă, pentru a nu suprasubscrie provider-ul prin timeout-uri repetate.
+4. Adăugăm un usage ledger pentru model, prompt version, rol, latency, token usage (unde providerul îl expune), estimated cost și error code; nu inventăm token/cost când lipsesc.
+5. Cache-ul se leagă de `packSha256 + model + promptVersion + role + schemaVersion`; pack diferit înseamnă rezultat diferit.
+6. Committee complet se execută numai după triage determinist și doar pentru top 1–3 candidați sau la cerere explicită. Nu adăugăm un apel LLM separat de triage.
+7. Testăm timeout, flood concurent, queue saturation, invalid output, provider quota și reuse cache fără a relaxa niciun risk gate.
+
+### P1.1/P1.2 — Options data maturity și simulare
+
+1. Continuăm OPRA Forward Recorder, măsurând record coverage, feed mix, missing/stale/crossed quotes, contract count, distinct sessions și hash verification.
+2. Nu includem indicative în statistici de spread/liquidity și nu inferăm istoricul lipsă dintre snapshot-uri.
+3. Definim criteriul minim de eligibilitate al dataset-ului pentru un backtest: număr de sesiuni, acoperire DTE/moneyness, quote sizes, timestamp alignment și survivorship/contract lifecycle.
+4. Opțiunile fără date punctuale suficiente rămân `NOT_BACKTESTABLE`; nu sunt completate cu midpoint-uri sintetice sau chain-uri curente.
+5. Abia apoi se extinde simulatorul multi-leg/fill/lifecycle.
+
+### P1.3 — Outcome attribution matur
+
+1. Automatizăm outcome capture pentru toate deciziile shadow, inclusiv candidații respinși de Committee/Judge.
+2. Păstrăm separat prediction probabilities, governance disposition și execuțiile reale.
+3. Raportăm cohort size, benchmark, cost model, confidence interval și acoperirea datelor înainte de orice concluzie despre alpha incremental AI.
+
+### P0.1/P0.3/P0.4 — Paper Rehearsal
+
+Se execută numai după configurarea autorizată a credențialelor Alpaca Paper și Firestore. Cele opt scenarii trebuie să producă evidence digest, broker references, account fingerprint, operator și reviewer independent. Până atunci, release gate rămâne blocat.
+
+
