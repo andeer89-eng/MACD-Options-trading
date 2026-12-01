@@ -5,6 +5,7 @@ import {
   createFirestoreCommitteeReviewJournal,
   CommitteeReviewJournalError,
   type CommitteeReviewInput,
+  type CommitteeReviewRecordedEvent,
 } from './committeeReviewJournal.ts';
 
 const { privateKey } = generateKeyPairSync('rsa', {
@@ -195,7 +196,8 @@ test('lists only owner-scoped reviews after verifying the complete hash chain', 
   assert.equal(all.total, 2);
   assert.equal(all.reviews.length, 2);
   const persistedEvents = await journal.readCommitteeEvents('owner_1');
-  const persistedStock = persistedEvents.find((event) => event.review.reviewId === review.reviewId)!.review;
+  const persistedStock = persistedEvents.find((event): event is CommitteeReviewRecordedEvent =>
+    event.eventType === 'COMMITTEE_REVIEW_RECORDED' && event.review.reviewId === review.reviewId)!.review;
   const listedStock = all.reviews.find((item) => item.reviewId === review.reviewId)!;
   assert.equal(listedStock.recordedAt, persistedStock.recordedAt);
   assert.equal(listedStock.snapshotSha256, persistedStock.snapshotSha256);

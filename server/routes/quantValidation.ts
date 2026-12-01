@@ -24,6 +24,7 @@ import { runCrossBotPortfolioStressSuite } from '../../src/utils/crossBotStressS
 import type { PortfolioRiskPosition } from '../../src/utils/portfolioRiskEngine.ts';
 import type { Candle } from '../../src/utils/trullasStrategy.ts';
 import { FirebaseAuthUnavailableError } from '../services/firebaseAuth.ts';
+import { buildCommitteeStockCounterfactualOutcome } from '../services/committeeReviewCounterfactualOutcome.ts';
 import {
   CommitteeReviewJournalError,
   type CommitteeReviewJournal,
@@ -41,7 +42,9 @@ export interface QuantValidationRouterOptions {
       error?: string;
     }>;
   };
-  committeeReviewJournal?: Pick<CommitteeReviewJournal, 'getCommitteeReviews'>;
+  committeeReviewJournal?: Pick<CommitteeReviewJournal, 'getCommitteeReviews'> &
+    Partial<Pick<CommitteeReviewJournal,
+      'getPendingCommitteeReviewOutcomes' | 'recordCommitteeReviewOutcome' | 'getCommitteeReviewOutcomes'>>;
   verifyToken?: (token: string) => Promise<{ uid: string }>;
   now?: () => number;
 }
@@ -309,6 +312,7 @@ export function createQuantValidationRouter(options: QuantValidationRouterOption
             symbol: review.symbol,
             signalTimestamp: data.signalTimestamp,
             signalDate: data.signalDate,
+            decisionTimestamp: review.createdAt,
             direction: data.direction,
             entryReferencePrice: data.entryReferencePrice,
             stopPrice: data.stopPrice,
@@ -381,6 +385,220 @@ export function createQuantValidationRouter(options: QuantValidationRouterOption
           return;
         }
         res.status(503).json({ error: 'Committee review Triple-Barrier analysis is temporarily unavailable.' });
+      }
+    },
+  );
+
+  router.post(
+    '/api/research/quant-validation/triple-barrier/committee-reviews/label-matured',
+    async (req: Request, res: Response) => {
+      res.setHeader('Cache-Control', 'no-store');
+      res.setHeader('Vary', 'Authorization');
+      const journal = options.committeeReviewJournal;
+      if (!journal || typeof journal.getPendingCommitteeReviewOutcomes !== 'function' ||
+          typeof journal.recordCommitteeReviewOutcome !== 'function') {
+        res.status(503).json({ error: 'Committee counterfactual outcome journal is not configured.' });
+        return;
+      }
+
+      const authorization = req.header('authorization') || '';
+      const match = /^Bearer\s+([^\s]+)$/i.exec(authorization);
+      if (!match) {
+        res.status(401).json({ error: 'Firebase authentication required.' });
+        return;
+      }
+      if (!options.verifyToken) {
+        res.status(503).json({ error: 'Firebase authentication is not configured.' });
+        return;
+      }
+      let uid: string;
+      try {
+        uid = (await options.verifyToken(match[1])).uid;
+      } catch (error) {
+        if (error instanceof FirebaseAuthUnavailableError) {
+          res.status(503).json({ error: 'Authentication service temporarily unavailable.' });
+        } else {
+          res.status(401).json({ error: 'Invalid or expired Firebase ID token.' });
+        }
+        return;
+      }
+      if (typeof uid !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(uid)) {
+        res.status(403).json({ error: 'Authenticated account is not eligible for Committee counterfactual outcomes.' });
+        return;
+      }
+
+      const body = req.body && typeof req.body === 'object' && !Array.isArray(req.body)
+        ? req.body as Record<string, unknown>
+        : {};
+      if (!Object.keys(body).every((key) => key === 'limit')) {
+        res.status(400).json({ error: 'Only a limit field is accepted.' });
+        return;
+      }
+      const resultLimit = body.limit === undefined ? 25 : body.limit;
+      if (typeof resultLimit !== 'number' || !Number.isSafeInteger(resultLimit) ||
+          resultLimit < 1 || resultLimit > 25) {
+        res.status(400).json({ error: 'limit must be an integer from 1 to 25.' });
+        return;
+      }
+
+      try {
+        // Read a bounded oldest-first batch once before writing. Open early
+        // reviews are counted but do not prevent later matured rows in the batch
+        // from receiving labels in this same pass.
+        const pending = await journal.getPendingCommitteeReviewOutcomes(uid, { limit: 500, offset: 0 });
+        const candlesBySymbol = new Map<string, Candle[]>();
+        const labeled: Array<{ reviewId: string; symbol: string; outcome: unknown; replayed: boolean }> = [];
+        const errors: Array<{ reviewId: string; symbol: string; code: string }> = [];
+        let stillOpen = 0;
+        let unavailable = 0;
+        let scanned = 0;
+
+        for (const review of pending.reviews) {
+          if (labeled.length >= resultLimit) break;
+          scanned++;
+          if (review.assetClass !== 'STOCK' || !review.candidate || review.candidate.assetClass !== 'STOCK' ||
+              review.governanceDisposition === 'INCOMPLETE') {
+            unavailable++;
+            continue;
+          }
+          let candles = candlesBySymbol.get(review.symbol);
+          if (!candles) {
+            try {
+              const fetched = await options.marketData.fetchYahooData(review.symbol, '1d', '1y', 60);
+              candles = selectClosedCandles(fetched, now());
+              candlesBySymbol.set(review.symbol, candles);
+            } catch {
+              candles = [];
+              candlesBySymbol.set(review.symbol, candles);
+            }
+          }
+          if (candles.length === 0) {
+            errors.push({ reviewId: review.reviewId, symbol: review.symbol, code: 'HISTORICAL_DATA_UNAVAILABLE' });
+            unavailable++;
+            continue;
+          }
+          const observedAt = now();
+          const outcome = buildCommitteeStockCounterfactualOutcome({
+            review,
+            candles,
+            observedAt,
+          });
+          if (!outcome) {
+            stillOpen++;
+            continue;
+          }
+          try {
+            const saved = await journal.recordCommitteeReviewOutcome(uid, review.reviewId, outcome);
+            if (saved.event.eventType !== 'COMMITTEE_REVIEW_OUTCOME_RECORDED') {
+              throw new Error('Unexpected Committee journal event type.');
+            }
+            labeled.push({
+              reviewId: review.reviewId,
+              symbol: review.symbol,
+              outcome: saved.event.outcome,
+              replayed: saved.replayed,
+            });
+          } catch (error) {
+            errors.push({
+              reviewId: review.reviewId,
+              symbol: review.symbol,
+              code: error instanceof CommitteeReviewJournalError
+                ? `JOURNAL_${error.status}`
+                : 'OUTCOME_PERSISTENCE_FAILED',
+            });
+          }
+        }
+
+        res.status(200).json({
+          schemaVersion: '1.0.0',
+          readOnly: true,
+          counterfactualOnly: true,
+          brokerSideEffects: false,
+          syntheticFillsCreated: false,
+          outcomePersistence: 'APPEND_ONLY_HASH_CHAIN',
+          policyVersion: 'X1_fixed_v1',
+          dataSource: 'YAHOO_FINANCE_DAILY',
+          journalIntegrity: pending.integrity,
+          pendingTotal: pending.total,
+          pendingScanned: scanned,
+          page: { limit: pending.limit, offset: pending.offset, hasMore: pending.hasMore },
+          labeled: labeled.length,
+          stillOpen,
+          unavailable,
+          labeledReviews: labeled,
+          errors,
+          optionOutcomes: {
+            status: 'NOT_COMPUTED',
+            reason: 'OCC lifecycle or reconciled broker-fill evidence is required; underlying-price substitution is prohibited.',
+          },
+        });
+      } catch (error) {
+        if (error instanceof CommitteeReviewJournalError) {
+          res.status(error.status).json({ error: error.message });
+          return;
+        }
+        res.status(503).json({ error: 'Committee counterfactual outcome labeling is temporarily unavailable.' });
+      }
+    },
+  );
+
+  router.get(
+    '/api/research/quant-validation/triple-barrier/committee-review-outcomes',
+    async (req: Request, res: Response) => {
+      res.setHeader('Cache-Control', 'no-store');
+      res.setHeader('Vary', 'Authorization');
+      const journal = options.committeeReviewJournal;
+      if (!journal || typeof journal.getCommitteeReviewOutcomes !== 'function' || !options.verifyToken) {
+        res.status(503).json({ error: 'Committee counterfactual outcome listing is not configured.' });
+        return;
+      }
+      const authorization = req.header('authorization') || '';
+      const match = /^Bearer\s+([^\s]+)$/i.exec(authorization);
+      if (!match) {
+        res.status(401).json({ error: 'Firebase authentication required.' });
+        return;
+      }
+      let uid: string;
+      try {
+        uid = (await options.verifyToken(match[1])).uid;
+      } catch (error) {
+        if (error instanceof FirebaseAuthUnavailableError) {
+          res.status(503).json({ error: 'Authentication service temporarily unavailable.' });
+        } else {
+          res.status(401).json({ error: 'Invalid or expired Firebase ID token.' });
+        }
+        return;
+      }
+      if (typeof uid !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(uid)) {
+        res.status(403).json({ error: 'Authenticated account is not eligible for Committee counterfactual outcomes.' });
+        return;
+      }
+      const parseInteger = (raw: unknown, fallback: number, max: number): number | null => {
+        if (raw === undefined) return fallback;
+        if (typeof raw !== 'string' || !/^\d{1,6}$/.test(raw)) return null;
+        const value = Number(raw);
+        return Number.isSafeInteger(value) && value >= 0 && value <= max ? value : null;
+      };
+      const limit = parseInteger(req.query.limit, 50, 100);
+      const offset = parseInteger(req.query.offset, 0, 100_000);
+      if (limit === null || limit < 1 || offset === null) {
+        res.status(400).json({ error: 'limit must be 1-100 and offset must be 0-100000.' });
+        return;
+      }
+      try {
+        const outcomes = await journal.getCommitteeReviewOutcomes(uid, { limit, offset });
+        res.status(200).json({
+          ...outcomes,
+          readOnly: true,
+          counterfactualOnly: true,
+          brokerExecutionIncluded: false,
+        });
+      } catch (error) {
+        if (error instanceof CommitteeReviewJournalError) {
+          res.status(error.status).json({ error: error.message });
+        } else {
+          res.status(503).json({ error: 'Committee counterfactual outcomes are temporarily unavailable.' });
+        }
       }
     },
   );

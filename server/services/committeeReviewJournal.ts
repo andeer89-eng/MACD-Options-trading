@@ -72,13 +72,63 @@ export type CommitteeReviewSnapshot = CommitteeReviewInput & {
   snapshotSha256: string;
 };
 
-export interface CommitteeReviewEvent {
-  sequence: number;
-  eventType: 'COMMITTEE_REVIEW_RECORDED';
-  review: CommitteeReviewSnapshot;
-  prevHash: string;
-  eventHash: string;
+export interface CommitteeReviewCounterfactualOutcomeInput {
+  reviewId: string;
+  assetClass: 'STOCK';
+  symbol: string;
+  candidateId: string;
+  counterfactual: true;
+  disposition: 'APPROVE' | 'REDUCE' | 'REJECT';
+  status: 'CLOSED';
+  outcomeClass: 'POSITIVE' | 'NEUTRAL' | 'NEGATIVE';
+  signalTimestamp: number;
+  decisionTimestamp: number;
+  realizedAt: number;
+  observedAt: number;
+  entryFillPrice: number;
+  exitPrice: number;
+  exitReason: string;
+  barsHeld: number;
+  rGross: number;
+  costR: number;
+  rNet: number;
+  mfeR: number;
+  maeR: number;
+  policyVersion: 'X1_fixed_v1';
+  dataSource: 'YAHOO_FINANCE_DAILY';
+  dataSha256: string;
+  barsObserved: number;
+  labelSource: 'COMMITTEE_STOCK_TRIPLE_BARRIER_COUNTERFACTUAL_V1';
 }
+
+export type CommitteeReviewCounterfactualOutcomeSnapshot =
+  CommitteeReviewCounterfactualOutcomeInput & {
+    schemaVersion: '1.0.0';
+    recordedAt: number;
+    inputSha256: string;
+    snapshotSha256: string;
+  };
+
+export type CommitteeReviewEvent =
+  | {
+      sequence: number;
+      eventType: 'COMMITTEE_REVIEW_RECORDED';
+      review: CommitteeReviewSnapshot;
+      prevHash: string;
+      eventHash: string;
+    }
+  | {
+      sequence: number;
+      eventType: 'COMMITTEE_REVIEW_OUTCOME_RECORDED';
+      outcome: CommitteeReviewCounterfactualOutcomeSnapshot;
+      prevHash: string;
+      eventHash: string;
+    };
+
+export type CommitteeReviewRecordedEvent =
+  Extract<CommitteeReviewEvent, { eventType: 'COMMITTEE_REVIEW_RECORDED' }>;
+export type CommitteeReviewOutcomeRecordedEvent =
+  Extract<CommitteeReviewEvent, { eventType: 'COMMITTEE_REVIEW_OUTCOME_RECORDED' }>;
 
 export interface CommitteeReviewIntegrity {
   valid: boolean;
@@ -191,18 +241,72 @@ export function validateCommitteeReviewInput(input: CommitteeReviewInput, now = 
   }
 }
 
+export function validateCommitteeReviewCounterfactualOutcome(
+  outcome: CommitteeReviewCounterfactualOutcomeInput,
+  review: CommitteeReviewSnapshot,
+  now = Date.now(),
+): void {
+  const candidate = review.candidate;
+  if (!outcome ||
+      review.assetClass !== 'STOCK' ||
+      review.governanceDisposition === 'INCOMPLETE' ||
+      !candidate || candidate.assetClass !== 'STOCK' ||
+      outcome.reviewId !== review.reviewId ||
+      outcome.candidateId !== review.reviewId ||
+      outcome.assetClass !== 'STOCK' ||
+      outcome.symbol !== review.symbol ||
+      outcome.counterfactual !== true ||
+      outcome.disposition !== review.governanceDisposition ||
+      outcome.status !== 'CLOSED' ||
+      !['POSITIVE', 'NEUTRAL', 'NEGATIVE'].includes(outcome.outcomeClass) ||
+      !finite(outcome.signalTimestamp) ||
+      outcome.signalTimestamp !== candidate.data.signalTimestamp ||
+      !finite(outcome.decisionTimestamp) ||
+      outcome.decisionTimestamp !== review.createdAt ||
+      !finite(outcome.realizedAt) ||
+      outcome.realizedAt <= review.createdAt ||
+      !finite(outcome.observedAt) ||
+      outcome.observedAt < outcome.realizedAt ||
+      outcome.observedAt > now ||
+      !finite(outcome.entryFillPrice) || outcome.entryFillPrice <= 0 ||
+      !finite(outcome.exitPrice) || outcome.exitPrice <= 0 ||
+      !text(outcome.exitReason) || outcome.exitReason.length > 64 ||
+      !Number.isSafeInteger(outcome.barsHeld) || outcome.barsHeld < 1 || outcome.barsHeld > 15 ||
+      ![outcome.rGross, outcome.costR, outcome.rNet, outcome.mfeR, outcome.maeR].every(finite) ||
+      Math.abs(outcome.rNet - (outcome.rGross - outcome.costR)) > 0.0002 ||
+      outcome.policyVersion !== 'X1_fixed_v1' ||
+      outcome.dataSource !== 'YAHOO_FINANCE_DAILY' ||
+      !digest(outcome.dataSha256) ||
+      !Number.isSafeInteger(outcome.barsObserved) ||
+      outcome.barsObserved < outcome.barsHeld || outcome.barsObserved > 1000 ||
+      outcome.labelSource !== 'COMMITTEE_STOCK_TRIPLE_BARRIER_COUNTERFACTUAL_V1') {
+    throw new CommitteeReviewJournalError('Invalid Committee counterfactual outcome.', 400);
+  }
+}
+
 export function verifyCommitteeReviewJournal(events: CommitteeReviewEvent[]): CommitteeReviewIntegrity {
   let previous = GENESIS;
   for (let i = 0; i < events.length; i++) {
-    const { eventHash, ...body } = events[i];
-    if (events[i].sequence !== i + 1 || events[i].prevHash !== previous ||
-        hash(canonical(body)) !== eventHash || events[i].eventType !== 'COMMITTEE_REVIEW_RECORDED') {
+    const event = events[i];
+    const { eventHash, ...body } = event;
+    let snapshotValid = true;
+    if (event.eventType === 'COMMITTEE_REVIEW_RECORDED') {
+      const { snapshotSha256, ...snapshotBody } = event.review;
+      snapshotValid = digest(snapshotSha256) && hash(canonical(snapshotBody)) === snapshotSha256;
+    } else if (event.eventType === 'COMMITTEE_REVIEW_OUTCOME_RECORDED') {
+      const { snapshotSha256, ...snapshotBody } = event.outcome;
+      snapshotValid = digest(snapshotSha256) && hash(canonical(snapshotBody)) === snapshotSha256;
+    } else {
+      snapshotValid = false;
+    }
+    if (event.sequence !== i + 1 || event.prevHash !== previous ||
+        hash(canonical(body)) !== eventHash || !snapshotValid) {
       return {
         valid: false,
         headMatches: false,
         length: events.length,
         headHash: events.at(-1)?.eventHash ?? GENESIS,
-        brokenAtSequence: events[i].sequence,
+        brokenAtSequence: event.sequence,
       };
     }
     previous = eventHash;
@@ -219,6 +323,7 @@ export function verifyCommitteeReviewJournal(events: CommitteeReviewEvent[]): Co
 export class InMemoryCommitteeReviewJournal {
   private events: CommitteeReviewEvent[] = [];
   private reviews = new Map<string, CommitteeReviewSnapshot>();
+  private outcomes = new Map<string, CommitteeReviewCounterfactualOutcomeSnapshot>();
 
   constructor(private readonly now: () => number = Date.now) {}
 
@@ -231,6 +336,15 @@ export class InMemoryCommitteeReviewJournal {
     return review ? structuredClone(review) : null;
   }
 
+  getOutcome(reviewId: string): CommitteeReviewCounterfactualOutcomeSnapshot | null {
+    const outcome = this.outcomes.get(reviewId);
+    return outcome ? structuredClone(outcome) : null;
+  }
+
+  listOutcomes(): CommitteeReviewCounterfactualOutcomeSnapshot[] {
+    return structuredClone([...this.outcomes.values()]);
+  }
+
   record(input: CommitteeReviewInput): { event: CommitteeReviewEvent; replayed: boolean } {
     validateCommitteeReviewInput(input, this.now());
     const inputSha256 = hash(canonical(input));
@@ -239,7 +353,8 @@ export class InMemoryCommitteeReviewJournal {
       if (existing.inputSha256 !== inputSha256) {
         throw new CommitteeReviewJournalError('Committee review identity collision.', 409);
       }
-      const event = this.events.find(item => item.review.reviewId === input.reviewId);
+      const event = this.events.find(item =>
+        item.eventType === 'COMMITTEE_REVIEW_RECORDED' && item.review.reviewId === input.reviewId);
       if (!event) throw new CommitteeReviewJournalError('Committee review index is inconsistent.', 500);
       return { event: structuredClone(event), replayed: true };
     }
@@ -271,6 +386,56 @@ export class InMemoryCommitteeReviewJournal {
     return { event: structuredClone(event), replayed: false };
   }
 
+  recordOutcome(
+    reviewId: string,
+    input: CommitteeReviewCounterfactualOutcomeInput,
+  ): { event: CommitteeReviewEvent; replayed: boolean } {
+    if (!/^[a-f0-9]{64}$/.test(reviewId) || input.reviewId !== reviewId) {
+      throw new CommitteeReviewJournalError('Invalid Committee outcome identity.', 400);
+    }
+    const review = this.reviews.get(reviewId);
+    if (!review) throw new CommitteeReviewJournalError('Committee review does not exist.', 404);
+    validateCommitteeReviewCounterfactualOutcome(input, review, this.now());
+    const inputSha256 = hash(canonical(input));
+    const existing = this.outcomes.get(reviewId);
+    if (existing) {
+      if (existing.inputSha256 !== inputSha256) {
+        throw new CommitteeReviewJournalError('Committee review outcome is already labeled differently.', 409);
+      }
+      const event = this.events.find(item =>
+        item.eventType === 'COMMITTEE_REVIEW_OUTCOME_RECORDED' && item.outcome.reviewId === reviewId);
+      if (!event) throw new CommitteeReviewJournalError('Committee review outcome index is inconsistent.', 500);
+      return { event: structuredClone(event), replayed: true };
+    }
+
+    const snapshotBody = {
+      ...structuredClone(input),
+      schemaVersion: '1.0.0' as const,
+      recordedAt: this.now(),
+      inputSha256,
+    };
+    const outcome: CommitteeReviewCounterfactualOutcomeSnapshot = {
+      ...snapshotBody,
+      snapshotSha256: hash(canonical(snapshotBody)),
+    };
+    const eventBody = {
+      eventType: 'COMMITTEE_REVIEW_OUTCOME_RECORDED' as const,
+      outcome,
+      sequence: this.events.length + 1,
+      prevHash: this.events.at(-1)?.eventHash ?? GENESIS,
+    };
+    const event: CommitteeReviewEvent = {
+      ...eventBody,
+      eventHash: hash(canonical(eventBody)),
+    };
+    this.events.push(event);
+    this.outcomes.set(reviewId, outcome);
+    if (!verifyCommitteeReviewJournal(this.events).valid) {
+      throw new CommitteeReviewJournalError('Committee review journal chain is invalid.', 500);
+    }
+    return { event: structuredClone(event), replayed: false };
+  }
+
   list(options: {
     assetClass?: CommitteeReviewAssetClass;
     symbol?: string;
@@ -286,7 +451,10 @@ export class InMemoryCommitteeReviewJournal {
       throw new CommitteeReviewJournalError('Invalid Committee review query.', 400);
     }
     const integrity = verifyCommitteeReviewJournal(this.events);
-    const reviews = this.events.map(event => event.review)
+    const reviews = this.events
+      .filter((event): event is Extract<CommitteeReviewEvent, { eventType: 'COMMITTEE_REVIEW_RECORDED' }> =>
+        event.eventType === 'COMMITTEE_REVIEW_RECORDED')
+      .map(event => event.review)
       .filter(review =>
         (!options.assetClass || review.assetClass === options.assetClass) &&
         (!options.symbol || review.symbol === options.symbol))
@@ -438,7 +606,7 @@ export function createFirestoreCommitteeReviewJournal(options: {
     };
   }
 
-  async function append(ownerId: string, input: CommitteeReviewInput): Promise<{ event: CommitteeReviewEvent; replayed: boolean }> {
+  async function append(ownerId: string, input: CommitteeReviewInput): Promise<{ event: CommitteeReviewRecordedEvent; replayed: boolean }> {
     if (!/^[A-Za-z0-9_-]{1,128}$/.test(ownerId)) throw new CommitteeReviewJournalError('Invalid Committee review owner.', 400);
     validateCommitteeReviewInput(input, now());
     const inputSha256 = hash(canonical(input));
@@ -455,7 +623,7 @@ export function createFirestoreCommitteeReviewJournal(options: {
       const saved = await existingEventResponse.json() as { fields?: Record<string, { stringValue?: string }> };
       const stored = saved.fields?.eventJson?.stringValue;
       if (!stored) throw new CommitteeReviewJournalError('Existing Committee review event is malformed.', 500);
-      return { event: JSON.parse(stored) as CommitteeReviewEvent, replayed: true };
+      return { event: JSON.parse(stored) as CommitteeReviewRecordedEvent, replayed: true };
     }
     if (existingEventResponse.status !== 404) throw new CommitteeReviewJournalError('Committee review idempotency lookup failed.', 503);
     if (indexResponse.ok) {
@@ -502,7 +670,7 @@ export function createFirestoreCommitteeReviewJournal(options: {
         },
       };
       const eventBody = { ...body, sequence: sequence + 1, prevHash: previousHash };
-      const event: CommitteeReviewEvent = { ...eventBody, eventHash: hash(canonical(eventBody)) };
+      const event: CommitteeReviewRecordedEvent = { ...eventBody, eventHash: hash(canonical(eventBody)) };
       const eventName = resourceRoot + '/' + eventsPath(ownerId) + '/' + eventId;
       const indexName = resourceRoot + '/' + indexPath(ownerId, input.reviewId);
       const headName = resourceRoot + '/' + headPath(ownerId);
@@ -552,7 +720,7 @@ export function createFirestoreCommitteeReviewJournal(options: {
         if (replay.ok) {
           const saved = await replay.json() as { fields?: Record<string, { stringValue?: string }> };
           const stored = saved.fields?.eventJson?.stringValue;
-          if (stored) return { event: JSON.parse(stored) as CommitteeReviewEvent, replayed: true };
+          if (stored) return { event: JSON.parse(stored) as CommitteeReviewRecordedEvent, replayed: true };
         }
         continue;
       }
@@ -561,14 +729,153 @@ export function createFirestoreCommitteeReviewJournal(options: {
     throw new CommitteeReviewJournalError('Committee review journal remained contended after retry limit.', 409);
   }
 
-  async function recordCommitteeReview(ownerId: string, input: CommitteeReviewInput) {
+  async function appendOutcome(
+    ownerId: string,
+    input: CommitteeReviewCounterfactualOutcomeInput,
+  ): Promise<{ event: CommitteeReviewOutcomeRecordedEvent; replayed: boolean }> {
+    if (!/^[A-Za-z0-9_-]{1,128}$/.test(ownerId)) {
+      throw new CommitteeReviewJournalError('Invalid Committee review owner.', 400);
+    }
+    const inputSha256 = hash(canonical(input));
+    const eventId = hash('COMMITTEE_REVIEW_OUTCOME_RECORDED|' + input.reviewId + '|' + inputSha256);
+    const indexId = hash('outcome:' + input.reviewId);
+    const eventDocPath = '/' + eventsPath(ownerId) + '/' + eventId;
+    const indexDocPath = '/' + eventsPath(ownerId) + 'Index/' + indexId;
+
+    const [existingEventResponse, indexResponse] = await Promise.all([
+      request(eventDocPath),
+      request(indexDocPath),
+    ]);
+    if (existingEventResponse.ok) {
+      const saved = await existingEventResponse.json() as { fields?: Record<string, { stringValue?: string }> };
+      const stored = saved.fields?.eventJson?.stringValue;
+      if (!stored) throw new CommitteeReviewJournalError('Existing Committee review outcome event is malformed.', 500);
+      return { event: JSON.parse(stored) as CommitteeReviewOutcomeRecordedEvent, replayed: true };
+    }
+    if (existingEventResponse.status !== 404) {
+      throw new CommitteeReviewJournalError('Committee review outcome idempotency lookup failed.', 503);
+    }
+    if (indexResponse.ok) {
+      const saved = await indexResponse.json() as { fields?: Record<string, { stringValue?: string }> };
+      if (saved.fields?.inputSha256?.stringValue !== inputSha256) {
+        throw new CommitteeReviewJournalError('Committee review outcome identity collision.', 409);
+      }
+      throw new CommitteeReviewJournalError('Committee review outcome identity exists without its event; integrity review required.', 500);
+    }
+    if (indexResponse.status !== 404) {
+      throw new CommitteeReviewJournalError('Committee review outcome identity lookup failed.', 503);
+    }
+
+    for (let attempt = 0; attempt < maxRetries; attempt++) {
+      const headResponse = await request('/' + headPath(ownerId));
+      let sequence = 0;
+      let previousHash = GENESIS;
+      let updateTime: string | undefined;
+      if (headResponse.ok) {
+        const saved = await headResponse.json() as {
+          updateTime?: string;
+          fields?: Record<string, { integerValue?: string; stringValue?: string }>;
+        };
+        sequence = Number(saved.fields?.sequence?.integerValue ?? 0);
+        previousHash = saved.fields?.headHash?.stringValue ?? GENESIS;
+        updateTime = saved.updateTime;
+        if (!Number.isSafeInteger(sequence) || sequence < 0 || !digest(previousHash) || !updateTime) {
+          throw new CommitteeReviewJournalError('Committee review head is malformed.', 500);
+        }
+      } else if (headResponse.status !== 404) {
+        throw new CommitteeReviewJournalError('Committee review head is unavailable.', 503);
+      }
+
+      const recordedAt = now();
+      const snapshotBody = {
+        ...structuredClone(input),
+        schemaVersion: '1.0.0' as const,
+        recordedAt,
+        inputSha256,
+      };
+      const snapshot: CommitteeReviewCounterfactualOutcomeSnapshot = {
+        ...snapshotBody,
+        snapshotSha256: hash(canonical(snapshotBody)),
+      };
+      const body = {
+        eventType: 'COMMITTEE_REVIEW_OUTCOME_RECORDED' as const,
+        outcome: snapshot,
+      };
+      const eventBody = { ...body, sequence: sequence + 1, prevHash: previousHash };
+      const event: CommitteeReviewOutcomeRecordedEvent = {
+        ...eventBody,
+        eventHash: hash(canonical(eventBody)),
+      };
+      const eventName = resourceRoot + '/' + eventsPath(ownerId) + '/' + eventId;
+      const indexName = resourceRoot + '/' + eventsPath(ownerId) + 'Index/' + indexId;
+      const headName = resourceRoot + '/' + headPath(ownerId);
+      const writes = [
+        {
+          update: {
+            name: eventName,
+            fields: {
+              ownerId: stringValue(ownerId),
+              sequence: integerValue(sequence + 1),
+              eventType: stringValue('COMMITTEE_REVIEW_OUTCOME_RECORDED'),
+              eventJson: stringValue(canonical(event)),
+              eventHash: stringValue(event.eventHash),
+            },
+          },
+          currentDocument: { exists: false },
+        },
+        {
+          update: {
+            name: indexName,
+            fields: {
+              ownerId: stringValue(ownerId),
+              reviewId: stringValue(input.reviewId),
+              inputSha256: stringValue(inputSha256),
+              eventId: stringValue(eventId),
+            },
+          },
+          currentDocument: { exists: false },
+        },
+        {
+          update: {
+            name: headName,
+            fields: {
+              ownerId: stringValue(ownerId),
+              sequence: integerValue(sequence + 1),
+              headHash: stringValue(event.eventHash),
+            },
+          },
+          currentDocument: updateTime ? { updateTime } : { exists: false },
+        },
+      ];
+      const commit = await request(':commit', { method: 'POST', body: JSON.stringify({ writes }) });
+      if (commit.ok) return { event, replayed: false };
+      const detail = await commit.text();
+      if (commit.status === 409 || (commit.status === 400 && /FAILED_PRECONDITION|ALREADY_EXISTS|ABORTED/i.test(detail))) {
+        const replay = await request(eventDocPath);
+        if (replay.ok) {
+          const saved = await replay.json() as { fields?: Record<string, { stringValue?: string }> };
+          const stored = saved.fields?.eventJson?.stringValue;
+          if (stored) return { event: JSON.parse(stored) as CommitteeReviewOutcomeRecordedEvent, replayed: true };
+        }
+        continue;
+      }
+      throw new CommitteeReviewJournalError('Atomic Committee review outcome append failed.', 503);
+    }
+    throw new CommitteeReviewJournalError('Committee review journal remained contended after retry limit.', 409);
+  }
+
+  async function recordCommitteeReview(
+    ownerId: string,
+    input: CommitteeReviewInput,
+  ): Promise<{ event: CommitteeReviewRecordedEvent; replayed: boolean }> {
     validateCommitteeReviewInput(input, now());
     const events = await readEvents(ownerId);
     const integrity = await verify(ownerId, events);
     if (!integrity.valid || !integrity.headMatches) {
       throw new CommitteeReviewJournalError('Committee review journal integrity verification failed; append is blocked.', 409);
     }
-    const existing = events.find(event => event.review.reviewId === input.reviewId);
+    const existing = events.find((event): event is CommitteeReviewRecordedEvent =>
+      event.eventType === 'COMMITTEE_REVIEW_RECORDED' && event.review.reviewId === input.reviewId);
     const inputSha256 = hash(canonical(input));
     if (existing) {
       if (existing.review.inputSha256 !== inputSha256) throw new CommitteeReviewJournalError('Committee review identity collision.', 409);
@@ -577,8 +884,15 @@ export function createFirestoreCommitteeReviewJournal(options: {
     const domain = new InMemoryCommitteeReviewJournal(now);
     try {
       for (const event of events) {
-        domain.record((({ schemaVersion: _schemaVersion, recordedAt: _recordedAt, inputSha256: _inputSha256,
-          snapshotSha256: _snapshotSha256, ...savedInput }) => savedInput)(event.review));
+        if (event.eventType === 'COMMITTEE_REVIEW_RECORDED') {
+          const { schemaVersion: _schemaVersion, recordedAt: _recordedAt, inputSha256: _inputSha256,
+            snapshotSha256: _snapshotSha256, ...savedInput } = event.review;
+          domain.record(savedInput);
+        } else {
+          const { schemaVersion: _schemaVersion, recordedAt: _recordedAt, inputSha256: _inputSha256,
+            snapshotSha256: _snapshotSha256, ...savedOutcome } = event.outcome;
+          domain.recordOutcome(savedOutcome.reviewId, savedOutcome);
+        }
       }
       domain.record(input);
     } catch {
@@ -601,9 +915,15 @@ export function createFirestoreCommitteeReviewJournal(options: {
     const domain = new InMemoryCommitteeReviewJournal(() => Number.MAX_SAFE_INTEGER);
     try {
       for (const event of events) {
-        const { schemaVersion: _schemaVersion, recordedAt: _recordedAt, inputSha256: _inputSha256,
-          snapshotSha256: _snapshotSha256, ...input } = event.review;
-        domain.record(input);
+        if (event.eventType === 'COMMITTEE_REVIEW_RECORDED') {
+          const { schemaVersion: _schemaVersion, recordedAt: _recordedAt, inputSha256: _inputSha256,
+            snapshotSha256: _snapshotSha256, ...input } = event.review;
+          domain.record(input);
+        } else {
+          const { schemaVersion: _schemaVersion, recordedAt: _recordedAt, inputSha256: _inputSha256,
+            snapshotSha256: _snapshotSha256, ...outcome } = event.outcome;
+          domain.recordOutcome(outcome.reviewId, outcome);
+        }
       }
     } catch {
       throw new CommitteeReviewJournalError('Committee review semantic validation failed; listing is blocked.', 409);
@@ -612,6 +932,8 @@ export function createFirestoreCommitteeReviewJournal(options: {
     // exact persisted snapshots so recordedAt and snapshotSha256 stay immutable.
     const page = domain.list(options);
     const persistedReviews = events
+      .filter((event): event is Extract<CommitteeReviewEvent, { eventType: 'COMMITTEE_REVIEW_RECORDED' }> =>
+        event.eventType === 'COMMITTEE_REVIEW_RECORDED')
       .map((event) => event.review)
       .filter((review) =>
         (!options.assetClass || review.assetClass === options.assetClass) &&
@@ -625,9 +947,155 @@ export function createFirestoreCommitteeReviewJournal(options: {
     };
   }
 
+  async function recordCommitteeReviewOutcome(
+    ownerId: string,
+    reviewId: string,
+    input: CommitteeReviewCounterfactualOutcomeInput,
+  ): Promise<{ event: CommitteeReviewOutcomeRecordedEvent; replayed: boolean }> {
+    if (!/^[A-Za-z0-9_-]{1,128}$/.test(ownerId) ||
+        !/^[a-f0-9]{64}$/.test(reviewId) || input.reviewId !== reviewId) {
+      throw new CommitteeReviewJournalError('Invalid Committee outcome identity.', 400);
+    }
+    const events = await readEvents(ownerId);
+    const integrity = await verify(ownerId, events);
+    if (!integrity.valid || !integrity.headMatches) {
+      throw new CommitteeReviewJournalError('Committee review journal integrity verification failed; outcome append is blocked.', 409);
+    }
+    const existing = events.find((event): event is CommitteeReviewOutcomeRecordedEvent =>
+      event.eventType === 'COMMITTEE_REVIEW_OUTCOME_RECORDED' && event.outcome.reviewId === reviewId);
+    const inputSha256 = hash(canonical(input));
+    if (existing) {
+      if (existing.outcome.inputSha256 !== inputSha256) {
+        throw new CommitteeReviewJournalError('Committee review outcome is already labeled differently.', 409);
+      }
+      return { event: existing, replayed: true };
+    }
+    const domain = new InMemoryCommitteeReviewJournal(now);
+    try {
+      for (const event of events) {
+        if (event.eventType === 'COMMITTEE_REVIEW_RECORDED') {
+          const { schemaVersion: _schemaVersion, recordedAt: _recordedAt, inputSha256: _inputSha256,
+            snapshotSha256: _snapshotSha256, ...savedInput } = event.review;
+          domain.record(savedInput);
+        } else {
+          const { schemaVersion: _schemaVersion, recordedAt: _recordedAt, inputSha256: _inputSha256,
+            snapshotSha256: _snapshotSha256, ...savedOutcome } = event.outcome;
+          domain.recordOutcome(savedOutcome.reviewId, savedOutcome);
+        }
+      }
+      domain.recordOutcome(reviewId, input);
+    } catch (error) {
+      if (error instanceof CommitteeReviewJournalError) {
+        throw new CommitteeReviewJournalError('Committee counterfactual outcome validation failed.', error.status);
+      }
+      throw new CommitteeReviewJournalError('Committee counterfactual outcome semantic validation failed.', 409);
+    }
+    return appendOutcome(ownerId, input);
+  }
+
+  async function getPendingCommitteeReviewOutcomes(
+    ownerId: string,
+    options: { limit?: number; offset?: number } = {},
+  ) {
+    const limit = options.limit ?? 25;
+    const offset = options.offset ?? 0;
+    if (!/^[A-Za-z0-9_-]{1,128}$/.test(ownerId) ||
+        !Number.isSafeInteger(limit) || limit < 1 || limit > 500 ||
+        !Number.isSafeInteger(offset) || offset < 0 || offset > 100_000) {
+      throw new CommitteeReviewJournalError('Invalid pending Committee outcome query.', 400);
+    }
+    const events = await readEvents(ownerId);
+    const integrity = await verify(ownerId, events);
+    if (!integrity.valid || !integrity.headMatches) {
+      throw new CommitteeReviewJournalError('Committee review journal integrity verification failed; pending outcomes are blocked.', 409);
+    }
+    const domain = new InMemoryCommitteeReviewJournal(() => Number.MAX_SAFE_INTEGER);
+    const reviews = new Map<string, CommitteeReviewSnapshot>();
+    const outcomes = new Set<string>();
+    try {
+      for (const event of events) {
+        if (event.eventType === 'COMMITTEE_REVIEW_RECORDED') {
+          const { schemaVersion: _schemaVersion, recordedAt: _recordedAt, inputSha256: _inputSha256,
+            snapshotSha256: _snapshotSha256, ...input } = event.review;
+          domain.record(input);
+          reviews.set(event.review.reviewId, event.review);
+        } else {
+          const { schemaVersion: _schemaVersion, recordedAt: _recordedAt, inputSha256: _inputSha256,
+            snapshotSha256: _snapshotSha256, ...outcome } = event.outcome;
+          domain.recordOutcome(outcome.reviewId, outcome);
+          outcomes.add(event.outcome.reviewId);
+        }
+      }
+    } catch {
+      throw new CommitteeReviewJournalError('Committee review journal semantic validation failed; pending outcomes are blocked.', 409);
+    }
+    const pending = [...reviews.values()]
+      .filter((review) => review.assetClass === 'STOCK' &&
+        review.governanceDisposition !== 'INCOMPLETE' &&
+        review.candidate?.assetClass === 'STOCK' &&
+        !outcomes.has(review.reviewId))
+      .sort((a, b) => a.createdAt - b.createdAt || a.reviewId.localeCompare(b.reviewId));
+    return {
+      integrity,
+      total: pending.length,
+      limit,
+      offset,
+      hasMore: offset + limit < pending.length,
+      reviews: pending.slice(offset, offset + limit).map((review) => structuredClone(review)),
+    };
+  }
+
+  async function getCommitteeReviewOutcomes(
+    ownerId: string,
+    options: { limit?: number; offset?: number } = {},
+  ) {
+    const limit = options.limit ?? 50;
+    const offset = options.offset ?? 0;
+    if (!/^[A-Za-z0-9_-]{1,128}$/.test(ownerId) ||
+        !Number.isSafeInteger(limit) || limit < 1 || limit > 100 ||
+        !Number.isSafeInteger(offset) || offset < 0 || offset > 100_000) {
+      throw new CommitteeReviewJournalError('Invalid Committee outcome query.', 400);
+    }
+    const events = await readEvents(ownerId);
+    const integrity = await verify(ownerId, events);
+    if (!integrity.valid || !integrity.headMatches) {
+      throw new CommitteeReviewJournalError('Committee review journal integrity verification failed; outcomes are blocked.', 409);
+    }
+    const domain = new InMemoryCommitteeReviewJournal(() => Number.MAX_SAFE_INTEGER);
+    const outcomes: CommitteeReviewCounterfactualOutcomeSnapshot[] = [];
+    try {
+      for (const event of events) {
+        if (event.eventType === 'COMMITTEE_REVIEW_RECORDED') {
+          const { schemaVersion: _schemaVersion, recordedAt: _recordedAt, inputSha256: _inputSha256,
+            snapshotSha256: _snapshotSha256, ...input } = event.review;
+          domain.record(input);
+        } else {
+          const { schemaVersion: _schemaVersion, recordedAt: _recordedAt, inputSha256: _inputSha256,
+            snapshotSha256: _snapshotSha256, ...outcome } = event.outcome;
+          domain.recordOutcome(outcome.reviewId, outcome);
+          outcomes.push(event.outcome);
+        }
+      }
+    } catch {
+      throw new CommitteeReviewJournalError('Committee review journal semantic validation failed; outcome listing is blocked.', 409);
+    }
+    const ordered = outcomes.sort((a, b) => b.realizedAt - a.realizedAt || a.reviewId.localeCompare(b.reviewId));
+    return {
+      integrity,
+      total: ordered.length,
+      limit,
+      offset,
+      hasMore: offset + limit < ordered.length,
+      outcomes: ordered.slice(offset, offset + limit).map((outcome) => structuredClone(outcome)),
+    };
+  }
+
   return {
     recordCommitteeReview,
     getCommitteeReviews,
+    recordCommitteeReviewOutcome,
+    getPendingCommitteeReviewOutcomes,
+    getCommitteeReviewOutcomes,
     readCommitteeEvents: readEvents,
     verifyCommitteeReviews: async (ownerId: string) => {
       const events = await readEvents(ownerId);
