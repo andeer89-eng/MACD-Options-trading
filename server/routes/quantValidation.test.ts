@@ -34,6 +34,7 @@ async function withServer(
   research: {
     committeeReviewJournal?: any;
     verifyToken?: (token: string) => Promise<{ uid: string }>;
+    fetchYahooData?: (symbol: string, timeframe?: string, range?: string, minCandles?: number) => Promise<Candle[]>;
   } = {},
 ) {
   const app = express();
@@ -47,8 +48,9 @@ async function withServer(
       opraSnapshotStore: store,
       now: () => nowMs,
       marketData: {
-        fetchYahooData: async (symbol) =>
-          generateSeries(175, startMs, symbol === 'SPY' ? 520 : symbol === 'MSFT' ? 410 : 200),
+        fetchYahooData: async (symbol, timeframe, range, minCandles) => research.fetchYahooData
+          ? research.fetchYahooData(symbol, timeframe, range, minCandles)
+          : generateSeries(175, startMs, symbol === 'SPY' ? 520 : symbol === 'MSFT' ? 410 : 200),
       },
       alpaca: {
         getConfig: () => ({ configured: true, message: 'Paper ready' }),
@@ -193,8 +195,8 @@ test('Committee-review Triple-Barrier endpoint derives owner-scoped STOCK cohort
     assetClass,
     symbol: 'AAPL',
     ...(assetClass === 'OPTION' ? { contractId: 'AAPL261218C00250000' } : {}),
-    createdAt: nowMs - 10 * 86_400_000,
-    recordedAt: nowMs - 9 * 86_400_000,
+    createdAt: nowMs - 30_000,
+    recordedAt: nowMs - 20_000,
     evidencePackId: sha,
     evidencePackSha256: sha,
     signalTimestamp: candidate?.data?.signalTimestamp ?? nowMs - 20 * 86_400_000,
@@ -222,7 +224,7 @@ test('Committee-review Triple-Barrier endpoint derives owner-scoped STOCK cohort
       data: {
         contractId: 'AAPL261218C00250000',
         signalTimestamp: nowMs - 60_000,
-        signalDate: '2026-06-14',
+        signalDate: '2026-06-15',
         entryPremium: 5.1,
         underlyingPrice: 200,
         bid: 5,
@@ -315,12 +317,19 @@ test('Committee-review Triple-Barrier endpoint derives owner-scoped STOCK cohort
       ownerId: 'committee_owner_1',
       options: { assetClass: 'STOCK', symbol: 'AAPL', limit: 20, offset: 0 },
     }]);
-    assert.deepEqual(marketCalls, []);
+    assert.deepEqual(marketCalls, ['AAPL']);
   }, [], {
     committeeReviewJournal: journal,
     verifyToken: async (token) => {
       assert.equal(token, 'valid-token');
       return { uid: 'committee_owner_1' };
+    },
+    fetchYahooData: async (symbol, timeframe, range, minCandles) => {
+      marketCalls.push(symbol);
+      assert.equal(timeframe, '1d');
+      assert.equal(range, '1y');
+      assert.equal(minCandles, 60);
+      return candles;
     },
   });
 });
