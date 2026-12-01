@@ -25,6 +25,18 @@ function isoDate(timestamp: number): string {
   return new Date(timestamp).toISOString().slice(0, 10);
 }
 
+const DETERMINISTIC_JUDGE_REJECT_REASONS = new Set([
+  'SOURCE_TIMESTAMP_OUTSIDE_AS_OF_WINDOW',
+  'STOCK_MARKET_EVIDENCE_STALE',
+  'STOCK_MARKET_CANDLES_MISSING',
+  'POINT_IN_TIME_FUNDAMENTAL_VIOLATION',
+  'OPTION_QUOTE_STALE',
+  'OPTION_EXPIRED_OR_EXPIRING_TODAY',
+  'OPTION_ASK_NOT_EXECUTABLE',
+  'EVIDENCE_PROVENANCE_MISSING',
+  'ZERO_RISK_BUDGET',
+]);
+
 function stockCandidate(
   evidence: StockEvidenceInput,
 ): Extract<CommitteeReviewCandidate, { assetClass: 'STOCK' }> | null {
@@ -164,17 +176,32 @@ export function buildCommitteeReviewInput(params: {
   }
 
   const assessment = judge?.assessment ?? null;
+  const deterministicJudgeReject = Boolean(
+    judge &&
+    judge.disposition === 'REJECT' &&
+    !assessment &&
+    judge.reasons.length > 0 &&
+    judge.reasons.every((reason) => DETERMINISTIC_JUDGE_REJECT_REASONS.has(reason)),
+  );
   const committeeComplete = committee.assessments.length === 4;
   let governanceDisposition: CommitteeReviewInput['governanceDisposition'];
   if (committee.decision === 'VETO') {
     governanceDisposition = committeeComplete ? 'REJECT' : 'INCOMPLETE';
+  } else if (deterministicJudgeReject) {
+    governanceDisposition = 'REJECT';
   } else if (!assessment) {
     governanceDisposition = 'INCOMPLETE';
   } else {
     governanceDisposition = judge!.disposition;
   }
 
-  const judgeDisposition = assessment ? judge!.disposition : null;
+  const judgeDisposition = assessment
+    ? judge!.disposition
+    : deterministicJudgeReject
+      ? 'REJECT'
+      : null;
+  const judgeSummary = assessment?.summary ??
+    (deterministicJudgeReject ? judge!.reasons.join('; ').slice(0, 2000) : null);
   const riskMultiplier = governanceDisposition === 'APPROVE' || governanceDisposition === 'REDUCE'
     ? Math.max(0, Math.min(1, judge!.riskMultiplierCeiling))
     : 0;
@@ -197,7 +224,7 @@ export function buildCommitteeReviewInput(params: {
     committeeReasons: committee.reasons.slice(0, 30).map((reason) => String(reason).slice(0, 500)),
     governanceDisposition,
     judgeDisposition,
-    judgeSummary: assessment?.summary ?? null,
+    judgeSummary,
     judgeConfidence: assessment?.confidence ?? null,
     riskMultiplier,
     model: committee.model || 'unassigned',
