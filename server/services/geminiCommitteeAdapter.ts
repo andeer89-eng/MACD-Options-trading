@@ -252,7 +252,21 @@ function isText(value: unknown): value is string {
 
 function isTextList(value: unknown, allowedRefs?: Set<string>): value is string[] {
   return Array.isArray(value) && value.length > 0 && value.length <= 30 &&
-    value.every((item) => isText(item) && (!allowedRefs || allowedRefs.has(item)));
+    value.every((item) => isText(item) && item.length <= 500 &&
+      (!allowedRefs || allowedRefs.has(item)));
+}
+
+function hasOnlyKeys(value: Record<string, unknown>, allowedKeys: string[]): boolean {
+  const allowed = new Set(allowedKeys);
+  return Object.keys(value).every((key) => allowed.has(key));
+}
+
+function cacheOutputWithinSizeLimit(value: Record<string, unknown>): boolean {
+  try {
+    return JSON.stringify(value).length <= 16_384;
+  } catch {
+    return false;
+  }
 }
 
 /** Only schema-valid, source-bound agent outputs enter the response cache. */
@@ -261,7 +275,11 @@ function isCacheableAgentOutput(
   role: CommitteeRole,
   allowedSourceRefs: Set<string>,
 ): boolean {
-  if (!isText(value.summary) || value.summary.length > 4000 ||
+  const allowedKeys = role === 'RISK'
+    ? ['summary', 'stance', 'confidence', 'sourceRefs', 'risks', 'vetoNewRisk', 'maxRiskMultiplier', 'riskReasons']
+    : ['summary', 'stance', 'confidence', 'sourceRefs', 'risks'];
+  if (!hasOnlyKeys(value, allowedKeys) || !cacheOutputWithinSizeLimit(value) ||
+      !isText(value.summary) || value.summary.length > 4000 ||
       !['BULLISH', 'BEARISH', 'NEUTRAL'].includes(String(value.stance)) ||
       typeof value.confidence !== 'number' || !Number.isFinite(value.confidence) ||
       value.confidence < 0 || value.confidence > 1 ||
@@ -282,7 +300,15 @@ function isCacheableJudgeOutput(
   allowedSourceRefs: Set<string>,
   riskMultiplierCeiling: number,
 ): boolean {
-  if (!['APPROVE', 'REDUCE', 'REJECT'].includes(String(value.disposition)) ||
+  const reviewKeys = assetClass === 'STOCK'
+    ? ['thesisInvalidationReviewed', 'fundamentalsReviewed']
+    : ['liquidityReviewed', 'ivAndGreeksReviewed', 'assignmentAndExerciseReviewed'];
+  const allowedKeys = [
+    'disposition', 'summary', 'confidence', 'sourceRefs', 'evidenceCompleteness',
+    'riskMultiplier', 'reasons', ...reviewKeys,
+  ];
+  if (!hasOnlyKeys(value, allowedKeys) || !cacheOutputWithinSizeLimit(value) ||
+      !['APPROVE', 'REDUCE', 'REJECT'].includes(String(value.disposition)) ||
       !isText(value.summary) || value.summary.length > 4000 ||
       typeof value.confidence !== 'number' || !Number.isFinite(value.confidence) ||
       value.confidence < 0 || value.confidence > 1 ||
