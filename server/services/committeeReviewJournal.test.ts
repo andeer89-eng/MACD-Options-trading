@@ -172,8 +172,9 @@ test('lists only owner-scoped reviews after verifying the complete hash chain', 
       assetClass: 'OPTION',
       data: {
         contractId: 'AAPL261218P00200000',
-        signalTimestamp: nowMs - 60_000,
-        signalDate: '2026-12-01',
+        // Candidate signal identity must match the immutable review envelope.
+        signalTimestamp: review.signalTimestamp,
+        signalDate: review.signalDate,
         entryPremium: 1.25,
         underlyingPrice: 250,
         bid: 1.2,
