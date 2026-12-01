@@ -24,7 +24,7 @@ function asClosedCandle(value: Record<string, unknown>): Candle | null {
   const dateStr = typeof value.dateStr === 'string'
     ? value.dateStr
     : new Date(timestamp).toISOString().slice(0, 10);
-  if (!/^\\d{4}-\\d{2}-\\d{2}$/.test(dateStr)) return null;
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(dateStr)) return null;
   return { timestamp, dateStr, open, high, low, close, volume };
 }
 
@@ -111,6 +111,7 @@ export function buildCommitteeJudgeDecisionSnapshot(params: {
     judgeGeneratedAt: judge?.generatedAt ?? null,
     judgeDisposition: judge?.disposition ?? null,
   });
+  const outcomeContext = buildOutcomeContext(pack, direction, createdAt);
   const committeeAssessments = committee.assessments.map(assessment => ({
     role: assessment.role,
     summary: assessment.finding.summary,
@@ -155,8 +156,6 @@ export function buildCommitteeJudgeDecisionSnapshot(params: {
     } : null,
     model: params.model,
     promptVersion: params.promptVersion,
-    ...(buildOutcomeContext(pack, direction, createdAt)
-      ? { outcomeContext: buildOutcomeContext(pack, direction, createdAt) }
-      : {}),
+    ...(outcomeContext ? { outcomeContext } : {}),
   };
 }
