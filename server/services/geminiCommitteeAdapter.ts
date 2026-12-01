@@ -1,4 +1,11 @@
 import { randomUUID } from 'node:crypto';
+import {
+  buildGeminiCommitteeResponseCacheKey,
+  digestGeminiRequest,
+  GEMINI_COMMITTEE_RESPONSE_CACHE,
+  GeminiCommitteeResponseCache,
+  type GeminiCommitteeResponseCacheStats,
+} from './geminiCommitteeResponseCache.ts';
 import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 import {
   GEMINI_COMMITTEE_REQUEST_GOVERNOR,
@@ -47,6 +54,10 @@ export interface GeminiCommitteeAdapterOptions {
   model?: string;
   clientOverride?: GenAiGenerateContentClient;
   requestGovernor?: GeminiRequestGovernor;
+  /** null disables caching; undefined uses the shared bounded process-local cache. */
+  responseCache?: GeminiCommitteeResponseCache | null;
+  stockResponseCacheTtlMs?: number;
+  optionResponseCacheTtlMs?: number;
   totalTimeoutMs?: number;
   now?: () => number;
 }
@@ -231,6 +242,72 @@ function parseJsonResponse(rawText: string | undefined): Record<string, unknown>
   return parsed as Record<string, unknown>;
 }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
+
+function isText(value: unknown): value is string {
+  return typeof value === 'string' && value.trim().length > 0;
+}
+
+function isTextList(value: unknown, allowedRefs?: Set<string>): value is string[] {
+  return Array.isArray(value) && value.length > 0 && value.length <= 30 &&
+    value.every((item) => isText(item) && (!allowedRefs || allowedRefs.has(item)));
+}
+
+/** Only schema-valid, source-bound agent outputs enter the response cache. */
+function isCacheableAgentOutput(
+  value: Record<string, unknown>,
+  role: CommitteeRole,
+  allowedSourceRefs: Set<string>,
+): boolean {
+  if (!isText(value.summary) || value.summary.length > 4000 ||
+      !['BULLISH', 'BEARISH', 'NEUTRAL'].includes(String(value.stance)) ||
+      typeof value.confidence !== 'number' || !Number.isFinite(value.confidence) ||
+      value.confidence < 0 || value.confidence > 1 ||
+      !isTextList(value.sourceRefs, allowedSourceRefs) ||
+      !isTextList(value.risks)) return false;
+  if (role !== 'RISK') return true;
+  return typeof value.vetoNewRisk === 'boolean' &&
+    typeof value.maxRiskMultiplier === 'number' &&
+    Number.isFinite(value.maxRiskMultiplier) &&
+    value.maxRiskMultiplier >= 0 && value.maxRiskMultiplier <= 1 &&
+    isTextList(value.riskReasons);
+}
+
+/** Judge cache entries must satisfy the same asset-specific gate as the live schema. */
+function isCacheableJudgeOutput(
+  value: Record<string, unknown>,
+  assetClass: 'STOCK' | 'OPTION',
+  allowedSourceRefs: Set<string>,
+  riskMultiplierCeiling: number,
+): boolean {
+  if (!['APPROVE', 'REDUCE', 'REJECT'].includes(String(value.disposition)) ||
+      !isText(value.summary) || value.summary.length > 4000 ||
+      typeof value.confidence !== 'number' || !Number.isFinite(value.confidence) ||
+      value.confidence < 0 || value.confidence > 1 ||
+      !isTextList(value.sourceRefs, allowedSourceRefs) ||
+      !['COMPLETE', 'PARTIAL', 'INSUFFICIENT'].includes(String(value.evidenceCompleteness)) ||
+      typeof value.riskMultiplier !== 'number' || !Number.isFinite(value.riskMultiplier) ||
+      value.riskMultiplier < 0 || value.riskMultiplier > riskMultiplierCeiling ||
+      !isTextList(value.reasons)) return false;
+  if (value.disposition === 'REJECT' && value.riskMultiplier !== 0) return false;
+  if (value.disposition === 'REDUCE' && !(value.riskMultiplier < riskMultiplierCeiling)) return false;
+  return assetClass === 'STOCK'
+    ? typeof value.thesisInvalidationReviewed === 'boolean' &&
+        typeof value.fundamentalsReviewed === 'boolean'
+    : typeof value.liquidityReviewed === 'boolean' &&
+        typeof value.ivAndGreeksReviewed === 'boolean' &&
+        typeof value.assignmentAndExerciseReviewed === 'boolean';
+}
+
+function boundedTtl(value: number | undefined, fallback: number, maximum: number): number {
+  return Number.isSafeInteger(value) && Number(value) > 0
+    ? Math.min(Number(value), maximum)
+    : fallback;
+}
+
+
 export function formatGeminiUpstreamError(err: unknown): Error {
   const raw = err instanceof Error ? err.message : String(err);
   const trimmed = raw.trim();
@@ -278,6 +355,41 @@ export function createGeminiCommitteeAdapters(options: GeminiCommitteeAdapterOpt
   let lastUpstreamError: Error | null = null;
   const requestGovernor = options.requestGovernor ?? GEMINI_COMMITTEE_REQUEST_GOVERNOR;
   const requestNow = options.now ?? Date.now;
+  const responseCache = options.responseCache === null
+    ? null
+    : options.responseCache ?? GEMINI_COMMITTEE_RESPONSE_CACHE;
+  const stockResponseCacheTtlMs = boundedTtl(options.stockResponseCacheTtlMs, 120_000, 5 * 60_000);
+  const optionResponseCacheTtlMs = boundedTtl(options.optionResponseCacheTtlMs, 15_000, 30_000);
+
+  function responseCacheTtlMs(pack: MultiAssetEvidencePack): number {
+    if (pack.assetClass === 'STOCK') return stockResponseCacheTtlMs;
+    const quote = (pack.evidence as OptionEvidenceInput).quote;
+    const quoteAt = Number(quote.quoteAt);
+    const ageMs = requestNow() - quoteAt;
+    // Alpaca OPRA quotes are accepted as fresh for 30 seconds in the current
+    // shadow quote policy. Never reuse an option assessment beyond that window.
+    if (!Number.isFinite(quoteAt) || ageMs < -5_000 || ageMs >= 30_000) return 0;
+    const remainingFreshnessMs = 30_000 - Math.max(0, ageMs);
+    return Math.max(0, Math.min(optionResponseCacheTtlMs, remainingFreshnessMs));
+  }
+
+  function cacheKey(
+    pack: MultiAssetEvidencePack,
+    role: string,
+    schemaVersion: string,
+    systemInstruction: string,
+    prompt: string,
+    responseSchema: unknown,
+  ): string {
+    return buildGeminiCommitteeResponseCacheKey({
+      packSha256: pack.canonicalSha256,
+      model,
+      promptVersion: GEMINI_COMMITTEE_PROMPT_VERSION,
+      role,
+      schemaVersion,
+      requestDigest: digestGeminiRequest({ systemInstruction, prompt, responseSchema }),
+    });
+  }
   const cycleId = randomUUID();
   const configuredCycleTimeout = Number.isSafeInteger(options.totalTimeoutMs) &&
     Number(options.totalTimeoutMs) >= 10_000 && Number(options.totalTimeoutMs) <= 180_000
@@ -338,17 +450,37 @@ export function createGeminiCommitteeAdapters(options: GeminiCommitteeAdapterOpt
     ].join('\n\n');
 
     try {
-      const response = await governedGenerateContent(role, 'AGENT', {
-        model,
-        contents: prompt,
-        config: {
-          systemInstruction,
-          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-          responseMimeType: 'application/json',
-          responseSchema: buildRoleSchema(role),
-        },
-      });
-      const parsed = parseJsonResponse(response.text);
+      const responseSchema = buildRoleSchema(role);
+      const key = cacheKey(
+        pack,
+        `AGENT:${role}`,
+        'committee-agent-json-v1',
+        systemInstruction,
+        prompt,
+        responseSchema,
+      );
+      const compute = async () => {
+        const response = await governedGenerateContent(role, 'AGENT', {
+          model,
+          contents: prompt,
+          config: {
+            systemInstruction,
+            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+            responseMimeType: 'application/json',
+            responseSchema,
+          },
+        });
+        return parseJsonResponse(response.text);
+      };
+      const cached = responseCache
+        ? await responseCache.getOrCompute(
+            key,
+            responseCacheTtlMs(pack),
+            compute,
+            (value) => isCacheableAgentOutput(value, role, new Set(context.allowedSourceRefs)),
+          )
+        : { value: await compute(), cacheHit: false, coalesced: false };
+      const parsed = cached.value;
       return {
         role,
         assetClass: pack.assetClass,
@@ -407,26 +539,58 @@ export function createGeminiCommitteeAdapters(options: GeminiCommitteeAdapterOpt
       `- Research only — executionEligible is strictly false.`,
     ].join('\n');
 
+    // generatedAt is transport metadata, not Judge evidence. Excluding it keeps
+    // the request digest stable when the same assessments are replayed for the
+    // same immutable pack; all substantive assessment fields remain in the key.
+    const stableCommitteeAssessments = committee.assessments.map((assessment) => {
+      const { generatedAt: _generatedAt, ...stableAssessment } = assessment;
+      return stableAssessment;
+    });
     const prompt = [
       `Independently adjudicate ${pack.symbol} (${pack.assetClass}). Bull/Bear conflict detected: ${bullBearConflict}.`,
       `Committee Assessments:`,
-      JSON.stringify(committee.assessments),
+      JSON.stringify(stableCommitteeAssessments),
       `Evidence Pack JSON:`,
       JSON.stringify(summaryPack),
     ].join('\n\n');
 
     try {
-      const response = await governedGenerateContent('INDEPENDENT_JUDGE', 'JUDGE', {
-        model,
-        contents: prompt,
-        config: {
-          systemInstruction,
-          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-          responseMimeType: 'application/json',
-          responseSchema: buildJudgeSchema(pack.assetClass),
-        },
-      });
-      const parsed = parseJsonResponse(response.text);
+      const responseSchema = buildJudgeSchema(pack.assetClass);
+      const key = cacheKey(
+        pack,
+        'INDEPENDENT_JUDGE',
+        `committee-judge-json-v1:${pack.assetClass}`,
+        systemInstruction,
+        prompt,
+        responseSchema,
+      );
+      const compute = async () => {
+        const response = await governedGenerateContent('INDEPENDENT_JUDGE', 'JUDGE', {
+          model,
+          contents: prompt,
+          config: {
+            systemInstruction,
+            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+            responseMimeType: 'application/json',
+            responseSchema,
+          },
+        });
+        return parseJsonResponse(response.text);
+      };
+      const cached = responseCache
+        ? await responseCache.getOrCompute(
+            key,
+            responseCacheTtlMs(pack),
+            compute,
+            (value) => isCacheableJudgeOutput(
+              value,
+              pack.assetClass,
+              new Set(context.allowedSourceRefs),
+              context.riskMultiplierCeiling,
+            ),
+          )
+        : { value: await compute(), cacheHit: false, coalesced: false };
+      const parsed = cached.value;
       const baseAssessment = {
         packId: pack.packId,
         packSha256: pack.canonicalSha256,
@@ -480,5 +644,6 @@ export function createGeminiCommitteeAdapters(options: GeminiCommitteeAdapterOpt
     judge,
     getLastUpstreamError: () => lastUpstreamError,
     getUsageSnapshot: (): GeminiRequestUsageRecord[] => requestGovernor.getUsageSnapshot(cycleId),
+    getResponseCacheStats: (): GeminiCommitteeResponseCacheStats | null => responseCache?.getStats() ?? null,
   };
 }
