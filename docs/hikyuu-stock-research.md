@@ -108,6 +108,28 @@ Wilder smoothing. The report carries the Hikyuu dataset digest so downstream
 research records can identify the exact input dataset.
 
 
+## Authenticated parity verification endpoint
+
+Once the offline Hikyuu runner has produced `indicators.json`, submit that
+complete object to `POST /api/alpaca/research/hikyuu/parity` with the app's
+Firebase bearer token:
+
+```json
+{
+  "engineOutput": { "...": "contents of indicators.json" },
+  "warmupBars": 35
+}
+```
+
+The endpoint re-fetches the exact symbol/range from the authenticated server-side
+Alpaca data adapter (maximum 5,000 bars for the parity request), requires the
+complete IEX / `adjustment=all` response, and recomputes the canonical
+cross-language SHA-256 digest before calculating the report. It returns HTTP
+409 with `HIKYUU_DATASET_CHANGED` if the original bars are no longer available
+or any bar/provenance value differs. It never trusts a client-supplied OHLCV
+array as the comparison reference and does not create trading signals, orders,
+or positions. The report remains diagnostic and cannot promote a strategy.
+
 ## Native Hikyuu rolling walk-forward
 
 Use `tools.hikyuu.run_walkforward` for Hikyuu's built-in `SYS_WalkForward`
@@ -157,6 +179,17 @@ OHLCV bars.
 
 ## Validation status
 
-The runner targets the published Hikyuu 3.0.2 core package. A dedicated native integration workflow installs Hikyuu on Ubuntu 24.04 / Python 3.12 and exercises the external-Stock API, indicators, and native `SYS_WalkForward` selector against synthetic daily bars. This verifies the actual native API path, not historical Alpaca data entitlements or indicator parity with the TypeScript Stock Bot. A separate data-parity run is still required before research results are treated as validated. No Hikyuu result is eligible
-for live or Paper execution before parity testing and a separate human-reviewed
-release.
+The runner targets the published Hikyuu 3.0.2 core package. A dedicated native
+integration workflow installs Hikyuu on Ubuntu 24.04 / Python 3.12 and exercises
+the external-Stock API, daily indicators, and native `SYS_WalkForward` selector
+against synthetic daily bars. It also generates native indicator output for a
+160-bar synthetic New York daily dataset and compares it with the Stock Bot's
+TypeScript implementation using the same normalized bars and canonical digest.
+This verifies execution, date alignment, digest compatibility, and metric
+generation; it does not establish numerical equivalence, historical Alpaca
+entitlements, or a passing indicator-parity threshold.
+
+For a real data-specific report, run the authenticated parity endpoint with a
+complete Alpaca IEX / `adjustment=all` dataset. The report remains diagnostic:
+no Hikyuu result is eligible for Paper or Live execution before a separate,
+human-reviewed release.

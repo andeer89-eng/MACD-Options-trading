@@ -18,6 +18,7 @@ import { buildBotDecisionCaptureInputs } from '../services/botDecisionCapture.ts
 import { buildOperationalIncidentSummary } from '../services/operationalIncidentSummary.ts';
 import { evaluatePaperProductionReleaseGate } from '../services/paperProductionReleaseGate.ts';
 import { evaluatePortfolioRisk } from '../../src/utils/portfolioRiskEngine.ts';
+import { compareHikyuuIndicators } from '../services/hikyuuIndicatorParity.ts';
 import type { createFirestorePredictionJournal } from '../services/predictionJournalFirestore.ts';
 type ExecutionLedger = ReturnType<typeof createExecutionLedger>;
 type BotDecisionJournal = Pick<ReturnType<typeof createFirestorePredictionJournal>, 'recordBotDecision'>;
@@ -104,6 +105,87 @@ export function createAlpacaRouter(
       const result = await alpaca.getHistoricalEquityBars({ symbol, start, end, limit: rawLimit });
       res.json({ mode: 'PAPER', researchOnly: true, ...result });
     } catch (err) {
+      handleAlpacaError(res, err);
+    }
+  });
+
+  router.post('/api/alpaca/research/hikyuu/parity', async (req: Request, res: Response) => {
+    const engineOutput = req.body?.engineOutput;
+    const source = engineOutput && typeof engineOutput === 'object' && !Array.isArray(engineOutput)
+      ? engineOutput.source
+      : null;
+    const barCount = engineOutput?.bars;
+    const warmupBars = req.body?.warmupBars === undefined ? 35 : req.body.warmupBars;
+    if (!engineOutput || typeof engineOutput !== 'object' || Array.isArray(engineOutput) ||
+        typeof engineOutput.symbol !== 'string' ||
+        !Number.isSafeInteger(barCount) || barCount < 2 || barCount > 5_000 ||
+        !source || typeof source !== 'object' ||
+        typeof source.start !== 'string' || typeof source.end !== 'string' ||
+        !Number.isSafeInteger(warmupBars) || warmupBars < 0 || warmupBars >= barCount) {
+      res.status(400).json({
+        error: 'A complete Hikyuu engineOutput, source range, 2-5000 bars, and valid warm-up are required.',
+        code: 'HIKYUU_PARITY_INVALID_REQUEST',
+        mode: 'PAPER',
+        researchOnly: true,
+      });
+      return;
+    }
+
+    try {
+      // Re-fetch the original Alpaca range using the reported bar count as the
+      // page limit. The parity service then verifies the canonical digest;
+      // changed adjustments/feed/data cannot silently pass as the same run.
+      const historical = await alpaca.getHistoricalEquityBars({
+        symbol: engineOutput.symbol,
+        start: source.start,
+        end: source.end,
+        limit: barCount,
+      });
+      if (!historical.complete || historical.bars.length !== barCount) {
+        res.status(409).json({
+          error: 'The original Alpaca daily-bar dataset is no longer available as a complete matching range.',
+          code: 'HIKYUU_DATASET_CHANGED',
+          mode: 'PAPER',
+          researchOnly: true,
+          fetchedBars: historical.bars.length,
+          expectedBars: barCount,
+          complete: historical.complete,
+        });
+        return;
+      }
+
+      const report = compareHikyuuIndicators({
+        symbol: engineOutput.symbol,
+        bars: historical.bars,
+        engineOutput,
+        warmupBars,
+      });
+      res.json({
+        mode: 'PAPER',
+        researchOnly: true,
+        sourceVerified: true,
+        alpacaDataFetchedAt: historical.fetchedAt,
+        report,
+      });
+    } catch (err) {
+      if (err instanceof Error && err.message === 'HIKYUU_PARITY_DATASET_DIGEST_MISMATCH') {
+        res.status(409).json({
+          error: 'The Alpaca data or source provenance has changed since Hikyuu calculated these indicators.',
+          code: 'HIKYUU_DATASET_CHANGED',
+          mode: 'PAPER',
+          researchOnly: true,
+        });
+        return;
+      }
+      if (err instanceof Error && err.message.startsWith('HIKYUU_PARITY_')) {
+        res.status(400).json({
+          error: err.message,
+          code: err.message,
+          mode: 'PAPER',
+          researchOnly: true,
+        });
+        return;
+      }
       handleAlpacaError(res, err);
     }
   });
