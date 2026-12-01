@@ -191,7 +191,7 @@ export function normalizeSecCompanyFacts(input: {
       for (const raw of unitRows) {
         if (!raw || typeof raw !== 'object') continue;
         const row = raw as Record<string, unknown>;
-        const value = typeof row.val === 'number' ? row.val : Number(row.val);
+        const value = typeof row.val === 'number' && Number.isFinite(row.val) ? row.val : NaN;
         const form = typeof row.form === 'string' ? row.form.trim() : '';
         const filingDate = typeof row.filed === 'string' ? row.filed : '';
         const periodEnd = typeof row.end === 'string' ? row.end : '';
