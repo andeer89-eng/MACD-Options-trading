@@ -21,6 +21,12 @@ import { evaluateCandidate360Confluence } from '../../src/utils/confluenceScorin
 import { summarizeCboeOptionsChain } from '../../src/utils/cboeOptionsEngine.ts';
 import { SP500_UNIVERSE } from '../../src/data/sp500Universe.ts';
 import { buildCommitteeJudgeDecisionSnapshot } from '../services/committeeJudgeDecisionCapture.ts';
+import { buildCommitteeReviewInput } from '../services/committeeReviewSnapshot.ts';
+import {
+  CommitteeReviewJournalError,
+  type CommitteeReviewJournal,
+  type CommitteeReviewAssetClass,
+} from '../services/committeeReviewJournal.ts';
 import {
   createFirebaseIdTokenVerifier,
   FirebaseAuthUnavailableError,
@@ -96,6 +102,7 @@ export interface CommitteeRouterOptions {
   projectId?: string;
   verifyToken?: VerifyCommitteeToken;
   journal?: CommitteeJournalAdapter;
+  reviewJournal?: Pick<CommitteeReviewJournal, 'recordCommitteeReview' | 'getCommitteeReviews'>;
   now?: () => number;
 }
 
@@ -117,6 +124,77 @@ export function createCommitteeRouter(options: CommitteeRouterOptions): Router {
   const verifyToken = options.verifyToken ?? (options.projectId
     ? createFirebaseIdTokenVerifier({ projectId: options.projectId })
     : undefined);
+
+  router.get('/api/research/committee/reviews', async (req: Request, res: Response) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('Vary', 'Authorization');
+    if (!options.reviewJournal || !options.verifyToken) {
+      res.status(503).json({ error: 'Authenticated Committee review journal is not configured.' });
+      return;
+    }
+    const authorization = req.header('authorization') || '';
+    const match = /^Bearer\s+([^\s]+)$/i.exec(authorization);
+    if (!match) {
+      res.status(401).json({ error: 'Firebase authentication required.' });
+      return;
+    }
+    let uid: string;
+    try {
+      uid = (await options.verifyToken(match[1])).uid;
+    } catch (error) {
+      if (error instanceof FirebaseAuthUnavailableError) {
+        res.status(503).json({ error: 'Authentication service temporarily unavailable.' });
+      } else {
+        res.status(401).json({ error: 'Invalid or expired Firebase ID token.' });
+      }
+      return;
+    }
+    if (typeof uid !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(uid)) {
+      res.status(403).json({ error: 'Authenticated account is not eligible for Committee review data.' });
+      return;
+    }
+
+    const rawAssetClass = req.query.assetClass;
+    if (rawAssetClass !== undefined && rawAssetClass !== 'STOCK' && rawAssetClass !== 'OPTION') {
+      res.status(400).json({ error: 'assetClass must be STOCK or OPTION.' });
+      return;
+    }
+    const rawSymbol = req.query.symbol;
+    const symbol = rawSymbol === undefined ? undefined
+      : typeof rawSymbol === 'string' ? rawSymbol.trim().toUpperCase() : '';
+    if (symbol !== undefined && !VALID_SYMBOL_REGEX.test(symbol)) {
+      res.status(400).json({ error: 'symbol must be a valid ticker symbol.' });
+      return;
+    }
+    const parseInteger = (raw: unknown, fallback: number, max: number): number | null => {
+      if (raw === undefined) return fallback;
+      if (typeof raw !== 'string' || !/^\d{1,6}$/.test(raw)) return null;
+      const value = Number(raw);
+      return Number.isSafeInteger(value) && value >= 0 && value <= max ? value : null;
+    };
+    const limit = parseInteger(req.query.limit, 50, 100);
+    const offset = parseInteger(req.query.offset, 0, 100_000);
+    if (limit === null || limit < 1 || offset === null) {
+      res.status(400).json({ error: 'limit must be 1-100 and offset must be 0-100000.' });
+      return;
+    }
+
+    try {
+      const result = await options.reviewJournal.getCommitteeReviews(uid, {
+        ...(rawAssetClass ? { assetClass: rawAssetClass as CommitteeReviewAssetClass } : {}),
+        ...(symbol ? { symbol } : {}),
+        limit,
+        offset,
+      });
+      res.json({ ...result, readOnly: true, executionEligible: false });
+    } catch (error) {
+      if (error instanceof CommitteeReviewJournalError) {
+        res.status(error.status).json({ error: error.message });
+      } else {
+        res.status(503).json({ error: 'Committee review history is temporarily unavailable.' });
+      }
+    }
+  });
 
   router.post('/api/research/committee', async (req: Request, res: Response) => {
     res.setHeader('Cache-Control', 'no-store');
@@ -146,10 +224,6 @@ export function createCommitteeRouter(options: CommitteeRouterOptions): Router {
       }
       if (!ownerId || !/^[A-Za-z0-9_-]{1,128}$/.test(ownerId)) {
         res.status(403).json({ error: 'Authenticated account is not eligible for Committee journal data.' });
-        return;
-      }
-      if (!options.journal || typeof options.journal.recordCommitteeJudgeDecision !== 'function') {
-        res.status(503).json({ error: 'Authenticated Committee journal storage is not configured.' });
         return;
       }
     }
@@ -636,6 +710,40 @@ export function createCommitteeRouter(options: CommitteeRouterOptions): Router {
         promptVersion: adapters.promptVersion ?? GEMINI_COMMITTEE_PROMPT_VERSION,
       });
 
+      const persistReview = async (judgeResult: JudgeResult | null) => {
+        const uid = ownerId;
+        let status: 'JOURNALED' | 'NOT_JOURNALED' | 'FAILED' = 'NOT_JOURNALED';
+        let reviewId: string | null = null;
+        let reason: string | null = !uid
+          ? 'FIREBASE_AUTH_REQUIRED'
+          : !options.reviewJournal
+            ? 'FIRESTORE_REVIEW_JOURNAL_NOT_CONFIGURED'
+            : null;
+        let replayed = false;
+        if (uid && options.reviewJournal) {
+          try {
+            const reviewInput = buildCommitteeReviewInput({
+              ownerId: uid,
+              pack: packResult.pack,
+              committee,
+              judge: judgeResult,
+              capturedAt: now(),
+            });
+            const saved = await options.reviewJournal.recordCommitteeReview(uid, reviewInput);
+            status = 'JOURNALED';
+            reviewId = saved.event.review.reviewId;
+            replayed = saved.replayed;
+            reason = null;
+          } catch (error) {
+            status = 'FAILED';
+            reason = error instanceof CommitteeReviewJournalError
+              ? `COMMITTEE_JOURNAL_${error.status}`
+              : 'COMMITTEE_JOURNAL_UNAVAILABLE';
+          }
+        }
+        return { status, reviewId, reason, replayed };
+      };
+
       const upstreamError = adapters.getLastUpstreamError();
       if (committee.assessments.length === 0 && upstreamError) {
         const statusCode = upstreamError instanceof GeminiCommitteeUnavailableError
@@ -648,6 +756,7 @@ export function createCommitteeRouter(options: CommitteeRouterOptions): Router {
             : 'GEMINI_UPSTREAM_ERROR',
           aiRequestUsage: adapters.getUsageSnapshot?.() ?? [],
           executionEligible: false,
+          journal: await persistReview(null),
         });
         return;
       }
@@ -705,6 +814,7 @@ export function createCommitteeRouter(options: CommitteeRouterOptions): Router {
         }
       }
 
+      const journal = await persistReview(judge);
       res.status(200).json({
         symbol: targetSymbol,
         assetClass,
@@ -749,6 +859,7 @@ export function createCommitteeRouter(options: CommitteeRouterOptions): Router {
         committee,
         judge,
         journalCapture,
+        journal,
         aiRequestUsage: adapters.getUsageSnapshot?.() ?? [],
       });
     } catch (err) {

@@ -23,6 +23,12 @@ import {
 import { runCrossBotPortfolioStressSuite } from '../../src/utils/crossBotStressSuite.ts';
 import type { PortfolioRiskPosition } from '../../src/utils/portfolioRiskEngine.ts';
 import type { Candle } from '../../src/utils/trullasStrategy.ts';
+import { FirebaseAuthUnavailableError } from '../services/firebaseAuth.ts';
+import {
+  CommitteeReviewJournalError,
+  type CommitteeReviewJournal,
+  type CommitteeReviewAssetClass,
+} from '../services/committeeReviewJournal.ts';
 
 export interface QuantValidationRouterOptions {
   opraSnapshotStore: OpraSnapshotStore;
@@ -35,6 +41,8 @@ export interface QuantValidationRouterOptions {
       error?: string;
     }>;
   };
+  committeeReviewJournal?: Pick<CommitteeReviewJournal, 'getCommitteeReviews'>;
+  verifyToken?: (token: string) => Promise<{ uid: string }>;
   now?: () => number;
 }
 
@@ -206,6 +214,176 @@ export function createQuantValidationRouter(options: QuantValidationRouterOption
       report,
     });
   });
+
+  router.post(
+    '/api/research/quant-validation/triple-barrier/committee-reviews',
+    async (req: Request, res: Response) => {
+      res.setHeader('Cache-Control', 'no-store');
+      res.setHeader('Vary', 'Authorization');
+      if (!options.committeeReviewJournal || !options.verifyToken) {
+        res.status(503).json({ error: 'Authenticated Committee review journal is not configured.' });
+        return;
+      }
+
+      const authorization = req.header('authorization') || '';
+      const match = /^Bearer\s+([^\s]+)$/i.exec(authorization);
+      if (!match) {
+        res.status(401).json({ error: 'Firebase authentication required.' });
+        return;
+      }
+      let uid: string;
+      try {
+        uid = (await options.verifyToken(match[1])).uid;
+      } catch (error) {
+        if (error instanceof FirebaseAuthUnavailableError) {
+          res.status(503).json({ error: 'Authentication service temporarily unavailable.' });
+        } else {
+          res.status(401).json({ error: 'Invalid or expired Firebase ID token.' });
+        }
+        return;
+      }
+      if (typeof uid !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(uid)) {
+        res.status(403).json({ error: 'Authenticated account is not eligible for Committee research data.' });
+        return;
+      }
+
+      const body = req.body && typeof req.body === 'object' && !Array.isArray(req.body)
+        ? req.body as Record<string, unknown>
+        : {};
+      if (!Object.keys(body).every((key) => ['assetClass', 'symbol', 'limit', 'offset'].includes(key))) {
+        res.status(400).json({ error: 'Only assetClass, symbol, limit and offset are accepted.' });
+        return;
+      }
+      const rawAssetClass = body.assetClass;
+      if (rawAssetClass !== undefined && rawAssetClass !== 'STOCK' && rawAssetClass !== 'OPTION') {
+        res.status(400).json({ error: 'assetClass must be STOCK or OPTION.' });
+        return;
+      }
+      const rawSymbol = body.symbol;
+      const symbol = rawSymbol === undefined ? undefined
+        : typeof rawSymbol === 'string' ? rawSymbol.trim().toUpperCase() : '';
+      if (symbol !== undefined && !SYMBOL_REGEX.test(symbol)) {
+        res.status(400).json({ error: 'symbol must be a valid ticker symbol.' });
+        return;
+      }
+      const limit = body.limit === undefined ? 50 : body.limit;
+      const offset = body.offset === undefined ? 0 : body.offset;
+      if (typeof limit !== 'number' || !Number.isSafeInteger(limit) || limit < 1 || limit > 100 ||
+          typeof offset !== 'number' || !Number.isSafeInteger(offset) || offset < 0 || offset > 100_000) {
+        res.status(400).json({ error: 'limit must be 1-100 and offset must be 0-100000.' });
+        return;
+      }
+
+      try {
+        const reviews = await options.committeeReviewJournal.getCommitteeReviews(uid, {
+          ...(rawAssetClass ? { assetClass: rawAssetClass as CommitteeReviewAssetClass } : {}),
+          ...(symbol ? { symbol } : {}),
+          limit,
+          offset,
+        });
+        if (!reviews.integrity.valid || !reviews.integrity.headMatches) {
+          res.status(409).json({ error: 'Committee review journal integrity verification failed.' });
+          return;
+        }
+
+        const incompleteCount = reviews.reviews.filter((review) =>
+          review.governanceDisposition === 'INCOMPLETE').length;
+        const missingCandidateCount = reviews.reviews.filter((review) =>
+          review.assetClass === 'STOCK' &&
+          review.governanceDisposition !== 'INCOMPLETE' &&
+          (review.candidate === null || review.candidate?.assetClass !== 'STOCK')).length;
+        const optionReviewCount = reviews.reviews.filter((review) => review.assetClass === 'OPTION').length;
+        const eligibleReviews = reviews.reviews.filter((review) =>
+          review.assetClass === 'STOCK' &&
+          review.governanceDisposition !== 'INCOMPLETE' &&
+          review.candidate?.assetClass === 'STOCK');
+
+        const candidates: StockTripleBarrierCandidateInput[] = [];
+        for (const review of eligibleReviews) {
+          const candidate = review.candidate;
+          if (!candidate || candidate.assetClass !== 'STOCK') continue;
+          const data = candidate.data;
+          candidates.push({
+            candidateId: review.reviewId,
+            assetClass: 'STOCK',
+            symbol: review.symbol,
+            signalTimestamp: data.signalTimestamp,
+            signalDate: data.signalDate,
+            direction: data.direction,
+            entryReferencePrice: data.entryReferencePrice,
+            stopPrice: data.stopPrice,
+            atr: data.atr,
+            ...(data.tp1Price !== undefined ? { tp1Price: data.tp1Price } : {}),
+            ...(data.tp2Price !== undefined ? { tp2Price: data.tp2Price } : {}),
+            ...(data.confluenceScore !== undefined ? { confluenceScore: data.confluenceScore } : {}),
+            ...(data.ml4tScore !== undefined ? { ml4tScore: data.ml4tScore } : {}),
+            ...(data.macroSafety !== undefined ? { macroSafety: data.macroSafety } : {}),
+            disposition: review.governanceDisposition as 'APPROVE' | 'REDUCE' | 'REJECT',
+            ...(review.judgeConfidence !== null ? { confidence: review.judgeConfidence } : {}),
+            sourceLabel: 'PERSISTED_COMMITTEE_REVIEW_JOURNAL',
+          });
+        }
+
+        const uniqueSymbols = [...new Set(candidates.map((candidate) => candidate.symbol))];
+        const fetchedSymbols = uniqueSymbols.slice(0, 12);
+        const symbolsSkippedByFetchLimit = uniqueSymbols.slice(12);
+        const candlesBySymbol: Record<string, Candle[]> = {};
+        await Promise.all(fetchedSymbols.map(async (ticker) => {
+          try {
+            const fetched = await options.marketData.fetchYahooData(ticker, '1d', '1y', 60);
+            candlesBySymbol[ticker] = selectClosedCandles(fetched, now());
+          } catch {
+            candlesBySymbol[ticker] = [];
+          }
+        }));
+
+        const symbolsWithoutClosedDailyData = fetchedSymbols.filter((ticker) =>
+          !Array.isArray(candlesBySymbol[ticker]) || candlesBySymbol[ticker].length === 0);
+        const evaluableSymbols = new Set(fetchedSymbols.filter((ticker) =>
+          Array.isArray(candlesBySymbol[ticker]) && candlesBySymbol[ticker].length > 0));
+        const evaluableCandidates = candidates.filter((candidate) => evaluableSymbols.has(candidate.symbol));
+        const candidatesExcludedForMarketData = candidates.length - evaluableCandidates.length;
+
+        const report = evaluateStockCommitteeAblation({
+          candidates: evaluableCandidates,
+          candlesBySymbol,
+          evaluationMode: 'LIVE_JOURNAL_RECORDS',
+          nowMs: now(),
+        });
+        latestAblationReport = report;
+
+        res.status(200).json({
+          schemaVersion: '1.0.0',
+          readOnly: true,
+          executionEligible: false,
+          outcomePersistence: 'NOT_STORED',
+          reviewIntegrity: reviews.integrity,
+          totalReviews: reviews.total,
+          page: { limit: reviews.limit, offset: reviews.offset, hasMore: reviews.hasMore },
+          scannedReviews: reviews.reviews.length,
+          labeledStockCandidates: evaluableCandidates.length,
+          candidatesExcludedForMarketData,
+          symbolsWithoutClosedDailyData,
+          symbolsSkippedByFetchLimit,
+          incompleteReviewsExcluded: incompleteCount,
+          stockReviewsWithoutCandidateExcluded: missingCandidateCount,
+          optionReviewCount,
+          optionOutcomes: {
+            status: 'NOT_COMPUTED',
+            count: optionReviewCount,
+            reason: 'OCC lifecycle or reconciled broker-fill evidence is required; underlying-price substitution is prohibited.',
+          },
+          report,
+        });
+      } catch (error) {
+        if (error instanceof CommitteeReviewJournalError) {
+          res.status(error.status).json({ error: error.message });
+          return;
+        }
+        res.status(503).json({ error: 'Committee review Triple-Barrier analysis is temporarily unavailable.' });
+      }
+    },
+  );
 
   router.post(
     '/api/research/quant-validation/triple-barrier/evaluate',

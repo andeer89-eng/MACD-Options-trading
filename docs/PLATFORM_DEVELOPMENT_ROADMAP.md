@@ -1,15 +1,15 @@
 # Plan de dezvoltare a platformei — MACD Options Trading
 
-> **Status:** referință tehnică aprobată (revizia v3.3 — Sprint 1 & Sprint 2 implementate; P2.2 governance/cache integrate; P1.3 Shadow STOCK counterfactual labeling în PR #155; Paper Rehearsal încă blocat)  
+> **Status:** referință tehnică aprobată (revizia v3.4 — Sprint 1 & Sprint 2 implementate; P2.2 governance/cache integrate; Committee Review Journal și analiza Triple-Barrier din review-uri integrate prin PR #152; Shadow STOCK counterfactual outcomes integrați prin PR #155; Paper Rehearsal încă blocat)  
 > **Data evaluării:** 1 decembrie 2026  
 > **Repository evaluat:** `andeer89-eng/MACD-Options-trading`  
 > **Branch:** `main`  
-> **Bază de cod inspectată:** `main` HEAD `473b39cbb1a143cfd1d7e05d93b239c97f3afbde` (PR #154 merge); PR #155 head `afe42d4e0e16b23721b9cd1acf425ed081f0f55d`  
+> **Bază de cod inspectată:** `main` HEAD `a37f3ae261b66b757eb9b1a11ba2a47944dc53e4` (PR #152 merge); PR #155 merge commit `20446532169dca9cf67f202468cf5eeb167fe90c`; PR #154 merge commit `473b39cbb1a143cfd1d7e05d93b239c97f3afbde`  
 > **Domeniu:** Stock Bot, Options Bot, OPRA Forward Recorder, backtesting, AI committee, cross-bot risk, Triple Barrier, accounting și operațiuni
 
 ---
 
-## 0. Stare de implementare verificată — Revizia v3.3 (1 decembrie 2026)
+## 0. Stare de implementare verificată — Revizia v3.4 (1 decembrie 2026)
 
 Această secțiune este snapshot-ul operațional al roadmap-ului, verificat în repository, nu doar o recapitulare a task-urilor declarate. Ea prevalează asupra etichetelor de status din auditul istoric de mai jos dacă acestea diferă.
 
@@ -22,7 +22,7 @@ Pe PR #151 head `975d306cf348db0a401c13ccc093aaa0f94b1430` au trecut:
 - P1.4 Portfolio Risk Validation: PASS;
 - P0 Validation: PASS, inclusiv Firestore Emulator, TypeScript validation și Production build.
 
-PR #149 — SEC Company Facts numeric și point-in-time — este integrat în `main` prin commitul `75ba5e374e08faa38c0778ccad3d3f4d2ea224c3`. PR #150 a eliminat implementarea/testul Committee legacy și a integrat Revizia v3 în `main` prin commitul `8dcb5696999b7f913c3afdcf909fb39e6b51d0b5`. PR #151 — AI request governance — este integrat în `main` prin merge commitul `e6a5867a9d4a2e114fed4c86711997b48c51af2b`. PR #154 — bounded Gemini response cache — este integrat în `main` prin merge commitul `473b39cbb1a143cfd1d7e05d93b239c97f3afbde`. PR #155 adaugă outcome capture contrafactual pentru decizii Shadow STOCK; CI complet PASS pe HEAD-ul `afe42d4e0e16b23721b9cd1acf425ed081f0f55d` (797/797 Node, 8/8 Python, P0 + Firestore Emulator + TypeScript + Production build, Options Accounting și P1.4 Portfolio Risk). PR #155 rămâne neintegrat până la review/merge.
+PR #149 — SEC Company Facts numeric și point-in-time — este integrat în `main` prin commitul `75ba5e374e08faa38c0778ccad3d3f4d2ea224c3`. PR #150 a eliminat implementarea/testul Committee legacy și a integrat Revizia v3 în `main` prin commitul `8dcb5696999b7f913c3afdcf909fb39e6b51d0b5`. PR #151 — AI request governance — este integrat în `main` prin merge commitul `e6a5867a9d4a2e114fed4c86711997b48c51af2b`. PR #154 — bounded Gemini response cache — este integrat în `main` prin merge commitul `473b39cbb1a143cfd1d7e05d93b239c97f3afbde`. PR #155 — Shadow STOCK counterfactual outcome journal — este integrat prin merge commitul `20446532169dca9cf67f202468cf5eeb167fe90c`. PR #152 — Committee/Judge review journal, captură autentificată din UI și analiză Triple-Barrier din review-urile persistate — este integrat prin merge commitul `a37f3ae261b66b757eb9b1a11ba2a47944dc53e4`. CI PR #152 PASS pe HEAD `0a8532d85ab51a53ee13a57c3f8d12674282bf58`: 812/812 teste Node, 8/8 teste Python, Firestore Emulator, TypeScript, Production build, Options Accounting și P1.4 Portfolio Risk.
 
 > CI-ul dovedește comportamentul testat în fixtures și emulator. Nu certifică OPRA entitlement, volum suficient de date acumulate, sincronizarea unui cont Alpaca Paper sau Paper Rehearsal pe un cont real.
 
@@ -185,11 +185,11 @@ Acestea sunt infrastructură activă și nu trebuie rescrise doar pentru a semă
 
 **E. SEC XBRL point-in-time — implementat prin PR #149.** Numeric standard `us-gaap` facts și filtrele pe accession/acceptance time sunt integrate în Committee Evidence Pack STOCK. Coverage-ul rămâne limitat de mapping-ul CIK și de conceptele standard selectate; taxonomiile custom, unele unități/perioade și calculele financiare avansate cer extensii separate. SEC upstream nu este considerat garantat; răspunsurile unavailable/partial nu sunt completate de AI.
 
-**F. Triple Barrier și AI Judge — motoare implementate; măsurarea incrementală cere eșantion.** Labeller-ul și ablația contrafactuală există în Quant Validation. Trebuie acumulate outcomes pentru toți candidații shadow, inclusiv `REJECT`/`REDUCE`, și păstrată separarea dintre forecast probabilistic, verdictul de guvernanță și P&L-ul executat.
+**F. Triple Barrier și AI Judge — integrate parțial cu jurnalele persistente.** PR #155 persistă outcome-uri contrafactuale pentru decizii Shadow STOCK prin evenimente `BOT_DECISION_OUTCOME_RECORDED`, separate de predicții și de execuții. PR #152 persistă Committee/Judge reviews sub Firebase UID și adaugă un endpoint read-only care citește acele review-uri, construiește cohorte STOCK APPROVE/REDUCE/REJECT din bare daily închise și exclude separat rezultatele INCOMPLETE sau fără candidat. Analiza din PR #152 raportează `outcomePersistence: NOT_STORED`; outcome-urile Committee nu sunt încă persistate. OPTION rămâne `NOT_COMPUTED` până la dovezi de lifecycle OCC / fill reconciliat. Forecast-ul probabilistic, verdictul de guvernanță, outcome-ul contrafactual și P&L-ul executat rămân entități separate.
 
 **G. Options Volatility Surface & Historical Backtest — încă deschise.** Chain analytics și Greeks snapshot nu formează o suprafață IV istorică densă, iar capturile 2–3/zi nu oferă încă un fill model multi-leg suficient de realist. P1.1/P1.2 se construiesc incremental, cu limite de calitate explicite.
 
-**H. AI resource governance — implementată parțial prin PR #151.** `geminiRequestGovernor.ts` impune în fiecare proces Node maximum 2 apeluri active, coadă bounded de 8, timeout de 25 s/request și deadline de 90 s pentru ciclul Committee + Judge. Queue saturation produce 429, iar timeout/deadline produce 504 și fail-closed. Slotul de concurență rămâne ocupat până când request-ul upstream se termină efectiv, chiar dacă apelantul a primit timeout. Telemetria păstrează model, prompt version, rol, tip, status, queue wait, durată, error code și token counts numai când SDK-ul le expune; prompturile și răspunsurile nu sunt persistate. Limite rămase: governor-ul este per proces, nu distribuit între replici; cache-ul legat de pack/schema și triage determinist top 1–3 nu sunt încă implementate; costul monetar nu este inventat când providerul nu îl expune.
+**H. AI resource governance — implementată parțial prin PR #151 și PR #154.** `geminiRequestGovernor.ts` impune în fiecare proces Node maximum 2 apeluri active, coadă bounded de 8, timeout de 25 s/request și deadline de 90 s pentru ciclul Committee + Judge. Queue saturation produce 429, iar timeout/deadline produce 504 și fail-closed. PR #154 adaugă cache LRU/TTL bounded per proces pentru răspunsuri Gemini Agent/Judge validate: cheia include `packSha256 + model + promptVersion + role + schemaVersion + requestDigest`, digest-ul acoperă system instruction, prompt și response schema; request-urile identice concurente sunt coalesced, iar răspunsurile OPTION expiră cel târziu odată cu fereastra de quote fresh. Datele cache sunt memory-only și nu sunt expuse în API-ul public. Limite rămase: governor-ul și cache-ul nu sunt distribuite între replici; triage determinist top 1–3 și costul monetar nu sunt implementate/raportate fără pricing și usage verificabil.
 
 **I. Dovezile din cod nu înlocuiesc dovezile operaționale.** Gate-ul `PAPER_RELEASE` rămâne blocat până la o repetiție controlată, autorizată, pe contul Alpaca Paper și Firestore reale, cu account fingerprint, fills/activities reconciliate și reviewer independent. Nici CI, nici un browser check, nici un raport read-only nu înlocuiește cele opt scenarii Paper.
 
@@ -1066,12 +1066,13 @@ Următoarele work packages sunt ordonate după dependențe și riscul pe care î
 
 ### P1.3 — Outcome attribution matur
 
-**Status: parțial implementat în PR #155 — STOCK Shadow.**
+**Status: parțial implementat prin PR #155 și PR #152 — Shadow STOCK + Committee/Judge review.**
 
-1. **Implementat pentru deciziile Shadow STOCK:** jurnalul păstrează `outcomeContext` point-in-time (bară, preț de referință, ATR și stop), inclusiv pentru candidații long respinși de risk gates; endpoint-ul autentificat `POST /api/research/bot-decisions/outcomes/label-matured` folosește bare Yahoo daily închise și politica `X1_fixed_v1`, apoi persistă un eveniment separat `BOT_DECISION_OUTCOME_RECORDED`, legat de decizia originală prin jurnalul hash-chained. Rezultatul este marcat explicit `counterfactual`; nu creează fills Alpaca și nu intră în execuția reală sau în forecast calibration.
-2. **Încă neimplementat:** conectarea outcome labeller-ului la deciziile specifice Committee/Independent Judge (inclusiv `REDUCE` și `REJECT`) și extinderea acoperirii pentru toate strategiile Shadow.
-3. **OPTION rămâne separat:** contract lifecycle (close/expiry/assignment/exercise) și quote marks verificabile sunt necesare; nu substituim randamentul underlying-ului cu P&L de opțiune.
-4. Raportăm cohort size, benchmark, cost model, confidence interval, coverage și false-rejection rate înainte de orice concluzie despre alpha incremental AI. Nu generalizăm din eșantioane insuficiente.
+1. **Shadow STOCK outcome journaling este implementat prin PR #155:** deciziile Shadow STOCK păstrează `outcomeContext` point-in-time (bară, preț de referință, ATR și stop), inclusiv candidații long respinși de risk gates; endpoint-ul autentificat `POST /api/research/bot-decisions/outcomes/label-matured` folosește bare Yahoo daily închise și politica `X1_fixed_v1`, apoi persistă `BOT_DECISION_OUTCOME_RECORDED` în hash-chain, separat de forecast-uri și execuții. Rezultatul este marcat `counterfactual`; nu creează fills Alpaca.
+2. **Committee/Judge review journaling și ablație read-only sunt implementate prin PR #152:** `POST /api/research/committee` persistă review-ul sub Firebase UID atunci când utilizatorul este autentificat; `GET /api/research/committee/reviews` oferă listing owner-scoped. `POST /api/research/quant-validation/triple-barrier/committee-reviews` derivă cohorte STOCK din review-urile persistate și bare daily închise; exclude separat `INCOMPLETE` și review-urile complete fără candidat. UI trimite ID token Firebase și afișează starea jurnalizării.
+3. **Încă neimplementat:** persistarea outcome-urilor Triple-Barrier pentru review-urile Committee/Judge (`outcomePersistence: NOT_STORED`), corelarea directă cu deciziile broker reconciliate și extinderea automată către toate strategiile Shadow.
+4. **OPTION rămâne separat și `NOT_COMPUTED`:** lifecycle OCC (close/expiry/assignment/exercise), quote marks și fill evidence verificabile sunt necesare; nu substituim randamentul underlying-ului cu P&L de opțiune.
+5. Raportăm cohort size, benchmark, cost model, confidence interval, coverage și false-rejection rate înainte de orice concluzie despre alpha incremental AI. Nu generalizăm din eșantioane insuficiente.
 
 ### P0.1/P0.3/P0.4 — Paper Rehearsal
 

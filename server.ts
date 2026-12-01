@@ -25,6 +25,8 @@ import { createStockBotShadowStrategy } from './server/services/stockBotShadowSt
 import { createOptionBotShadowStrategy } from './server/services/optionBotShadowStrategy.ts';
 import { createTradingOrchestrator } from './server/services/tradingOrchestrator.ts';
 import { createFirestorePredictionJournal } from './server/services/predictionJournalFirestore.ts';
+import { createFirestoreCommitteeReviewJournal } from './server/services/committeeReviewJournal.ts';
+import { createFirebaseIdTokenVerifier } from './server/services/firebaseAuth.ts';
 import { createOpraSnapshotsRouter } from './server/routes/opraSnapshots.ts';
 import { createQuantValidationRouter } from './server/routes/quantValidation.ts';
 import {
@@ -65,6 +67,8 @@ export interface CreateAppOptions extends MarketDataServiceOptions {
   optionBotShadowStrategyOverride?: { evaluate: (portfolio: any, options?: { signal?: AbortSignal }) => Promise<any> };
   committeeApiKeyOverride?: string;
   committeeAdaptersFactoryOverride?: () => CommitteeAdapters;
+  committeeReviewJournalOverride?: ReturnType<typeof createFirestoreCommitteeReviewJournal>;
+  committeeVerifyTokenOverride?: (token: string) => Promise<{ uid: string }>;
   opraSnapshotStoreOverride?: OpraSnapshotStore;
 }
 
@@ -86,12 +90,6 @@ export async function createApp(options: CreateAppOptions = {}): Promise<{ app: 
   app.use(createHealthRouter(marketData));
   app.use(createPythonRouter());
   app.use(createStreamRouter(marketData, { pulseIntervalMs: options.streamPulseIntervalMs }));
-  app.use(createCommitteeRouter({
-    marketData,
-    alpaca,
-    apiKeyOverride: options.committeeApiKeyOverride,
-    adaptersFactoryOverride: options.committeeAdaptersFactoryOverride,
-  }));
   const allowedAlpacaUids = options.alpacaAllowedUidsOverride ??
     (process.env.ALPACA_ALLOWED_UIDS || '').split(',').map((uid) => uid.trim()).filter(Boolean);
   const firebaseProjectId = options.firebaseProjectIdOverride || process.env.FIREBASE_PROJECT_ID || firebaseConfig.projectId;
@@ -128,6 +126,29 @@ export async function createApp(options: CreateAppOptions = {}): Promise<{ app: 
       })
     : undefined);
 
+  const committeeReviewJournal = options.committeeReviewJournalOverride ?? (serviceAccountJson
+    ? createFirestoreCommitteeReviewJournal({
+        projectId: firebaseProjectId,
+        databaseId: firebaseConfig.firestoreDatabaseId,
+        serviceAccountJson,
+        fetchImpl: options.firebaseAuthFetchOverride,
+      })
+    : undefined);
+  const verifyFirebaseToken = options.committeeVerifyTokenOverride ?? createFirebaseIdTokenVerifier({
+    projectId: firebaseProjectId,
+    fetchImpl: options.firebaseAuthFetchOverride,
+  });
+
+
+  app.use(createCommitteeRouter({
+    marketData,
+    alpaca,
+    apiKeyOverride: options.committeeApiKeyOverride,
+    adaptersFactoryOverride: options.committeeAdaptersFactoryOverride,
+    reviewJournal: committeeReviewJournal,
+    verifyToken: verifyFirebaseToken,
+  }));
+
   const opraSnapshotStore: OpraSnapshotStore = options.opraSnapshotStoreOverride ?? (serviceAccountJson
     ? createFirestoreOpraSnapshotStore({
         projectId: firebaseProjectId,
@@ -147,6 +168,8 @@ export async function createApp(options: CreateAppOptions = {}): Promise<{ app: 
     opraSnapshotStore,
     marketData,
     alpaca,
+    committeeReviewJournal,
+    verifyToken: verifyFirebaseToken,
   }));
 
   app.use(createPredictionCalibrationRouter({
