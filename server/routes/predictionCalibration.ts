@@ -244,18 +244,20 @@ export function createPredictionCalibrationRouter(options: {
       return;
     }
     const body = isRecord(req.body) ? req.body : {};
-    if (!hasOnlyKeys(body, ['limit'])) {
+    if (!hasOnlyKeys(body, ['limit', 'offset'])) {
       res.status(400).json({ error: 'Only a limit field is accepted.' });
       return;
     }
     const limit = body.limit === undefined ? 25 : body.limit;
-    if (!Number.isSafeInteger(limit) || Number(limit) < 1 || Number(limit) > 25) {
-      res.status(400).json({ error: 'limit must be an integer from 1 to 25.' });
+    const offset = body.offset === undefined ? 0 : body.offset;
+    if (!Number.isSafeInteger(limit) || Number(limit) < 1 || Number(limit) > 100 ||
+        !Number.isSafeInteger(offset) || Number(offset) < 0 || Number(offset) > 100_000) {
+      res.status(400).json({ error: 'limit must be an integer from 1 to 100 and offset from 0 to 100000.' });
       return;
     }
 
     try {
-      const pending = await journal.getPendingBotDecisionOutcomes(uid, { limit: Number(limit), offset: 0 });
+      const pending = await journal.getPendingBotDecisionOutcomes(uid, { limit: Number(limit), offset: Number(offset) });
       const candlesBySymbol = new Map<string, Candle[]>();
       const labeled: Array<{ decisionId: string; symbol: string; outcome: unknown; replayed: boolean }> = [];
       const errors: Array<{ decisionId: string; symbol: string; code: string }> = [];
@@ -313,6 +315,9 @@ export function createPredictionCalibrationRouter(options: {
         journalIntegrity: pending.integrity,
         scanned: pending.decisions.length,
         pendingTotal: pending.total,
+        pageOffset: pending.offset,
+        nextOffset: pending.hasMore ? pending.offset + pending.limit : null,
+        hasMore: pending.hasMore,
         labeled: labeled.length,
         stillOpen,
         insufficientContext,
