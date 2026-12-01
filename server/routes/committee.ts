@@ -11,7 +11,6 @@ import {
 import { runMultiAgentCommittee, type CommitteeAgent } from '../services/multiAgentCommittee.ts';
 import { runIndependentJudge, type IndependentJudge, type JudgeResult } from '../services/independentJudge.ts';
 import type { GeminiRequestUsageRecord } from '../services/geminiRequestGovernor.ts';
-import type { GeminiCommitteeResponseCacheStats } from '../services/geminiCommitteeResponseCache.ts';
 import {
   createGeminiCommitteeAdapters,
   GEMINI_COMMITTEE_PROMPT_VERSION,
@@ -71,7 +70,6 @@ export interface CommitteeAdapters {
   judge: IndependentJudge;
   getLastUpstreamError: () => Error | null;
   getUsageSnapshot?: () => GeminiRequestUsageRecord[];
-  getResponseCacheStats?: () => GeminiCommitteeResponseCacheStats | null;
 }
 
 export interface CommitteeRouterOptions {
@@ -595,7 +593,6 @@ export function createCommitteeRouter(options: CommitteeRouterOptions): Router {
             ? upstreamError.code
             : 'GEMINI_UPSTREAM_ERROR',
           aiRequestUsage: adapters.getUsageSnapshot?.() ?? [],
-          aiResponseCache: adapters.getResponseCacheStats?.() ?? null,
           executionEligible: false,
         });
         return;
@@ -652,7 +649,6 @@ export function createCommitteeRouter(options: CommitteeRouterOptions): Router {
         committee,
         judge,
         aiRequestUsage: adapters.getUsageSnapshot?.() ?? [],
-        aiResponseCache: adapters.getResponseCacheStats?.() ?? null,
       });
     } catch (err) {
       if (err instanceof AlpacaApiError) {
