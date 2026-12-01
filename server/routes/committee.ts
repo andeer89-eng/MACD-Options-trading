@@ -147,6 +147,14 @@ function extractOpraEntitlementReason(err: unknown): string | null {
   return null;
 }
 
+/** Parses a bounded non-negative integer from a query-string value. */
+function parseQueryInteger(raw: unknown, fallback: number, max: number): number | null {
+  if (raw === undefined) return fallback;
+  if (typeof raw !== 'string' || !/^\d{1,6}$/.test(raw)) return null;
+  const value = Number(raw);
+  return Number.isSafeInteger(value) && value >= 0 && value <= max ? value : null;
+}
+
 type CommitteeAuthFailure = { status: number; error: string };
 
 /**
@@ -222,14 +230,8 @@ export function createCommitteeRouter(options: CommitteeRouterOptions): Router {
       res.status(400).json({ error: 'symbol must be a valid ticker symbol.' });
       return;
     }
-    const parseInteger = (raw: unknown, fallback: number, max: number): number | null => {
-      if (raw === undefined) return fallback;
-      if (typeof raw !== 'string' || !/^\d{1,6}$/.test(raw)) return null;
-      const value = Number(raw);
-      return Number.isSafeInteger(value) && value >= 0 && value <= max ? value : null;
-    };
-    const limit = parseInteger(req.query.limit, 50, 100);
-    const offset = parseInteger(req.query.offset, 0, 100_000);
+    const limit = parseQueryInteger(req.query.limit, 50, 100);
+    const offset = parseQueryInteger(req.query.offset, 0, 100_000);
     if (limit === null || limit < 1 || offset === null) {
       res.status(400).json({ error: 'limit must be 1-100 and offset must be 0-100000.' });
       return;
@@ -949,14 +951,8 @@ export function createCommitteeRouter(options: CommitteeRouterOptions): Router {
       return;
     }
     const uid = auth.uid;
-    const parseInteger = (raw: unknown, fallback: number, max: number): number | null => {
-      if (raw === undefined) return fallback;
-      if (typeof raw !== 'string' || !/^\d{1,6}$/.test(raw)) return null;
-      const value = Number(raw);
-      return Number.isSafeInteger(value) && value >= 0 && value <= max ? value : null;
-    };
-    const limit = parseInteger(req.query.limit, 50, 100);
-    const offset = parseInteger(req.query.offset, 0, 100_000);
+    const limit = parseQueryInteger(req.query.limit, 50, 100);
+    const offset = parseQueryInteger(req.query.offset, 0, 100_000);
     if (limit === null || limit < 1 || offset === null) {
       res.status(400).json({ error: 'limit must be 1-100 and offset must be 0-100000.' });
       return;
