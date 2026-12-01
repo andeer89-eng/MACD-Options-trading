@@ -38,7 +38,9 @@ const isProduction = process.env.NODE_ENV === 'production';
 
 type PredictionJournalAdapter = Pick<ReturnType<typeof createFirestorePredictionJournal>,
   'getCalibrationSnapshot' | 'getPendingPredictions' | 'getBotDecisions' |
-  'recordPrediction' | 'recordBotPrediction' | 'recordBotDecision' | 'labelOutcome'>;
+  'recordPrediction' | 'recordBotPrediction' | 'recordBotDecision' | 'labelOutcome'> &
+  Partial<Pick<ReturnType<typeof createFirestorePredictionJournal>,
+    'getBotDecisionOutcomes' | 'getPendingBotDecisionOutcomes' | 'labelBotDecisionOutcome'>>;
 
 export interface CreateAppOptions extends MarketDataServiceOptions {
   attachFrontend?: boolean;
@@ -153,6 +155,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<{ app: 
     serviceAccountJson,
     fetchImpl: options.firebaseAuthFetchOverride,
     journal: predictionJournal,
+    marketData,
   }));
 
   app.use(createWatchlistTriggerRouter({

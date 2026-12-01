@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { generateKeyPairSync } from 'node:crypto';
 import { createFirestorePredictionJournal, FirestorePredictionJournalError } from './predictionJournalFirestore.ts';
-import type { PredictionSnapshot, PredictionSnapshotInput, BotDecisionSnapshotInput } from './predictionJournal.ts';
+import type { PredictionSnapshot, PredictionSnapshotInput, BotDecisionSnapshotInput, StockBotDecisionOutcome } from './predictionJournal.ts';
 
 const { privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048,
   privateKeyEncoding: { type: 'pkcs8', format: 'pem' }, publicKeyEncoding: { type: 'spki', format: 'pem' } });
@@ -421,7 +421,13 @@ function stockBotDecision(id = 'bot-stock-decision-1'): BotDecisionSnapshotInput
     candidateId: 'stock-candidate-1', strategyId: 'SERVER_STOCK_SHADOW_V3',
     symbol: 'AAPL', createdAt: 9_500, decisionType: 'ENTRY_PROPOSAL',
     disposition: 'APPROVE', action: 'BUY', quantity: 2,
-    candidateSha256: 'a'.repeat(64), reasonCodes: ['STOCK_ENTRY_RULES_SATISFIED'],
+    candidateSha256: 'a'.repeat(64),
+    outcomeContext: {
+      schemaVersion: '1.0.0', assetClass: 'STOCK', signalTimestamp: 9_000,
+      signalDate: '1970-01-01', direction: 'long', entryReferencePrice: 100,
+      stopPrice: 98, atr: 2, policyVersion: 'X1_fixed_v1',
+    },
+    reasonCodes: ['STOCK_ENTRY_RULES_SATISFIED'],
     sourceRefs: ['shadow-manifest:' + 'b'.repeat(64)],
     risk: { status: 'OK', allowNewEntries: true, equity: 100_000, reasons: [] },
     evidence: {
@@ -508,4 +514,119 @@ test('blocks bot decision capture when the shared prediction journal hash chain 
     () => journal.recordBotDecision('owner_1', stockBotDecision()),
     (error: unknown) => error instanceof FirestorePredictionJournalError && error.status === 409,
   );
+});
+
+
+test('persists immutable counterfactual outcomes separately and returns only unlabeled Stock decisions', async () => {
+  const fake = fakeFirestore();
+  const journal = createFirestorePredictionJournal({
+    projectId: 'demo-project',
+    serviceAccountJson,
+    fetchImpl: fake.fetchImpl,
+    now: () => 10_000,
+  });
+  const decision = stockBotDecision('counterfactual-stock-decision');
+  await journal.recordBotDecision('owner_1', decision);
+
+  const pending = await journal.getPendingBotDecisionOutcomes('owner_1', { limit: 10 });
+  assert.equal(pending.total, 1);
+  assert.equal(pending.decisions[0].decisionId, decision.decisionId);
+  assert.equal(pending.decisions[0].outcomeContext?.policyVersion, 'X1_fixed_v1');
+
+  const outcome: StockBotDecisionOutcome = {
+    schemaVersion: '1.0.0',
+    decisionId: decision.decisionId,
+    candidateId: decision.candidateId,
+    assetClass: 'STOCK',
+    symbol: 'AAPL',
+    counterfactual: true,
+    disposition: 'APPROVE',
+    status: 'CLOSED',
+    outcome: 'POSITIVE',
+    signalTimestamp: 9_000,
+    realizedAt: 9_800,
+    observedAt: 9_900,
+    entryFillPrice: 100,
+    exitPrice: 104,
+    exitReason: 'tp1',
+    barsHeld: 1,
+    rGross: 2,
+    costR: 0.05,
+    rNet: 1.95,
+    mfeR: 2,
+    maeR: -0.5,
+    policyVersion: 'X1_fixed_v1',
+    dataSource: 'YAHOO_FINANCE_DAILY',
+    dataSha256: 'f'.repeat(64),
+    barsObserved: 1,
+    labelSource: 'SHADOW_TRIPLE_BARRIER_COUNTERFACTUAL_V1',
+  };
+  const labeled = await journal.labelBotDecisionOutcome('owner_1', decision.decisionId, outcome);
+  assert.equal(labeled.event.eventType, 'BOT_DECISION_OUTCOME_RECORDED');
+  assert.equal(labeled.replayed, false);
+
+  const replay = await journal.labelBotDecisionOutcome('owner_1', decision.decisionId, outcome);
+  assert.equal(replay.event.eventType, 'BOT_DECISION_OUTCOME_RECORDED');
+  assert.equal(replay.replayed, true);
+  assert.equal(fake.counts().commitCalls, 2);
+
+  const noLongerPending = await journal.getPendingBotDecisionOutcomes('owner_1', { limit: 10 });
+  assert.equal(noLongerPending.total, 0);
+  const outcomes = await journal.getBotDecisionOutcomes('owner_1', { limit: 10 });
+  assert.equal(outcomes.total, 1);
+  assert.equal(outcomes.outcomes[0].counterfactual, true);
+  const events = await journal.readEvents('owner_1');
+  assert.deepEqual(events.map(event => event.eventType), [
+    'BOT_DECISION_RECORDED',
+    'BOT_DECISION_OUTCOME_RECORDED',
+  ]);
+  assert.deepEqual(await journal.verify('owner_1').then(value => ({ valid: value.valid, headMatches: value.headMatches })), {
+    valid: true,
+    headMatches: true,
+  });
+});
+
+test('rejects counterfactual outcomes that do not match the persisted decision disposition or identity', async () => {
+  const fake = fakeFirestore();
+  const journal = createFirestorePredictionJournal({
+    projectId: 'demo-project',
+    serviceAccountJson,
+    fetchImpl: fake.fetchImpl,
+    now: () => 10_000,
+  });
+  const decision = stockBotDecision('counterfactual-invalid-decision');
+  await journal.recordBotDecision('owner_1', decision);
+  const outcome: StockBotDecisionOutcome = {
+    schemaVersion: '1.0.0',
+    decisionId: decision.decisionId,
+    candidateId: decision.candidateId,
+    assetClass: 'STOCK',
+    symbol: 'AAPL',
+    counterfactual: true,
+    disposition: 'REJECT',
+    status: 'CLOSED',
+    outcome: 'POSITIVE',
+    signalTimestamp: 9_000,
+    realizedAt: 9_800,
+    observedAt: 9_900,
+    entryFillPrice: 100,
+    exitPrice: 104,
+    exitReason: 'tp1',
+    barsHeld: 1,
+    rGross: 2,
+    costR: 0.05,
+    rNet: 1.95,
+    mfeR: 2,
+    maeR: -0.5,
+    policyVersion: 'X1_fixed_v1',
+    dataSource: 'YAHOO_FINANCE_DAILY',
+    dataSha256: 'f'.repeat(64),
+    barsObserved: 1,
+    labelSource: 'SHADOW_TRIPLE_BARRIER_COUNTERFACTUAL_V1',
+  };
+  await assert.rejects(
+    () => journal.labelBotDecisionOutcome('owner_1', decision.decisionId, outcome),
+    (error: unknown) => error instanceof FirestorePredictionJournalError && error.status === 400,
+  );
+  assert.equal(fake.counts().commitCalls, 1);
 });

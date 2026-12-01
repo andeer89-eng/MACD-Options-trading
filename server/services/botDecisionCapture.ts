@@ -31,6 +31,34 @@ function normalizeQuantity(value: unknown): number | undefined {
   return Number.isFinite(quantity) && quantity > 0 ? quantity : undefined;
 }
 
+function stockOutcomeContext(
+  value: unknown,
+  createdAt: number,
+): BotDecisionSnapshotInput['outcomeContext'] {
+  if (!isRecord(value)) return undefined;
+  const signalTimestamp = Number(value.signalTimestamp);
+  const entryReferencePrice = Number(value.signalPrice);
+  const stopPrice = Number(value.stopLoss);
+  const atr = Number(value.atr14);
+  const signalDate = String(value.signalDate || '');
+  if (!Number.isSafeInteger(signalTimestamp) || signalTimestamp <= 0 ||
+      signalTimestamp > createdAt || !/^\d{4}-\d{2}-\d{2}$/.test(signalDate) ||
+      !Number.isFinite(entryReferencePrice) || entryReferencePrice <= 0 ||
+      !Number.isFinite(stopPrice) || stopPrice <= 0 || stopPrice >= entryReferencePrice ||
+      !Number.isFinite(atr) || atr <= 0) return undefined;
+  return {
+    schemaVersion: '1.0.0',
+    assetClass: 'STOCK',
+    signalTimestamp,
+    signalDate,
+    direction: 'long',
+    entryReferencePrice,
+    stopPrice,
+    atr,
+    policyVersion: 'X1_fixed_v1',
+  };
+}
+
 function validateShadowResult(assetClass: PredictionAssetClass, result: unknown, runId: string) {
   if (!isRecord(result) || result.status !== 'EVALUATED' || result.assetClass !== assetClass ||
       !isRecord(result.execution) || result.execution.ordersSubmitted !== 0 ||
@@ -89,6 +117,7 @@ function buildDecision(input: {
   action?: 'BUY' | 'SELL';
   quantity?: number;
   candidate: unknown;
+  outcomeContext?: BotDecisionSnapshotInput['outcomeContext'];
   reasonCodes: string[];
   sourceRefs: string[];
   risk: BotDecisionSnapshotInput['risk'];
@@ -113,6 +142,7 @@ function buildDecision(input: {
     disposition: input.disposition,
     ...(input.action && input.quantity ? { action: input.action, quantity: input.quantity } : {}),
     candidateSha256: digestShadowInput(input.candidate),
+    ...(input.outcomeContext ? { outcomeContext: input.outcomeContext } : {}),
     reasonCodes: safeReason(input.reasonCodes, input.disposition === 'APPROVE' ? 'ENTRY_RULES_SATISFIED' : 'ENTRY_BLOCKED'),
     sourceRefs: input.sourceRefs,
     risk: input.risk,
@@ -159,6 +189,7 @@ export function buildBotDecisionCaptureInputs(
       decisionType: 'ENTRY_BLOCKED',
       disposition: 'REJECT',
       candidate,
+      ...(assetClass === 'STOCK' ? { outcomeContext: stockOutcomeContext(candidate, context.createdAt) } : {}),
       reasonCodes: safeReason(rawReason, 'ENTRY_RISK_GATE_BLOCKED'),
       sourceRefs: context.sourceRefs,
       risk: context.risk,
@@ -176,7 +207,8 @@ export function buildBotDecisionCaptureInputs(
       captured.push(buildDecision({
         botId, assetClass, runId, strategyId, symbol, createdAt: context.createdAt,
         decisionType: 'ENTRY_PROPOSAL', disposition: 'APPROVE', action, quantity,
-        candidate, reasonCodes: safeReason(candidate.reasonCodes, 'STOCK_ENTRY_RULES_SATISFIED'),
+        candidate, outcomeContext: stockOutcomeContext(candidate, context.createdAt),
+        reasonCodes: safeReason(candidate.reasonCodes, 'STOCK_ENTRY_RULES_SATISFIED'),
         sourceRefs: context.sourceRefs, risk: context.risk, manifest: context.manifest,
       }));
     }

@@ -20,8 +20,17 @@ function stockShadowResult() {
     inputManifest: manifest('STOCK', 'SERVER_STOCK_SHADOW_V3'),
     risk: { status: 'OK', allowNewEntries: true, equity: 100_000, reasons: [] },
     decisions: {
-      ordersToPlace: [{ symbol: 'AAPL', side: 'buy', qty: 3, type: 'market', qualityScore: 92 }],
-      skippedByRiskGates: [{ symbol: 'MSFT', reasons: ['SINGLE_TRADE_RISK', 'MAX_GROSS_EXPOSURE'] }],
+      ordersToPlace: [{
+        symbol: 'AAPL', side: 'buy', qty: 3, type: 'market', qualityScore: 92,
+        signalTimestamp: Date.parse('2026-11-28T21:00:00.000Z'),
+        signalDate: '2026-11-28', signalPrice: 100, stopLoss: 98, atr14: 2,
+      }],
+      skippedByRiskGates: [{
+        symbol: 'MSFT',
+        signalTimestamp: Date.parse('2026-11-28T21:00:00.000Z'),
+        signalDate: '2026-11-28', signalPrice: 100, stopLoss: 98, atr14: 2,
+        reasons: ['SINGLE_TRADE_RISK', 'MAX_GROSS_EXPOSURE'],
+      }],
       positionsToClose: [{ symbol: 'TSLA', reason: 'STOP_LOSS' }],
     },
     execution: { ordersSubmitted: 0, brokerSideEffects: false },
@@ -53,6 +62,28 @@ test('captures actual STOCK entry and risk-rejected candidate provenance without
   assert.equal(first[0].assetClass, 'STOCK');
   assert.ok(first.every(row => row.botId === 'STOCK_BOT'));
   assert.equal(first.find(row => row.symbol === 'AAPL')?.quantity, 3);
+  assert.deepEqual(first.find(row => row.symbol === 'AAPL')?.outcomeContext, {
+    schemaVersion: '1.0.0',
+    assetClass: 'STOCK',
+    signalTimestamp: Date.parse('2026-11-28T21:00:00.000Z'),
+    signalDate: '2026-11-28',
+    direction: 'long',
+    entryReferencePrice: 100,
+    stopPrice: 98,
+    atr: 2,
+    policyVersion: 'X1_fixed_v1',
+  });
+  assert.deepEqual(first.find(row => row.symbol === 'MSFT')?.outcomeContext, {
+    schemaVersion: '1.0.0',
+    assetClass: 'STOCK',
+    signalTimestamp: Date.parse('2026-11-28T21:00:00.000Z'),
+    signalDate: '2026-11-28',
+    direction: 'long',
+    entryReferencePrice: 100,
+    stopPrice: 98,
+    atr: 2,
+    policyVersion: 'X1_fixed_v1',
+  });
   assert.deepEqual(first.find(row => row.symbol === 'MSFT')?.reasonCodes,
     ['SINGLE_TRADE_RISK', 'MAX_GROSS_EXPOSURE']);
   assert.deepEqual(first.map(row => row.decisionId), retry.map(row => row.decisionId));

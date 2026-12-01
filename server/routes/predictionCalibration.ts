@@ -1,5 +1,7 @@
 import { Router, type Request, type Response } from 'express';
 import type { PredictionOutcome, PredictionSnapshotInput } from '../services/predictionJournal.ts';
+import type { Candle } from '../../src/utils/trullasStrategy.ts';
+import { labelStockBotDecisionCounterfactual } from '../services/shadowDecisionOutcomeLabeller.ts';
 import { createFirebaseIdTokenVerifier, FirebaseAuthUnavailableError } from '../services/firebaseAuth.ts';
 import {
   createFirestorePredictionJournal,
@@ -8,7 +10,12 @@ import {
 
 type CalibrationJournal = Pick<ReturnType<typeof createFirestorePredictionJournal>,
   'getCalibrationSnapshot' | 'getPendingPredictions' | 'getBotDecisions' |
-  'recordPrediction' | 'recordBotDecision' | 'labelOutcome'>;
+  'recordPrediction' | 'recordBotDecision' | 'labelOutcome'> &
+  Partial<Pick<ReturnType<typeof createFirestorePredictionJournal>,
+    'getBotDecisionOutcomes' | 'getPendingBotDecisionOutcomes' | 'labelBotDecisionOutcome'>>;
+type ResearchMarketData = {
+  fetchYahooData: (symbol: string, timeframe?: string, range?: string, minCandles?: number) => Promise<Candle[]>;
+};
 type VerifyToken = (token: string) => Promise<{ uid: string }>;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -71,6 +78,8 @@ export function createPredictionCalibrationRouter(options: {
   fetchImpl?: typeof fetch;
   verifyToken?: VerifyToken;
   journal?: CalibrationJournal;
+  marketData?: ResearchMarketData;
+  now?: () => number;
 }): Router {
   const router = Router();
   const journal = options.journal ?? (options.serviceAccountJson
@@ -152,6 +161,178 @@ export function createPredictionCalibrationRouter(options: {
         return;
       }
       res.status(503).json({ error: 'Bot decision history is temporarily unavailable.' });
+    }
+  });
+
+
+  router.get('/api/research/bot-decision-outcomes', async (req: Request, res: Response) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('Vary', 'Authorization');
+    if (!journal || typeof journal.getBotDecisionOutcomes !== 'function') {
+      res.status(503).json({ error: 'Bot decision outcome storage is not configured.' });
+      return;
+    }
+    const authorization = req.header('authorization') || '';
+    const match = /^Bearer\s+([^\s]+)$/i.exec(authorization);
+    if (!match) {
+      res.status(401).json({ error: 'Firebase authentication required.' });
+      return;
+    }
+    let uid: string;
+    try {
+      uid = (await verifyToken(match[1])).uid;
+    } catch (error) {
+      if (error instanceof FirebaseAuthUnavailableError) res.status(503).json({ error: 'Authentication service temporarily unavailable.' });
+      else res.status(401).json({ error: 'Invalid or expired Firebase ID token.' });
+      return;
+    }
+    if (typeof uid !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(uid)) {
+      res.status(403).json({ error: 'Authenticated account is not eligible for bot decision outcomes.' });
+      return;
+    }
+    const parseInteger = (raw: unknown, fallback: number, max: number): number | null => {
+      if (raw === undefined) return fallback;
+      if (typeof raw !== 'string' || !/^\d{1,6}$/.test(raw)) return null;
+      const value = Number(raw);
+      return Number.isSafeInteger(value) && value >= 0 && value <= max ? value : null;
+    };
+    const limit = parseInteger(req.query.limit, 50, 100);
+    const offset = parseInteger(req.query.offset, 0, 100_000);
+    if (limit === null || limit < 1 || offset === null) {
+      res.status(400).json({ error: 'limit must be 1-100 and offset must be 0-100000.' });
+      return;
+    }
+    try {
+      const result = await journal.getBotDecisionOutcomes(uid, { limit, offset });
+      res.json({ ...result, readOnly: true, counterfactualOnly: true, brokerExecutionIncluded: false });
+    } catch (error) {
+      if (error instanceof FirestorePredictionJournalError) {
+        res.status(error.status).json({ error: error.message });
+        return;
+      }
+      res.status(503).json({ error: 'Bot decision outcomes are temporarily unavailable.' });
+    }
+  });
+
+  router.post('/api/research/bot-decisions/outcomes/label-matured', async (req: Request, res: Response) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('Vary', 'Authorization');
+    if (!journal || typeof journal.getPendingBotDecisionOutcomes !== 'function' ||
+        typeof journal.labelBotDecisionOutcome !== 'function') {
+      res.status(503).json({ error: 'Counterfactual outcome journal is not configured.' });
+      return;
+    }
+    if (!options.marketData || typeof options.marketData.fetchYahooData !== 'function') {
+      res.status(503).json({ error: 'Historical daily market data is not configured for counterfactual labeling.' });
+      return;
+    }
+    const authorization = req.header('authorization') || '';
+    const match = /^Bearer\s+([^\s]+)$/i.exec(authorization);
+    if (!match) {
+      res.status(401).json({ error: 'Firebase authentication required.' });
+      return;
+    }
+    let uid: string;
+    try {
+      uid = (await verifyToken(match[1])).uid;
+    } catch (error) {
+      if (error instanceof FirebaseAuthUnavailableError) res.status(503).json({ error: 'Authentication service temporarily unavailable.' });
+      else res.status(401).json({ error: 'Invalid or expired Firebase ID token.' });
+      return;
+    }
+    if (typeof uid !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(uid)) {
+      res.status(403).json({ error: 'Authenticated account is not eligible for bot decision outcomes.' });
+      return;
+    }
+    const body = isRecord(req.body) ? req.body : {};
+    if (!hasOnlyKeys(body, ['limit', 'offset'])) {
+      res.status(400).json({ error: 'Only limit and offset fields are accepted.' });
+      return;
+    }
+    const limit = body.limit === undefined ? 25 : body.limit;
+    const offset = body.offset === undefined ? 0 : body.offset;
+    if (typeof limit !== 'number' || !Number.isSafeInteger(limit) || limit < 1 || limit > 25 ||
+        typeof offset !== 'number' || !Number.isSafeInteger(offset) || offset < 0 || offset > 100_000) {
+      res.status(400).json({ error: 'limit must be an integer from 1 to 25 and offset from 0 to 100000.' });
+      return;
+    }
+
+    try {
+      const pending = await journal.getPendingBotDecisionOutcomes(uid, { limit: Number(limit), offset: Number(offset) });
+      const candlesBySymbol = new Map<string, Candle[]>();
+      const labeled: Array<{ decisionId: string; symbol: string; outcome: unknown; replayed: boolean }> = [];
+      const errors: Array<{ decisionId: string; symbol: string; code: string }> = [];
+      let stillOpen = 0;
+      let insufficientContext = 0;
+
+      for (const decision of pending.decisions) {
+        if (!decision.outcomeContext) {
+          insufficientContext++;
+          continue;
+        }
+        let candles = candlesBySymbol.get(decision.symbol);
+        if (!candles) {
+          try {
+            candles = await options.marketData.fetchYahooData(decision.symbol, '1d', '1y', 30);
+            candlesBySymbol.set(decision.symbol, candles);
+          } catch {
+            errors.push({ decisionId: decision.decisionId, symbol: decision.symbol, code: 'HISTORICAL_DATA_UNAVAILABLE' });
+            continue;
+          }
+        }
+        const observedAt = (options.now ?? Date.now)();
+        const outcome = labelStockBotDecisionCounterfactual({ decision, candles, observedAt });
+        if (!outcome) {
+          stillOpen++;
+          continue;
+        }
+        try {
+          const result = await journal.labelBotDecisionOutcome(uid, decision.decisionId, outcome);
+          if (result.event.eventType !== 'BOT_DECISION_OUTCOME_RECORDED') {
+            throw new Error('Invalid counterfactual outcome event type.');
+          }
+          labeled.push({
+            decisionId: decision.decisionId,
+            symbol: decision.symbol,
+            outcome: result.event.outcome,
+            replayed: result.replayed,
+          });
+        } catch (error) {
+          errors.push({
+            decisionId: decision.decisionId,
+            symbol: decision.symbol,
+            code: error instanceof FirestorePredictionJournalError
+              ? `JOURNAL_${error.status}`
+              : 'OUTCOME_PERSISTENCE_FAILED',
+          });
+        }
+      }
+
+      res.json({
+        readOnly: true,
+        counterfactualOnly: true,
+        brokerSideEffects: false,
+        syntheticFillsCreated: false,
+        journalIntegrity: pending.integrity,
+        scanned: pending.decisions.length,
+        pendingTotal: pending.total,
+        pageOffset: pending.offset,
+        nextOffset: pending.hasMore ? pending.offset + pending.limit : null,
+        hasMore: pending.hasMore,
+        labeled: labeled.length,
+        stillOpen,
+        insufficientContext,
+        labeledDecisions: labeled,
+        errors,
+        dataProvider: 'YAHOO_FINANCE_DAILY',
+        outcomePolicy: 'X1_fixed_v1',
+      });
+    } catch (error) {
+      if (error instanceof FirestorePredictionJournalError) {
+        res.status(error.status).json({ error: error.message });
+        return;
+      }
+      res.status(503).json({ error: 'Counterfactual outcome labeling is temporarily unavailable.' });
     }
   });
 

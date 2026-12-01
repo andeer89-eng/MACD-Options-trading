@@ -1409,6 +1409,10 @@ export interface AlpacaEquityOrderCandidate {
   qualityScore: number;
   stopLoss: number;
   targetPrice: number;
+  signalTimestamp?: number;
+  signalDate?: string;
+  signalPrice?: number;
+  atr14?: number;
   rationale: string;
   initialRiskDollars?: number;
   regimeMultiplier?: number;
@@ -1421,6 +1425,10 @@ export interface AlpacaRiskGateSkip {
   reasons: string[];
   setupType?: string;
   signalPrice?: number;
+  signalTimestamp?: number;
+  signalDate?: string;
+  stopLoss?: number;
+  atr14?: number;
 }
 
 export function resolveEquitySector(symbol: string, explicitSector?: string): string {
@@ -1456,6 +1464,8 @@ export function selectAlpacaEquityCandidates(
     currentPrice: number;
     atr?: number;
     atrPercent?: number;
+    evaluatedBarTimestamp?: number;
+    evaluatedBarDate?: string;
     dataQuality?: DataQuality;
     fetchedAtMs?: number;
     stale?: boolean;
@@ -1621,11 +1631,48 @@ export function selectAlpacaEquityCandidates(
       continue;
     }
 
+    // Capture the exact closed daily bar and deterministic risk levels before
+    // any subsequent gate can reject this otherwise-valid long candidate.
+    const isStale =
+      Boolean(item.stale) ||
+      item.dataQuality === 'estimated' ||
+      (typeof item.fetchedAtMs === 'number' &&
+        Number.isFinite(item.fetchedAtMs) &&
+        nowMs - item.fetchedAtMs > maxQuoteAgeMs);
+    const itemDataQuality: DataQuality = isStale ? 'cached' : item.dataQuality || 'live';
+    const atr = item.atr && item.atr > 0 ? item.atr : item.currentPrice * 0.02;
+    const levels = calculateLevels({
+      symbol: sym,
+      direction: 'long',
+      currentPrice: item.currentPrice,
+      atr14: atr,
+      recentBars: [{ o: item.currentPrice, h: item.currentPrice + atr * 0.6, l: item.currentPrice - atr * 0.6, c: item.currentPrice }],
+      dataQuality: itemDataQuality,
+      asOf: asOfIso,
+    });
+    const outcomeFields: {
+      signalTimestamp?: number;
+      signalDate?: string;
+      signalPrice?: number;
+      stopLoss?: number;
+      atr14?: number;
+    } = Number.isFinite(Number(item.evaluatedBarTimestamp)) &&
+      typeof item.evaluatedBarDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(item.evaluatedBarDate)
+      ? {
+          signalTimestamp: Number(item.evaluatedBarTimestamp),
+          signalDate: item.evaluatedBarDate,
+          signalPrice: item.currentPrice,
+          stopLoss: levels.stop.price,
+          atr14: atr,
+        }
+      : {};
+
     if (marketCrashBlocked && marketHealth) {
       skippedByRiskGates.push({
         symbol: sym,
         sector,
         setupType: String(mainSetup.type || 'BULLISH_TRIPLE'),
+        ...outcomeFields,
         signalPrice: item.currentPrice,
         reasons: [
           `Market Health Crash Defense: ${marketHealthSummary} (${marketHealth.current.reasons.join('; ')})`,
@@ -1656,6 +1703,7 @@ export function selectAlpacaEquityCandidates(
         symbol: sym,
         sector,
         setupType: String(mainSetup.type || 'BULLISH_TRIPLE'),
+        ...outcomeFields,
         signalPrice: item.currentPrice,
         reasons: [
           `Volume Gap Guard: ${sym} blocked inside ${gapDesc} (awaiting HVN / Institutional Buy Zone floor)`,
@@ -1678,6 +1726,7 @@ export function selectAlpacaEquityCandidates(
         symbol: sym,
         sector,
         setupType: setupName,
+        ...outcomeFields,
         signalPrice: item.currentPrice,
         reasons: [memoryEval.auditRationale],
       });
@@ -1687,25 +1736,6 @@ export function selectAlpacaEquityCandidates(
     const currentSectorDollars = sectorExposureDollars.get(sector) || 0;
     const currentSectorExposurePct =
       accountEquity > 0 ? Number(((currentSectorDollars / accountEquity) * 100).toFixed(2)) : 0;
-
-    const isStale =
-      Boolean(item.stale) ||
-      item.dataQuality === 'estimated' ||
-      (typeof item.fetchedAtMs === 'number' &&
-        Number.isFinite(item.fetchedAtMs) &&
-        nowMs - item.fetchedAtMs > maxQuoteAgeMs);
-    const itemDataQuality: DataQuality = isStale ? 'cached' : item.dataQuality || 'live';
-
-    const atr = item.atr && item.atr > 0 ? item.atr : item.currentPrice * 0.02;
-    const levels = calculateLevels({
-      symbol: sym,
-      direction: 'long',
-      currentPrice: item.currentPrice,
-      atr14: atr,
-      recentBars: [{ o: item.currentPrice, h: item.currentPrice + atr * 0.6, l: item.currentPrice - atr * 0.6, c: item.currentPrice }],
-      dataQuality: itemDataQuality,
-      asOf: asOfIso,
-    });
 
     const gate = canTrade({
       symbol: sym,
@@ -1730,6 +1760,7 @@ export function selectAlpacaEquityCandidates(
           symbol: sym,
           sector,
           setupType: setupName,
+          ...outcomeFields,
           signalPrice: item.currentPrice,
           reasons: gate.fails.map((f) => `${f.name}: ${f.detail}`),
         });
@@ -1765,6 +1796,7 @@ export function selectAlpacaEquityCandidates(
         symbol: sym,
         sector,
         setupType: setupName,
+        ...outcomeFields,
         signalPrice: item.currentPrice,
         reasons: [
           maxQtyBySector < 1
@@ -1786,6 +1818,7 @@ export function selectAlpacaEquityCandidates(
         symbol: sym,
         sector,
         setupType: setupName,
+        ...outcomeFields,
         signalPrice: item.currentPrice,
         reasons: [`Duplicate order suppressed by idempotency key (${clientOrderId})`],
       });
@@ -1837,6 +1870,7 @@ export function selectAlpacaEquityCandidates(
       qualityScore: Number(mainSetup.qualityScore || 80),
       stopLoss: stopPrice,
       targetPrice: levels.targets[1]?.price || levels.targets[0]?.price || Number((item.currentPrice * 1.05).toFixed(2)),
+      ...outcomeFields,
       initialRiskDollars,
       regimeMultiplier: effectiveMult,
       entryMarketContext,
