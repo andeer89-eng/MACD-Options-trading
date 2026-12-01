@@ -431,8 +431,7 @@ function validateCommitteeJudgeDecision(
         (judge.summary !== null && (!text(judge.summary) || judge.summary.length > 4000)) ||
         (judge.evidenceCompleteness !== null && !['COMPLETE', 'PARTIAL', 'INSUFFICIENT'].includes(judge.evidenceCompleteness)) ||
         !validEvidenceRefs(judge.sourceRefs, input.sourceCount, true) ||
-        !validTextList(judge.reasons, 50, 500, true) ||
-        judge.generatedAt > input.createdAt)) {
+        !validTextList(judge.reasons, 50, 500, true)))) {
     throw new PredictionJournalError('INVALID_COMMITTEE_JUDGE_DECISION');
   }
   if (input.assetClass === 'OPTION' && context !== undefined) {

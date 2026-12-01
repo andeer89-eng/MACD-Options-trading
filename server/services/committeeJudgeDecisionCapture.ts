@@ -1,10 +1,10 @@
 import { createHash } from 'node:crypto';
 import { calculateLevels } from '../../src/utils/masterPlanCore.ts';
 import { getLatestVolatilityMetrics, type Candle } from '../../src/utils/trullasStrategy.ts';
-import type { MultiAssetEvidencePack, StockEvidenceInput } from './multiAssetEvidencePack.ts';
+import type { MultiAssetEvidencePack, OptionEvidenceInput, StockEvidenceInput } from './multiAssetEvidencePack.ts';
 import type { CommitteeResult } from './multiAgentCommittee.ts';
 import type { JudgeResult } from './independentJudge.ts';
-import type { CommitteeJudgeDecisionSnapshotInput } from './predictionJournal.ts';
+import type { CommitteeJudgeDecisionSnapshotInput, CommitteeJudgeOutcomeContext } from './predictionJournal.ts';
 
 function sha256(value: unknown): string {
   return createHash('sha256').update(JSON.stringify(value), 'utf8').digest('hex');
@@ -32,7 +32,7 @@ function buildOutcomeContext(
   pack: MultiAssetEvidencePack,
   direction: 'BULLISH' | 'BEARISH',
   decisionAt: number,
-) {
+): CommitteeJudgeOutcomeContext | undefined {
   if (pack.assetClass !== 'STOCK') return undefined;
   const evidence = pack.evidence as StockEvidenceInput;
   if (evidence.technical?.closedDailyBarsOnly !== true ||
@@ -45,7 +45,7 @@ function buildOutcomeContext(
   const last = candles[candles.length - 1];
   const atr = getLatestVolatilityMetrics(candles, 14).atr;
   if (!Number.isFinite(atr) || atr <= 0) return undefined;
-  const side = direction === 'BULLISH' ? 'long' : 'short';
+  const side: 'long' | 'short' = direction === 'BULLISH' ? 'long' : 'short';
   const recentBars = candles.slice(-10).map(candle => ({
     o: candle.open, h: candle.high, l: candle.low, c: candle.close,
   }));
@@ -96,11 +96,14 @@ export function buildCommitteeJudgeDecisionSnapshot(params: {
     committeeGeneratedAt,
     judge?.generatedAt ?? committeeGeneratedAt,
   );
+  const contractOccSymbol = pack.assetClass === 'OPTION'
+    ? (pack.evidence as OptionEvidenceInput).contract.occSymbol
+    : null;
   const candidateId = sha256({
     packSha256: pack.canonicalSha256,
     assetClass: pack.assetClass,
     symbol: pack.symbol,
-    contractId: pack.assetClass === 'OPTION' ? pack.evidence.contract.occSymbol : null,
+    contractId: contractOccSymbol,
     direction,
   });
   const decisionId = sha256({
@@ -132,7 +135,7 @@ export function buildCommitteeJudgeDecisionSnapshot(params: {
     candidateId,
     assetClass: pack.assetClass,
     symbol: pack.symbol,
-    ...(pack.assetClass === 'OPTION' ? { contractId: pack.evidence.contract.occSymbol } : {}),
+    ...(contractOccSymbol ? { contractId: contractOccSymbol } : {}),
     direction,
     createdAt,
     packId: pack.packId,
