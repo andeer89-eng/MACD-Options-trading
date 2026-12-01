@@ -219,6 +219,7 @@ test('Committee-review Triple-Barrier endpoint derives owner-scoped STOCK cohort
     makeReview('1'.repeat(64), 'APPROVE', { assetClass: 'STOCK', data: toCandidate(approvedBar) }),
     makeReview('2'.repeat(64), 'REJECT', { assetClass: 'STOCK', data: toCandidate(rejectedBar) }),
     makeReview('3'.repeat(64), 'INCOMPLETE', null),
+    makeReview('5'.repeat(64), 'APPROVE', null),
     makeReview('4'.repeat(64), 'APPROVE', {
       assetClass: 'OPTION',
       data: {
@@ -301,8 +302,8 @@ test('Committee-review Triple-Barrier endpoint derives owner-scoped STOCK cohort
     assert.equal(body.readOnly, true);
     assert.equal(body.executionEligible, false);
     assert.equal(body.outcomePersistence, 'NOT_STORED');
-    assert.equal(body.totalReviews, 4);
-    assert.equal(body.scannedReviews, 4);
+    assert.equal(body.totalReviews, 5);
+    assert.equal(body.scannedReviews, 5);
     assert.equal(body.labeledStockCandidates, 2);
     assert.equal(body.incompleteReviewsExcluded, 1);
     assert.equal(body.stockReviewsWithoutCandidateExcluded, 1);
