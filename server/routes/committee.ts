@@ -920,21 +920,29 @@ export function createCommitteeRouter(options: CommitteeRouterOptions): Router {
     const body = req.body && typeof req.body === 'object' && !Array.isArray(req.body)
       ? req.body as Record<string, unknown>
       : {};
-    if (!Object.keys(body).every((key) => key === 'limit')) {
-      res.status(400).json({ error: 'Only a limit field is accepted.' });
+    if (!Object.keys(body).every((key) => key === 'limit' || key === 'offset')) {
+      res.status(400).json({ error: 'Only limit and offset fields are accepted.' });
       return;
     }
     const resultLimit = body.limit === undefined ? 25 : body.limit;
+    const pageOffset = body.offset === undefined ? 0 : body.offset;
     if (typeof resultLimit !== 'number' || !Number.isSafeInteger(resultLimit) ||
         resultLimit < 1 || resultLimit > 25) {
       res.status(400).json({ error: 'limit must be an integer from 1 to 25.' });
       return;
     }
+    if (typeof pageOffset !== 'number' || !Number.isSafeInteger(pageOffset) ||
+        pageOffset < 0 || pageOffset > 100_000) {
+      res.status(400).json({ error: 'offset must be an integer from 0 to 100000.' });
+      return;
+    }
 
     try {
-      // Read a bounded oldest-first batch once before writing: already labeled
+      // Read a bounded oldest-first window once before writing: already labeled
       // decisions are excluded by the journal, so a single pass makes progress.
-      const pending = await journal.getPendingCommitteeJudgeOutcomes(uid, { limit: 100, offset: 0 });
+      // `offset` only exists so an operator can skip a window of permanently
+      // unlabelable rows (for example a delisted symbol without Yahoo history).
+      const pending = await journal.getPendingCommitteeJudgeOutcomes(uid, { limit: 100, offset: pageOffset });
       const candlesBySymbol = new Map<string, Candle[]>();
       const labeled: Array<{ decisionId: string; symbol: string; outcome: unknown; replayed: boolean }> = [];
       const errors: Array<{ decisionId: string; symbol: string; code: string }> = [];
@@ -995,6 +1003,13 @@ export function createCommitteeRouter(options: CommitteeRouterOptions): Router {
         pendingTotal: pending.total,
         scanned,
         hasMore: pending.hasMore,
+        pageOffset: pending.offset,
+        // A labeled decision leaves the pending list, so advancing by a full
+        // window would skip the rows that shifted left. Keep the caller offset
+        // while this pass wrote outcomes; only skip ahead when it wrote none.
+        nextOffset: labeled.length > 0
+          ? pending.offset
+          : pending.hasMore ? pending.offset + pending.limit : null,
         labeled: labeled.length,
         stillOpen,
         unavailable,
