@@ -348,7 +348,8 @@ export class InMemoryCommitteeReviewJournal {
       if (existing.inputSha256 !== inputSha256) {
         throw new CommitteeReviewJournalError('Committee review identity collision.', 409);
       }
-      const event = this.events.find(item => item.review.reviewId === input.reviewId);
+      const event = this.events.find(item =>
+        item.eventType === 'COMMITTEE_REVIEW_RECORDED' && item.review.reviewId === input.reviewId);
       if (!event) throw new CommitteeReviewJournalError('Committee review index is inconsistent.', 500);
       return { event: structuredClone(event), replayed: true };
     }
@@ -991,7 +992,7 @@ export function createFirestoreCommitteeReviewJournal(options: {
     const limit = options.limit ?? 25;
     const offset = options.offset ?? 0;
     if (!/^[A-Za-z0-9_-]{1,128}$/.test(ownerId) ||
-        !Number.isSafeInteger(limit) || limit < 1 || limit > 100 ||
+        !Number.isSafeInteger(limit) || limit < 1 || limit > 500 ||
         !Number.isSafeInteger(offset) || offset < 0 || offset > 100_000) {
       throw new CommitteeReviewJournalError('Invalid pending Committee outcome query.', 400);
     }
