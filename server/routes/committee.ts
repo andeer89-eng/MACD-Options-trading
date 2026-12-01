@@ -692,6 +692,39 @@ export function createCommitteeRouter(options: CommitteeRouterOptions): Router {
         promptVersion: adapters.promptVersion ?? GEMINI_COMMITTEE_PROMPT_VERSION,
       });
 
+      const persistReview = async (judgeResult: JudgeResult | null) => {
+        let status: 'JOURNALED' | 'NOT_JOURNALED' | 'FAILED' = 'NOT_JOURNALED';
+        let reviewId: string | null = null;
+        let reason: string | null = !authenticatedUid
+          ? 'FIREBASE_AUTH_REQUIRED'
+          : !options.reviewJournal
+            ? 'FIRESTORE_REVIEW_JOURNAL_NOT_CONFIGURED'
+            : null;
+        let replayed = false;
+        if (authenticatedUid && options.reviewJournal) {
+          try {
+            const reviewInput = buildCommitteeReviewInput({
+              ownerId: authenticatedUid,
+              pack: packResult.pack,
+              committee,
+              judge: judgeResult,
+              capturedAt: now(),
+            });
+            const saved = await options.reviewJournal.recordCommitteeReview(authenticatedUid, reviewInput);
+            status = 'JOURNALED';
+            reviewId = saved.event.review.reviewId;
+            replayed = saved.replayed;
+            reason = null;
+          } catch (error) {
+            status = 'FAILED';
+            reason = error instanceof CommitteeReviewJournalError
+              ? `COMMITTEE_JOURNAL_${error.status}`
+              : 'COMMITTEE_JOURNAL_UNAVAILABLE';
+          }
+        }
+        return { status, reviewId, reason, replayed };
+      };
+
       const upstreamError = adapters.getLastUpstreamError();
       if (committee.assessments.length === 0 && upstreamError) {
         const statusCode = upstreamError instanceof GeminiCommitteeUnavailableError
@@ -704,6 +737,7 @@ export function createCommitteeRouter(options: CommitteeRouterOptions): Router {
             : 'GEMINI_UPSTREAM_ERROR',
           aiRequestUsage: adapters.getUsageSnapshot?.() ?? [],
           executionEligible: false,
+          journal: await persistReview(null),
         });
         return;
       }
@@ -715,36 +749,7 @@ export function createCommitteeRouter(options: CommitteeRouterOptions): Router {
         });
       }
 
-      let journalStatus: 'JOURNALED' | 'NOT_JOURNALED' | 'FAILED' = 'NOT_JOURNALED';
-      let journalReviewId: string | null = null;
-      let journalReason: string | null = !authenticatedUid
-        ? 'FIREBASE_AUTH_REQUIRED'
-        : !options.reviewJournal
-          ? 'FIRESTORE_REVIEW_JOURNAL_NOT_CONFIGURED'
-          : null;
-      let journalReplayed = false;
-      if (authenticatedUid && options.reviewJournal) {
-        try {
-          const reviewInput = buildCommitteeReviewInput({
-            ownerId: authenticatedUid,
-            pack: packResult.pack,
-            committee,
-            judge,
-            capturedAt: now(),
-          });
-          const saved = await options.reviewJournal.recordCommitteeReview(authenticatedUid, reviewInput);
-          journalStatus = 'JOURNALED';
-          journalReviewId = saved.event.review.reviewId;
-          journalReplayed = saved.replayed;
-          journalReason = null;
-        } catch (error) {
-          journalStatus = 'FAILED';
-          journalReason = error instanceof CommitteeReviewJournalError
-            ? `COMMITTEE_JOURNAL_${error.status}`
-            : 'COMMITTEE_JOURNAL_UNAVAILABLE';
-        }
-      }
-
+      const journal = await persistReview(judge);
       res.status(200).json({
         symbol: targetSymbol,
         assetClass,
@@ -788,12 +793,7 @@ export function createCommitteeRouter(options: CommitteeRouterOptions): Router {
           : null,
         committee,
         judge,
-        journal: {
-          status: journalStatus,
-          reviewId: journalReviewId,
-          reason: journalReason,
-          replayed: journalReplayed,
-        },
+        journal,
         aiRequestUsage: adapters.getUsageSnapshot?.() ?? [],
       });
     } catch (err) {
