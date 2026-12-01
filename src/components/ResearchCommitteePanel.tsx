@@ -10,6 +10,7 @@ import {
   FileCode2,
 } from 'lucide-react';
 import { fetchJsonSafe } from '../utils/safeFetchJson';
+import { auth } from '../lib/firebase';
 
 export interface ResearchCommitteeResponse {
   symbol: string;
@@ -20,6 +21,12 @@ export interface ResearchCommitteeResponse {
   promptVersion?: string;
   limitations?: string[];
   executionEligible: false;
+  journal?: {
+    status: 'JOURNALED' | 'NOT_JOURNALED' | 'FAILED';
+    reviewId: string | null;
+    reason: string | null;
+    replayed: boolean;
+  };
   evidencePack: {
     packId: string;
     canonicalSha256: string;
@@ -109,11 +116,16 @@ export const ResearchCommitteePanel: React.FC<ResearchCommitteePanelProps> = ({
     setLoading(true);
     setError(null);
     try {
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      const currentUser = auth.currentUser;
+      if (currentUser) {
+        headers.Authorization = `Bearer ${await currentUser.getIdToken()}`;
+      }
       const resp = await fetchJsonSafe<ResearchCommitteeResponse | { error?: string }>(
         '/api/research/committee',
         {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers,
           body: JSON.stringify({
             symbol,
             direction,
@@ -188,6 +200,24 @@ export const ResearchCommitteePanel: React.FC<ResearchCommitteePanelProps> = ({
 
       {result && (
         <div data-testid="research-committee-result" className="space-y-3 pt-1">
+          {result.journal && (
+            <div
+              data-testid="research-committee-journal-status"
+              className={`rounded-lg border px-3 py-2 text-[10px] font-mono ${
+                result.journal.status === 'JOURNALED'
+                  ? 'border-emerald-500/30 bg-emerald-950/20 text-emerald-200'
+                  : result.journal.status === 'FAILED'
+                    ? 'border-rose-500/30 bg-rose-950/20 text-rose-200'
+                    : 'border-amber-500/30 bg-amber-950/20 text-amber-200'
+              }`}
+            >
+              <span className="font-semibold">Jurnal Committee: {result.journal.status}</span>
+              {result.journal.reviewId && <span> · Review {result.journal.reviewId.slice(0, 12)}…</span>}
+              {result.journal.reason && <span> · {result.journal.reason}</span>}
+              {result.journal.replayed && <span> · retry idempotent</span>}
+            </div>
+          )}
+
           {/* Evidence Pack & Judge Summary Banner */}
           <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5">
             <div className="bg-zinc-900/80 border border-zinc-800 rounded-lg p-2.5 space-y-1">
