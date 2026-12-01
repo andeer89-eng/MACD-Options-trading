@@ -4,6 +4,7 @@ import type { CommitteeJudgeDecisionSnapshot, CommitteeJudgeDecisionOutcome } fr
 import { labelStockCandidateTripleBarrier } from './tripleBarrierLabeller.ts';
 
 const DAY_MS = 86_400_000;
+const PRICE_BASIS_TOLERANCE = 0.35;
 
 function digest(value: unknown): string {
   return createHash('sha256').update(JSON.stringify(value), 'utf8').digest('hex');
@@ -11,6 +12,32 @@ function digest(value: unknown): string {
 
 function positive(value: unknown): value is number {
   return typeof value === 'number' && Number.isFinite(value) && value > 0;
+}
+
+/**
+ * Guards the counterfactual against a price-basis change between the decision
+ * snapshot and the daily series used for the barriers. Yahoo daily closes are
+ * split-adjusted to the current basis while `entryReferencePrice`/`stopPrice`
+ * were captured at decision time, so a split would otherwise compare the
+ * barriers and the bars on two different price scales and fabricate an exit.
+ * `UNKNOWN` means there is no basis to compare (no context price or no bar yet).
+ */
+export function counterfactualPriceBasis(params: {
+  decision: CommitteeJudgeDecisionSnapshot;
+  candles: Candle[];
+}): 'MATCHES' | 'MISMATCH' | 'UNKNOWN' {
+  const entry = params.decision.outcomeContext?.entryReferencePrice;
+  if (!positive(entry)) return 'UNKNOWN';
+  const firstClose = (Array.isArray(params.candles) ? params.candles : [])
+    .filter((candle) => {
+      const timestamp = Number(candle?.timestamp);
+      const close = Number(candle?.close);
+      return Number.isSafeInteger(timestamp) && timestamp > params.decision.createdAt && positive(close);
+    })
+    .sort((a, b) => Number(a.timestamp) - Number(b.timestamp))
+    .map((candle) => Number(candle.close))[0];
+  if (firstClose === undefined) return 'UNKNOWN';
+  return Math.abs(firstClose / entry - 1) <= PRICE_BASIS_TOLERANCE ? 'MATCHES' : 'MISMATCH';
 }
 
 /**

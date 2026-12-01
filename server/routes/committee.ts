@@ -21,7 +21,7 @@ import { evaluateCandidate360Confluence } from '../../src/utils/confluenceScorin
 import { summarizeCboeOptionsChain } from '../../src/utils/cboeOptionsEngine.ts';
 import { SP500_UNIVERSE } from '../../src/data/sp500Universe.ts';
 import { buildCommitteeJudgeDecisionSnapshot } from '../services/committeeJudgeDecisionCapture.ts';
-import { labelCommitteeJudgeCounterfactual } from '../services/committeeJudgeOutcomeLabeller.ts';
+import { counterfactualPriceBasis, labelCommitteeJudgeCounterfactual } from '../services/committeeJudgeOutcomeLabeller.ts';
 import { buildCommitteeReviewInput } from '../services/committeeReviewSnapshot.ts';
 import type { Candle } from '../../src/utils/trullasStrategy.ts';
 import {
@@ -953,6 +953,14 @@ export function createCommitteeRouter(options: CommitteeRouterOptions): Router {
       for (const decision of pending.decisions) {
         if (labeled.length >= resultLimit) break;
         scanned++;
+        if (decision.assetClass !== 'STOCK') {
+          // Only STOCK decisions carry a point-in-time barrier context here. An
+          // OPTION outcome needs OCC lifecycle evidence, so counting these as
+          // still-open would both mislead and let them hold the pending window
+          // forever.
+          errors.push({ decisionId: decision.decisionId, symbol: decision.symbol, code: 'UNSUPPORTED_ASSET_CLASS' });
+          continue;
+        }
         let candles = candlesBySymbol.get(decision.symbol);
         if (!candles) {
           try {
@@ -965,6 +973,13 @@ export function createCommitteeRouter(options: CommitteeRouterOptions): Router {
         if (!Array.isArray(candles) || candles.length === 0) {
           errors.push({ decisionId: decision.decisionId, symbol: decision.symbol, code: 'HISTORICAL_DATA_UNAVAILABLE' });
           unavailable++;
+          continue;
+        }
+        if (counterfactualPriceBasis({ decision, candles }) === 'MISMATCH') {
+          // The barriers come from the decision snapshot; if the daily series is
+          // on another price basis (a split, a relisting, a different symbol) any
+          // exit it produces would be fabricated, so refuse to label.
+          errors.push({ decisionId: decision.decisionId, symbol: decision.symbol, code: 'PRICE_BASIS_MISMATCH' });
           continue;
         }
         const outcome = labelCommitteeJudgeCounterfactual({ decision, candles, observedAt: now() });

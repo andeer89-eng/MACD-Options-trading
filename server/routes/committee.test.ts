@@ -1334,3 +1334,65 @@ test('judge outcome maturation reports no next page once nothing is pending', as
     assert.equal(body.nextOffset, null);
   });
 });
+
+test('judge outcome maturation skips non-STOCK decisions instead of counting them open', async () => {
+  const evaluable = buildPendingJudgeDecision('a'.repeat(64), 'MSFT');
+  const option = { ...buildPendingJudgeDecision('9'.repeat(64), 'AAPL'), assetClass: 'OPTION' };
+  const fetched: string[] = [];
+  const { journal } = buildJudgeLabelJournal({ decisions: [option, evaluable] });
+
+  await withCommitteeServer({
+    marketData: createCommitteeTestMarketDataService({
+      fetchYahooDataOverride: async (symbol: string) => {
+        fetched.push(symbol);
+        return buildJudgeLabelCandles([100, 101, 103, 106]);
+      },
+    }),
+    verifyToken: async () => ({ uid: 'committee_owner' }),
+    journal,
+    now: () => JUDGE_LABEL_OBSERVED_AT,
+  }, async (baseUrl) => {
+    const res = await fetch(`${baseUrl}/api/research/committee/decisions/outcomes/label-matured`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer valid-token' },
+      body: JSON.stringify({}),
+    });
+    const body = (await res.json()) as any;
+    assert.equal(res.status, 200, JSON.stringify(body));
+    assert.equal(body.scanned, 2);
+    assert.equal(body.labeled, 1);
+    assert.equal(body.stillOpen, 0);
+    assert.equal(body.errors.length, 1);
+    assert.equal(body.errors[0].decisionId, option.decisionId);
+    assert.equal(body.errors[0].code, 'UNSUPPORTED_ASSET_CLASS');
+    // An unsupported decision must not cost a market-data fetch.
+    assert.deepEqual(fetched, ['MSFT']);
+  });
+});
+
+test('judge outcome maturation refuses a label on a different price basis', async () => {
+  const decision = buildPendingJudgeDecision('0'.repeat(64), 'AAPL');
+  const { journal } = buildJudgeLabelJournal({ decisions: [decision] });
+
+  await withCommitteeServer({
+    marketData: createCommitteeTestMarketDataService({
+      // 2:1 split between the decision (entry reference 100) and the series.
+      fetchYahooDataOverride: async () => buildJudgeLabelCandles([50, 51, 52, 53]),
+    }),
+    verifyToken: async () => ({ uid: 'committee_owner' }),
+    journal,
+    now: () => JUDGE_LABEL_OBSERVED_AT,
+  }, async (baseUrl) => {
+    const res = await fetch(`${baseUrl}/api/research/committee/decisions/outcomes/label-matured`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer valid-token' },
+      body: JSON.stringify({}),
+    });
+    const body = (await res.json()) as any;
+    assert.equal(res.status, 200, JSON.stringify(body));
+    assert.equal(body.labeled, 0);
+    assert.equal(body.stillOpen, 0);
+    assert.equal(body.errors.length, 1);
+    assert.equal(body.errors[0].code, 'PRICE_BASIS_MISMATCH');
+  });
+});
