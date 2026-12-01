@@ -298,25 +298,31 @@ export function createQuantValidationRouter(options: QuantValidationRouterOption
           review.governanceDisposition !== 'INCOMPLETE' &&
           review.candidate?.assetClass === 'STOCK');
 
-        const candidates: StockTripleBarrierCandidateInput[] = eligibleReviews.map((review) => ({
-          candidateId: review.reviewId,
-          assetClass: 'STOCK',
-          symbol: review.symbol,
-          signalTimestamp: review.candidate!.data.signalTimestamp,
-          signalDate: review.candidate!.data.signalDate,
-          direction: review.candidate!.data.direction,
-          entryReferencePrice: review.candidate!.data.entryReferencePrice,
-          stopPrice: review.candidate!.data.stopPrice,
-          atr: review.candidate!.data.atr,
-          ...(review.candidate!.data.tp1Price !== undefined ? { tp1Price: review.candidate!.data.tp1Price } : {}),
-          ...(review.candidate!.data.tp2Price !== undefined ? { tp2Price: review.candidate!.data.tp2Price } : {}),
-          ...(review.candidate!.data.confluenceScore !== undefined ? { confluenceScore: review.candidate!.data.confluenceScore } : {}),
-          ...(review.candidate!.data.ml4tScore !== undefined ? { ml4tScore: review.candidate!.data.ml4tScore } : {}),
-          ...(review.candidate!.data.macroSafety !== undefined ? { macroSafety: review.candidate!.data.macroSafety } : {}),
-          disposition: review.governanceDisposition as 'APPROVE' | 'REDUCE' | 'REJECT',
-          ...(review.judgeConfidence !== null ? { confidence: review.judgeConfidence } : {}),
-          sourceLabel: 'PERSISTED_COMMITTEE_REVIEW_JOURNAL',
-        }));
+        const candidates: StockTripleBarrierCandidateInput[] = [];
+        for (const review of eligibleReviews) {
+          const candidate = review.candidate;
+          if (!candidate || candidate.assetClass !== 'STOCK') continue;
+          const data = candidate.data;
+          candidates.push({
+            candidateId: review.reviewId,
+            assetClass: 'STOCK',
+            symbol: review.symbol,
+            signalTimestamp: data.signalTimestamp,
+            signalDate: data.signalDate,
+            direction: data.direction,
+            entryReferencePrice: data.entryReferencePrice,
+            stopPrice: data.stopPrice,
+            atr: data.atr,
+            ...(data.tp1Price !== undefined ? { tp1Price: data.tp1Price } : {}),
+            ...(data.tp2Price !== undefined ? { tp2Price: data.tp2Price } : {}),
+            ...(data.confluenceScore !== undefined ? { confluenceScore: data.confluenceScore } : {}),
+            ...(data.ml4tScore !== undefined ? { ml4tScore: data.ml4tScore } : {}),
+            ...(data.macroSafety !== undefined ? { macroSafety: data.macroSafety } : {}),
+            disposition: review.governanceDisposition as 'APPROVE' | 'REDUCE' | 'REJECT',
+            ...(review.judgeConfidence !== null ? { confidence: review.judgeConfidence } : {}),
+            sourceLabel: 'PERSISTED_COMMITTEE_REVIEW_JOURNAL',
+          });
+        }
 
         const uniqueSymbols = [...new Set(candidates.map((candidate) => candidate.symbol))];
         const fetchedSymbols = uniqueSymbols.slice(0, 12);
