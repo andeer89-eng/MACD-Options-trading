@@ -595,7 +595,6 @@ export function createCommitteeRouter(options: CommitteeRouterOptions): Router {
             ? upstreamError.code
             : 'GEMINI_UPSTREAM_ERROR',
           aiRequestUsage: adapters.getUsageSnapshot?.() ?? [],
-        aiResponseCache: adapters.getResponseCacheStats?.() ?? null,
           aiResponseCache: adapters.getResponseCacheStats?.() ?? null,
           executionEligible: false,
         });
@@ -653,6 +652,7 @@ export function createCommitteeRouter(options: CommitteeRouterOptions): Router {
         committee,
         judge,
         aiRequestUsage: adapters.getUsageSnapshot?.() ?? [],
+        aiResponseCache: adapters.getResponseCacheStats?.() ?? null,
       });
     } catch (err) {
       if (err instanceof AlpacaApiError) {
