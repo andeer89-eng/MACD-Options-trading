@@ -541,3 +541,189 @@ describe('authenticated bot decision journal read API', () => {
     });
   });
 });
+
+
+
+describe('authenticated counterfactual Shadow decision outcomes', () => {
+  const decisionAt = Date.parse('2026-01-05T21:00:00.000Z');
+  const exitAt = Date.parse('2026-01-06T21:00:00.000Z');
+  const observedAt = Date.parse('2026-02-01T21:00:00.000Z');
+  const digest = 'a'.repeat(64);
+  const decision = {
+    schemaVersion: '1.0.0',
+    decisionId: 'shadow-decision-1',
+    botId: 'STOCK_BOT',
+    assetClass: 'STOCK',
+    runId: 'shadow-run-1',
+    candidateId: 'shadow-candidate-1',
+    strategyId: 'SERVER_STOCK_SHADOW_V3',
+    symbol: 'AAPL',
+    createdAt: decisionAt,
+    recordedAt: decisionAt + 1,
+    decisionType: 'ENTRY_BLOCKED',
+    disposition: 'REJECT',
+    candidateSha256: digest,
+    outcomeContext: {
+      schemaVersion: '1.0.0',
+      assetClass: 'STOCK',
+      signalTimestamp: decisionAt - 60_000,
+      signalDate: '2026-01-05',
+      direction: 'long',
+      entryReferencePrice: 100,
+      stopPrice: 98,
+      atr: 2,
+      policyVersion: 'X1_fixed_v1',
+    },
+  };
+  const candles = [
+    {
+      timestamp: decisionAt - 86_400_000,
+      dateStr: '2026-01-04',
+      open: 100, high: 120, low: 80, close: 115, volume: 1_000_000,
+    },
+    {
+      timestamp: exitAt,
+      dateStr: '2026-01-06',
+      open: 100, high: 104.5, low: 99, close: 104, volume: 1_200_000,
+    },
+  ];
+
+  it('labels only matured STOCK Shadow decisions through a Firebase-authenticated read-only route', async () => {
+    const pendingCalls: Array<{ ownerId: string; options: unknown }> = [];
+    const labelCalls: Array<{ ownerId: string; decisionId: string; outcome: any }> = [];
+    const dataCalls: string[] = [];
+    const router = createPredictionCalibrationRouter({
+      projectId: 'test-project',
+      verifyToken: async token => {
+        assert.equal(token, 'valid-token');
+        return { uid: 'shadow_owner_1' };
+      },
+      now: () => observedAt,
+      marketData: {
+        fetchYahooData: async (symbol: string, timeframe?: string, range?: string, minCandles?: number) => {
+          dataCalls.push(symbol);
+          assert.equal(timeframe, '1d');
+          assert.equal(range, '1y');
+          assert.equal(minCandles, 30);
+          return candles as any;
+        },
+      },
+      journal: {
+        getPendingBotDecisionOutcomes: async (ownerId: string, options: unknown) => {
+          pendingCalls.push({ ownerId, options });
+          return {
+            integrity: { valid: true, headMatches: true, length: 1, headHash: digest },
+            total: 1, limit: 1, offset: 0, hasMore: false,
+            decisions: [decision],
+          };
+        },
+        labelBotDecisionOutcome: async (ownerId: string, decisionId: string, outcome: any) => {
+          labelCalls.push({ ownerId, decisionId, outcome });
+          return {
+            replayed: false,
+            event: { eventType: 'BOT_DECISION_OUTCOME_RECORDED', outcome },
+          };
+        },
+      } as any,
+    });
+    await withRoute(router, async baseUrl => {
+      const response = await fetch(baseUrl + '/api/research/bot-decisions/outcomes/label-matured', {
+        method: 'POST',
+        headers: { Authorization: 'Bearer valid-token', 'Content-Type': 'application/json' },
+        body: JSON.stringify({ limit: 10, offset: 0 }),
+      });
+      assert.equal(response.status, 200);
+      const body = await response.json() as any;
+      assert.equal(body.readOnly, true);
+      assert.equal(body.counterfactualOnly, true);
+      assert.equal(body.brokerSideEffects, false);
+      assert.equal(body.syntheticFillsCreated, false);
+      assert.equal(body.scanned, 1);
+      assert.equal(body.labeled, 1);
+      assert.equal(body.labeledDecisions[0].outcome.counterfactual, true);
+      assert.equal(body.labeledDecisions[0].outcome.disposition, 'REJECT');
+      assert.equal(body.labeledDecisions[0].outcome.exitPrice, 104);
+      assert.deepEqual(pendingCalls, [{ ownerId: 'shadow_owner_1', options: { limit: 10, offset: 0 } }]);
+      assert.deepEqual(dataCalls, ['AAPL']);
+      assert.equal(labelCalls.length, 1);
+      assert.equal(labelCalls[0].ownerId, 'shadow_owner_1');
+      assert.equal(labelCalls[0].decisionId, decision.decisionId);
+      assert.equal(labelCalls[0].outcome.labelSource, 'SHADOW_TRIPLE_BARRIER_COUNTERFACTUAL_V1');
+      assert.equal(response.headers.get('cache-control'), 'no-store');
+      assert.equal(response.headers.get('vary'), 'Authorization');
+    });
+  });
+
+  it('rejects unauthenticated, malformed and oversized labeling requests before data or journal access', async () => {
+    let calls = 0;
+    const router = createPredictionCalibrationRouter({
+      projectId: 'test-project',
+      verifyToken: async () => ({ uid: 'shadow_owner_2' }),
+      marketData: { fetchYahooData: async () => { calls++; return candles as any; } },
+      journal: {
+        getPendingBotDecisionOutcomes: async () => { calls++; return { decisions: [], total: 0 }; },
+        labelBotDecisionOutcome: async () => { calls++; throw new Error('not used'); },
+      } as any,
+    });
+    await withRoute(router, async baseUrl => {
+      const missing = await fetch(baseUrl + '/api/research/bot-decisions/outcomes/label-matured', { method: 'POST' });
+      assert.equal(missing.status, 401);
+      for (const body of [
+        { limit: 0 },
+        { limit: 101 },
+        { offset: -1 },
+        { ownerId: 'attacker' },
+      ]) {
+        const response = await fetch(baseUrl + '/api/research/bot-decisions/outcomes/label-matured', {
+          method: 'POST',
+          headers: { Authorization: 'Bearer valid-token', 'Content-Type': 'application/json' },
+          body: JSON.stringify(body),
+        });
+        assert.equal(response.status, 400);
+      }
+      assert.equal(calls, 0);
+    });
+  });
+
+  it('requires configured historical data and exposes owner-scoped immutable counterfactual reads', async () => {
+    const unavailable = createPredictionCalibrationRouter({
+      projectId: 'test-project',
+      verifyToken: async () => ({ uid: 'shadow_owner_3' }),
+      journal: { getPendingBotDecisionOutcomes: async () => ({ decisions: [], total: 0 }) } as any,
+    });
+    await withRoute(unavailable, async baseUrl => {
+      const response = await fetch(baseUrl + '/api/research/bot-decisions/outcomes/label-matured', {
+        method: 'POST',
+        headers: { Authorization: 'Bearer valid-token', 'Content-Type': 'application/json' },
+        body: JSON.stringify({ limit: 1 }),
+      });
+      assert.equal(response.status, 503);
+    });
+
+    const getRouter = createPredictionCalibrationRouter({
+      projectId: 'test-project',
+      verifyToken: async () => ({ uid: 'shadow_owner_4' }),
+      journal: {
+        getBotDecisionOutcomes: async (ownerId: string) => ({
+          integrity: { valid: true, headMatches: true, length: 2, headHash: digest },
+          total: 1, limit: 50, offset: 0, hasMore: false,
+          outcomes: [{ decisionId: 'shadow-decision-1', counterfactual: true }],
+          ownerId,
+        }),
+      } as any,
+    });
+    await withRoute(getRouter, async baseUrl => {
+      const missing = await fetch(baseUrl + '/api/research/bot-decision-outcomes');
+      assert.equal(missing.status, 401);
+      const response = await fetch(baseUrl + '/api/research/bot-decision-outcomes?ownerId=attacker', {
+        headers: { Authorization: 'Bearer valid-token' },
+      });
+      assert.equal(response.status, 200);
+      const body = await response.json() as any;
+      assert.equal(body.readOnly, true);
+      assert.equal(body.counterfactualOnly, true);
+      assert.equal(body.brokerExecutionIncluded, false);
+      assert.equal(body.outcomes[0].decisionId, 'shadow-decision-1');
+    });
+  });
+});
