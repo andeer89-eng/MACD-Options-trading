@@ -364,16 +364,38 @@ test('POST /api/research/committee builds verified Evidence Pack and runs 4-agen
     },
   });
 
+  const storedReviews: Array<{ ownerId: string; input: any }> = [];
+  const reviewJournal = {
+    recordCommitteeReview: async (ownerId: string, input: any) => {
+      storedReviews.push({ ownerId, input });
+      return { event: { review: { ...input } }, replayed: false };
+    },
+    getCommitteeReviews: async (ownerId: string, options: any = {}) => ({
+      integrity: { valid: true, headMatches: true, length: storedReviews.length, headHash: 'a'.repeat(64), brokenAtSequence: null },
+      total: storedReviews.filter((item) => item.ownerId === ownerId).length,
+      limit: options.limit ?? 50,
+      offset: options.offset ?? 0,
+      hasMore: false,
+      reviews: storedReviews.filter((item) => item.ownerId === ownerId).map((item) => item.input),
+      readOnly: true,
+    }),
+  };
+
   await withCommitteeServer(
     {
       marketData,
       adaptersFactoryOverride: () => adapter,
+      reviewJournal: reviewJournal as any,
+      verifyToken: async (token) => {
+        assert.equal(token, 'valid-token');
+        return { uid: 'committee_owner_1' };
+      },
       now: () => fixedNow,
     },
     async (baseUrl) => {
       const res = await fetch(`${baseUrl}/api/research/committee`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer valid-token' },
         body: JSON.stringify({ symbol: 'AAPL', direction: 'BULLISH' }),
       });
       assert.equal(res.status, 200);
@@ -400,6 +422,25 @@ test('POST /api/research/committee builds verified Evidence Pack and runs 4-agen
       assert.equal(body.judge.assessment.conflictDetected, true);
       assert.equal(body.judge.riskMultiplierCeiling, 0.6);
       assert.equal(body.judge.executionEligible, false);
+      assert.equal(body.journal.status, 'JOURNALED');
+      assert.equal(body.journal.reason, null);
+      assert.equal(storedReviews.length, 1);
+      assert.equal(storedReviews[0].ownerId, 'committee_owner_1');
+      assert.equal(storedReviews[0].input.assetClass, 'STOCK');
+      assert.equal(storedReviews[0].input.committeeAssessmentsReceived, 4);
+      assert.equal(storedReviews[0].input.governanceDisposition, 'REDUCE');
+      assert.equal(storedReviews[0].input.candidate.assetClass, 'STOCK');
+
+      const listed = await fetch(`${baseUrl}/api/research/committee/reviews?assetClass=STOCK&ownerId=attacker`, {
+        headers: { Authorization: 'Bearer valid-token' },
+      });
+      assert.equal(listed.status, 200);
+      const listedBody = await listed.json() as any;
+      assert.equal(listedBody.readOnly, true);
+      assert.equal(listedBody.reviews.length, 1);
+      assert.equal(listedBody.reviews[0].reviewId, body.journal.reviewId);
+      assert.equal(listed.headers.get('cache-control'), 'no-store');
+      assert.equal(listed.headers.get('vary'), 'Authorization');
     },
   );
 });
