@@ -1,10 +1,10 @@
 # Plan de dezvoltare a platformei — MACD Options Trading
 
-> **Status:** referință tehnică aprobată (revizia v3 — Sprint 1 & Sprint 2 implementate; Paper Rehearsal încă blocat)  
+> **Status:** referință tehnică aprobată (revizia v3.1 — Sprint 1 & Sprint 2 implementate; P2.2 AI request governance în PR #151; Paper Rehearsal încă blocat)  
 > **Data evaluării:** 1 decembrie 2026  
 > **Repository evaluat:** `andeer89-eng/MACD-Options-trading`  
 > **Branch:** `main`  
-> **Bază de cod inspectată:** `main` HEAD `75ba5e374e08faa38c0778ccad3d3f4d2ea224c3`; SEC XBRL integrat prin PR #149; CI verificat pe commitul `8912dbe820e4b7d8a4cf8d424011182ccaddb755`  
+> **Bază de cod inspectată:** `main` HEAD `8dcb5696999b7f913c3afdcf909fb39e6b51d0b5`; PR #151 head `975d306cf348db0a401c13ccc093aaa0f94b1430`; SEC XBRL integrat prin PR #149  
 > **Domeniu:** Stock Bot, Options Bot, OPRA Forward Recorder, backtesting, AI committee, cross-bot risk, Triple Barrier, accounting și operațiuni
 
 ---
@@ -15,13 +15,14 @@ Această secțiune este snapshot-ul operațional al roadmap-ului, verificat în 
 
 ### Dovezi CI verificate
 
-Pe commitul `8912dbe820e4b7d8a4cf8d424011182ccaddb755` (head-ul corectat al PR #149, înainte de merge și de eliminarea ultimei dubluri Committee) au trecut:
-- `npm test`: **780/780** teste;
+Pe PR #151 head `975d306cf348db0a401c13ccc093aaa0f94b1430` au trecut:
+- suita Node/unit/server: **778/778** teste;
+- suita Python din workflow-ul P0: **8/8** teste;
 - Options Accounting Validation: PASS;
 - P1.4 Portfolio Risk Validation: PASS;
 - P0 Validation: PASS, inclusiv Firestore Emulator, TypeScript validation și Production build.
 
-PR #149 — SEC Company Facts numeric și point-in-time — a fost integrat în `main` prin commitul `75ba5e374e08faa38c0778ccad3d3f4d2ea224c3`. Cleanup-ul final al vechiului Committee este livrat pe branch-ul acestei revizii și trebuie să treacă propriul CI înainte de merge.
+PR #149 — SEC Company Facts numeric și point-in-time — este integrat în `main` prin commitul `75ba5e374e08faa38c0778ccad3d3f4d2ea224c3`. PR #150 a eliminat implementarea/testul Committee legacy și a integrat Revizia v3 în `main` prin commitul `8dcb5696999b7f913c3afdcf909fb39e6b51d0b5`. PR #151 adaugă P2.2 AI request governance; statusul de mai sus este validat pe branch, iar merge-ul se face numai după CI verde.
 
 > CI-ul dovedește comportamentul testat în fixtures și emulator. Nu certifică OPRA entitlement, volum suficient de date acumulate, sincronizarea unui cont Alpaca Paper sau Paper Rehearsal pe un cont real.
 
@@ -31,7 +32,7 @@ PR #149 — SEC Company Facts numeric și point-in-time — a fost integrat în 
 |---|---|---|
 | OPRA Forward Snapshot Recorder | `server/services/opraSnapshotRecorder.ts`, `opraDataQualityAudit.ts`, `server/routes/opraSnapshots.ts`; sloturi NY, univers inițial, DTE/moneyness, batching, SHA-256 și carantină `indicative` | Existența recorder-ului nu demonstrează încă 60–90 de zile de istoric și nici o arhivă tick/NBBO continuă |
 | Backtest ↔ Shadow Parity | `src/utils/stockCandidateEvaluation.ts`, testele sale și integrarea în fluxurile STOCK | Paritatea contractuală este testată; robustețea statistică pe suficiente regimuri și eșantioane OOS trebuie acumulată și raportată |
-| Committee Consolidation | `multiAgentCommittee.ts` deține model, prompt version, limitations și evaluările tipizate | `aiInvestmentCommittee.ts` a rămas în repository fără apeluri active; Revizia v3 îl elimină împreună cu testul duplicat, păstrând testele canonice |
+| Committee Consolidation | `multiAgentCommittee.ts` deține model, prompt version, limitations și evaluările tipizate | `aiInvestmentCommittee.ts` și testul legacy au fost eliminate prin PR #150; singurul orchestrator activ este cel canonic |
 | Committee OPTION (P1.5) | `committee.ts`, `multiAssetEvidencePack.ts`, `multiAgentCommittee.ts`, `independentJudge.ts` și `geminiCommitteeAdapter.ts` validează contractul OPTION și `optionReview` | Committee este research-only (`executionEligible: false`); nu acordă drept de execuție |
 | Cross-Bot Portfolio Risk | `portfolioRiskEngine.ts` + `crossBotStressSuite.ts`: expunere delta agregată, fallback conservator la delta indisponibilă/stale și scenariu Gamma la șoc `-10%` | Stress fixtures nu substituie testarea pe poziții reale Paper și cotații sincronizate la momentul evaluării |
 
@@ -58,6 +59,15 @@ PR #149 a introdus `server/services/secCompanyFacts.ts` și integrarea în `mark
 - proveniență și digest SHA-256 atașate Evidence Pack-ului STOCK.
 
 Testele CI folosesc fixture-uri SEC deterministe. Nu a fost declarată o certificare end-to-end asupra tuturor răspunsurilor live SEC sau a tuturor taxonomiilor custom ale emitenților.
+
+### P2.2 — AI Request Governance (PR #151, CI PASS)
+
+- Governor per proces Node, comun pentru toate rolurile Committee și Independent Judge.
+- Default: maximum 2 apeluri active, coadă limitată la 8, plafon sliding-window de 12 request-uri/minut/proces, timeout 25 s/request și deadline 90 s pentru ciclul Committee + Judge; valorile sunt configurabile în limite stricte prin env.
+- Queue saturation produce 429, iar timeout/deadline produce 504 și fail-closed.
+- Un request timed-out își păstrează slotul până la terminarea efectivă a promise-ului upstream; nu se ascunde o cerere încă activă prin `Promise.race`.
+- Usage telemetry bounded per ciclu: model, prompt version, rol, tip, status, queue wait, durată, error code și token counts dacă SDK le expune. Prompturile și răspunsurile nu sunt persistate.
+- Limite rămase: limitator per proces (nu distribuit între replici), cache per pack/model/prompt/schema încă neimplementat, triage determinist top 1–3 încă neimplementat și fără cost monetar calculat în lipsa usage/pricing verificabil.
 
 ### Paper Rehearsal — încă blocat
 
@@ -122,7 +132,7 @@ Tabelul diferențiază implementarea prezentă de funcționalitatea care trebuie
 | Option shadow | Strategie server-side V2/V3, date OCC/OPRA, quote gates, risk checks, snapshot și replay; scope-ul automatizat curent este short PUT | **Implementat parțial ca univers de strategii** |
 | Evidence Pack | \`multiAssetEvidencePack.ts\` diferențiază STOCK și OPTION, păstrează proveniența și calculează SHA-256 | **Implementat** |
 | AI Committee | \`multiAgentCommittee.ts\` definește STRATEGIST/BULL/BEAR/RISK și reguli fail-closed | **Implementat ca nucleu research** |
-| Al doilea Committee | `aiInvestmentCommittee.ts` a fost un contract legacy neapelat; Revizia v3 elimină serviciul și testul duplicat | **Eliminat în branch-ul Revizia v3; canonical `multiAgentCommittee.ts` păstrat** |
+| Al doilea Committee | `aiInvestmentCommittee.ts` și testul legacy au fost eliminați prin PR #150; singurul orchestrator activ este `multiAgentCommittee.ts` | **Eliminat din `main`** |
 | Independent Judge | \`independentJudge.ts\` verifică pack-ul, rolurile, sursele și riscul; are reguli distincte STOCK/OPTION | **Nucleu implementat** |
 | Ruta Committee | `server/routes/committee.ts` construiește Evidence Pack STOCK sau OPTION pe contractul canonic | **Implementat; research-only** |
 | Gemini Judge | `geminiCommitteeAdapter.ts` folosește schema STOCK/OPTION separată și construiește `optionReview` verificat de `independentJudge.ts` | **Implementat; research-only** |
@@ -178,7 +188,7 @@ Acestea sunt infrastructură activă și nu trebuie rescrise doar pentru a semă
 
 **G. Options Volatility Surface & Historical Backtest — încă deschise.** Chain analytics și Greeks snapshot nu formează o suprafață IV istorică densă, iar capturile 2–3/zi nu oferă încă un fill model multi-leg suficient de realist. P1.1/P1.2 se construiesc incremental, cu limite de calitate explicite.
 
-**H. AI resource governance — încă deschisă.** `multiAgentCommittee.ts` lansează cele patru roluri în paralel, iar Gemini adapter nu are încă un governor comun de concurență/deadline/cost. Înainte de specialiști sau extinderea automată a volumului trebuie introdus un request budget fail-closed și triage determinist pentru a limita apelurile complete la top 1–3 candidați sau la audit la cerere.
+**H. AI resource governance — implementată parțial prin PR #151.** `geminiRequestGovernor.ts` impune în fiecare proces Node maximum 2 apeluri active, coadă bounded de 8, timeout de 25 s/request și deadline de 90 s pentru ciclul Committee + Judge. Queue saturation produce 429, iar timeout/deadline produce 504 și fail-closed. Slotul de concurență rămâne ocupat până când request-ul upstream se termină efectiv, chiar dacă apelantul a primit timeout. Telemetria păstrează model, prompt version, rol, tip, status, queue wait, durată, error code și token counts numai când SDK-ul le expune; prompturile și răspunsurile nu sunt persistate. Limite rămase: governor-ul este per proces, nu distribuit între replici; cache-ul legat de pack/schema și triage determinist top 1–3 nu sunt încă implementate; costul monetar nu este inventat când providerul nu îl expune.
 
 **I. Dovezile din cod nu înlocuiesc dovezile operaționale.** Gate-ul `PAPER_RELEASE` rămâne blocat până la o repetiție controlată, autorizată, pe contul Alpaca Paper și Firestore reale, cu account fingerprint, fills/activities reconciliate și reviewer independent. Nici CI, nici un browser check, nici un raport read-only nu înlocuiește cele opt scenarii Paper.
 
@@ -1036,15 +1046,14 @@ Ordinea este intenționată: întâi corectitudine și control, apoi capabilită
 
 Următoarele work packages sunt ordonate după dependențe și riscul pe care îl reduc. Nu se pornește un task care cere date/credențiale indisponibile doar pentru a produce un status aparent complet.
 
-### PR următor — AI Request Governance (P2.2)
+### PR #151 — AI Request Governance (P2.2; branch validation PASS)
 
-1. Introducem un governor comun pentru toate cele patru roluri și Judge: concurrency cap per proces, queue bounded, deadline per request și deadline total pentru Committee.
-2. Un timeout sau queue overflow produce `INCOMPLETE`/`VETO`, niciodată APPROVE implicit.
-3. Request-ul upstream care a depășit deadline-ul își păstrează slotul de concurență până la terminarea efectivă, pentru a nu suprasubscrie provider-ul prin timeout-uri repetate.
-4. Adăugăm un usage ledger pentru model, prompt version, rol, latency, token usage (unde providerul îl expune), estimated cost și error code; nu inventăm token/cost când lipsesc.
-5. Cache-ul se leagă de `packSha256 + model + promptVersion + role + schemaVersion`; pack diferit înseamnă rezultat diferit.
-6. Committee complet se execută numai după triage determinist și doar pentru top 1–3 candidați sau la cerere explicită. Nu adăugăm un apel LLM separat de triage.
-7. Testăm timeout, flood concurent, queue saturation, invalid output, provider quota și reuse cache fără a relaxa niciun risk gate.
+1. Governor comun per proces pentru toate cele patru roluri și Judge: maximum 2 apeluri active, coadă limitată la 8, 12 request-uri/minut într-o fereastră glisantă, timeout de 25 s/apel și deadline total de 90 s.
+2. Queue full produce HTTP 429; timeout per request sau deadline comun produce HTTP 504. Committee nu avansează la Judge dacă rolurile nu trec schema/validarea.
+3. Slotul de concurență nu se eliberează la timeout-ul wrapper-ului, ci doar când promise-ul upstream se termină efectiv; apelurile lente nu sunt înlocuite prin retry ascuns.
+4. Usage ledger bounded per proces: model, prompt version, rol, request kind, status, queue wait, duration, error code și token counts doar dacă sunt furnizate de SDK. Promptul și response body nu sunt salvate.
+5. Limitări rămase: semaphore-ul nu este distribuit între mai multe replici; cache-ul `packSha256 + model + promptVersion + role + schemaVersion` și triage-ul determinist top 1–3 rămân work packages ulterioare; estimated cost nu este raportat fără tarif și usage măsurabil.
+6. Testele acoperă concurrency ceiling, RPM sliding-window, queue saturation, timeout, deadline comun, late upstream settlement și provider error. CI-ul pentru head-ul anterior PR #151 a trecut cu 778/778 Node tests și 8/8 Python tests; noul test RPM va fi reconfirmat pe head-ul final, împreună cu P0/Options/P1.4, TypeScript și production build.
 
 ### P1.1/P1.2 — Options data maturity și simulare
 
