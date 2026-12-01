@@ -1651,7 +1651,7 @@ export function selectAlpacaEquityCandidates(
       asOf: asOfIso,
     });
     const outcomeFields = Number.isFinite(Number(item.evaluatedBarTimestamp)) &&
-      typeof item.evaluatedBarDate === 'string' && /^\\d{4}-\\d{2}-\\d{2}$/.test(item.evaluatedBarDate)
+      typeof item.evaluatedBarDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(item.evaluatedBarDate)
       ? {
           signalTimestamp: Number(item.evaluatedBarTimestamp),
           signalDate: item.evaluatedBarDate,
