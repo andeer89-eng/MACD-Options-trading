@@ -20,7 +20,6 @@ import { selectClosedValidDailyCandles } from '../services/stockBotShadowStrateg
 import { evaluateCandidate360Confluence } from '../../src/utils/confluenceScoringEngine.ts';
 import { summarizeCboeOptionsChain } from '../../src/utils/cboeOptionsEngine.ts';
 import { SP500_UNIVERSE } from '../../src/data/sp500Universe.ts';
-import type { Candle } from '../../src/utils/trullasStrategy.ts';
 import { buildCommitteeJudgeDecisionSnapshot } from '../services/committeeJudgeDecisionCapture.ts';
 import {
   createFirebaseIdTokenVerifier,
@@ -126,7 +125,7 @@ export function createCommitteeRouter(options: CommitteeRouterOptions): Router {
     let ownerId: string | null = null;
     const authorization = req.header('authorization') || '';
     if (authorization) {
-      const match = /^Bearer\\s+([^\\s]+)$/i.exec(authorization);
+      const match = /^Bearer\s+([^\s]+)$/i.exec(authorization);
       if (!match) {
         res.status(401).json({ error: 'Invalid Firebase bearer token.' });
         return;
@@ -323,7 +322,6 @@ export function createCommitteeRouter(options: CommitteeRouterOptions): Router {
                 Number.isFinite(Number(c.low)),
             );
 
-      stockClosedCandlesForAttribution = closedCandles;
       if (validCandles.length < 30) {
         res.status(422).json({
           error: `Date OHLCV insuficiente pentru ${targetSymbol} (${validCandles.length} bare valide; minim 30 necesare).`,
@@ -406,7 +404,6 @@ export function createCommitteeRouter(options: CommitteeRouterOptions): Router {
       }
 
       let packResult: ReturnType<typeof buildMultiAssetEvidencePack>;
-      let stockClosedCandlesForAttribution: Candle[] = [];
       let optionFeedUsed: 'opra' | 'indicative' | null = null;
 
       if (assetClass === 'OPTION' && parsedOcc) {
