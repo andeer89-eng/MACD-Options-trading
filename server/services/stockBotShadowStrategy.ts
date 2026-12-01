@@ -227,6 +227,18 @@ export function createStockBotShadowStrategy(deps: StockBotShadowDependencies) {
     );
 
     const ordersToPlace = risk.allowNewEntries ? candidates.ordersToPlace : [];
+    const globallyBlockedCandidates = risk.allowNewEntries ? [] : candidates.ordersToPlace.map((candidate) => ({
+      symbol: candidate.symbol,
+      sector: candidate.sector,
+      setupType: candidate.setupType,
+      signalTimestamp: candidate.signalTimestamp,
+      signalDate: candidate.signalDate,
+      signalPrice: candidate.signalPrice,
+      stopLoss: candidate.stopLoss,
+      atr14: candidate.atr14,
+      reasons: risk.reasons.length > 0 ? risk.reasons : ['GLOBAL_PORTFOLIO_RISK_BLOCKED'],
+    }));
+    const skippedByRiskGates = [...candidates.skippedByRiskGates, ...globallyBlockedCandidates];
     const reversalRequests = risk.allowNewEntries ? candidates.reversalRequests : [];
     throwIfAborted();
     const completedAt = now();
@@ -296,7 +308,7 @@ export function createStockBotShadowStrategy(deps: StockBotShadowDependencies) {
         ordersToPlace,
         positionsToClose: candidates.positionsToClose,
         reversalRequests,
-        skippedByRiskGates: candidates.skippedByRiskGates,
+        skippedByRiskGates,
       },
       execution: {
         ordersSubmitted: 0,
