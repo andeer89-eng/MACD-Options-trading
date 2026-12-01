@@ -346,7 +346,7 @@ function validateBotDecisionOutcome(
 
 function validEvidenceRefs(refs: unknown, sourceCount: number, allowEmpty = false): refs is string[] {
   return Array.isArray(refs) && (allowEmpty || refs.length > 0) && refs.length <= 50 &&
-    refs.every(ref => typeof ref === 'string' && /^source:\\d+$/.test(ref) &&
+    refs.every(ref => typeof ref === 'string' && /^source:\d+$/.test(ref) &&
       Number(ref.slice(7)) < sourceCount);
 }
 
@@ -362,14 +362,14 @@ function validateCommitteeJudgeDecision(
   const context = input?.outcomeContext;
   const judge = input?.judge;
   const optionContract = input?.assetClass === 'OPTION' && typeof input.contractId === 'string'
-    ? input.contractId.match(/^([A-Z0-9]{1,6})\\d{6}[CP]\\d{8}$/)
+    ? input.contractId.match(/^([A-Z0-9]{1,6})\d{6}[CP]\d{8}$/)
     : null;
   const validContext = context === undefined || (
     context.schemaVersion === '1.0.0' && context.assetClass === 'STOCK' &&
     input.assetClass === 'STOCK' &&
     Number.isSafeInteger(context.signalTimestamp) && context.signalTimestamp > 0 &&
     context.signalTimestamp <= input.createdAt &&
-    /^\\d{4}-\\d{2}-\\d{2}$/.test(context.signalDate) &&
+    /^\d{4}-\d{2}-\d{2}$/.test(context.signalDate) &&
     ['long', 'short'].includes(context.direction) &&
     finite(context.entryReferencePrice) && context.entryReferencePrice > 0 &&
     finite(context.stopPrice) && context.stopPrice > 0 &&
@@ -426,7 +426,7 @@ function validateCommitteeJudgeDecision(
         !['APPROVE', 'REDUCE', 'REJECT'].includes(judge.disposition) ||
         !finite(judge.riskMultiplier) || judge.riskMultiplier < 0 || judge.riskMultiplier > 1 ||
         (judge.disposition === 'REJECT' && judge.riskMultiplier !== 0) ||
-        (judge.disposition === 'REDUCE' && !(judge.riskMultiplier < input.committeeRiskMultiplierCeiling)) ||
+        (judge.disposition === 'REDUCE' && judge.riskMultiplier > input.committeeRiskMultiplierCeiling) ||
         (judge.confidence !== null && (!finite(judge.confidence) || judge.confidence < 0 || judge.confidence > 1)) ||
         (judge.summary !== null && (!text(judge.summary) || judge.summary.length > 4000)) ||
         (judge.evidenceCompleteness !== null && !['COMPLETE', 'PARTIAL', 'INSUFFICIENT'].includes(judge.evidenceCompleteness)) ||
