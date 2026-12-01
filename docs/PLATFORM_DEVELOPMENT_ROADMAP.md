@@ -1,10 +1,10 @@
 # Plan de dezvoltare a platformei — MACD Options Trading
 
-> **Status:** referință tehnică aprobată (revizia v3.2 — Sprint 1 & Sprint 2 implementate; P2.2 governance și cache de răspuns în PR #152; Paper Rehearsal încă blocat)  
+> **Status:** referință tehnică aprobată (revizia v3.2 — Sprint 1 & Sprint 2 implementate; P2.2 governance și cache de răspuns în PR #154; Paper Rehearsal încă blocat)  
 > **Data evaluării:** 1 decembrie 2026  
 > **Repository evaluat:** `andeer89-eng/MACD-Options-trading`  
 > **Branch:** `main`  
-> **Bază de cod inspectată:** `main` HEAD `e6a5867a9d4a2e114fed4c86711997b48c51af2b`; PR #151 merge commit `e6a5867a9d4a2e114fed4c86711997b48c51af2b`; PR #152 branch `feat/gemini-committee-response-cache`  
+> **Bază de cod inspectată:** `main` HEAD `e6a5867a9d4a2e114fed4c86711997b48c51af2b`; PR #151 merge commit `e6a5867a9d4a2e114fed4c86711997b48c51af2b`; PR #154 branch `feat/gemini-committee-response-cache`  
 > **Domeniu:** Stock Bot, Options Bot, OPRA Forward Recorder, backtesting, AI committee, cross-bot risk, Triple Barrier, accounting și operațiuni
 
 ---
@@ -22,7 +22,7 @@ Pe PR #151 head `975d306cf348db0a401c13ccc093aaa0f94b1430` au trecut:
 - P1.4 Portfolio Risk Validation: PASS;
 - P0 Validation: PASS, inclusiv Firestore Emulator, TypeScript validation și Production build.
 
-PR #149 — SEC Company Facts numeric și point-in-time — este integrat în `main` prin commitul `75ba5e374e08faa38c0778ccad3d3f4d2ea224c3`. PR #150 a eliminat implementarea/testul Committee legacy și a integrat Revizia v3 în `main` prin commitul `8dcb5696999b7f913c3afdcf909fb39e6b51d0b5`. PR #151 — AI request governance — este integrat în `main` prin merge commitul `e6a5867a9d4a2e114fed4c86711997b48c51af2b`. PR #152 adaugă cache-ul bounded de răspunsuri Gemini; CI-ul și integrarea în `main` rămân de confirmat.
+PR #149 — SEC Company Facts numeric și point-in-time — este integrat în `main` prin commitul `75ba5e374e08faa38c0778ccad3d3f4d2ea224c3`. PR #150 a eliminat implementarea/testul Committee legacy și a integrat Revizia v3 în `main` prin commitul `8dcb5696999b7f913c3afdcf909fb39e6b51d0b5`. PR #151 — AI request governance — este integrat în `main` prin merge commitul `e6a5867a9d4a2e114fed4c86711997b48c51af2b`. PR #154 adaugă cache-ul bounded de răspunsuri Gemini; CI-ul și integrarea în `main` rămân de confirmat.
 
 > CI-ul dovedește comportamentul testat în fixtures și emulator. Nu certifică OPRA entitlement, volum suficient de date acumulate, sincronizarea unui cont Alpaca Paper sau Paper Rehearsal pe un cont real.
 
@@ -68,7 +68,7 @@ Testele CI folosesc fixture-uri SEC deterministe. Nu a fost declarată o certifi
 - Un request timed-out își păstrează slotul până la terminarea efectivă a promise-ului upstream; nu se ascunde o cerere încă activă prin `Promise.race`.
 - Usage telemetry bounded per ciclu: model, prompt version, rol, tip, status, queue wait, durată, error code și token counts dacă SDK le expune. Prompturile și răspunsurile nu sunt persistate.
 - Cache de răspuns implementat în `server/services/geminiCommitteeResponseCache.ts`: bounded LRU/TTL per proces, coalescing pentru același request în zbor, cheie SHA-256 care include `packSha256 + model + promptVersion + role + schemaVersion + requestDigest`; digest-ul acoperă system instruction, prompt și response schema. Se cache-uiesc numai răspunsuri JSON care trec validarea locală și referințele de sursă permise. Pentru STOCK TTL default este 120 s; pentru OPTION TTL default este 15 s și este plafonat la timpul rămas din fereastra de 30 s a quote-ului. Datele cache sunt memory-only și nu sunt scrise în Firestore. Judge key include evaluările Committee, fără timestamp-ul de transport `generatedAt`; o schimbare a conținutului evaluărilor invalidează cheia.
-- Limite rămase: request governor și cache-ul sunt per proces (nu distribuite între replici), triage determinist top 1–3 încă neimplementat și costul monetar nu este calculat în lipsa unui tarif și usage verificabil. PR #152 trebuie să treacă CI complet înainte de a fi declarat finalizat.
+- Limite rămase: request governor și cache-ul sunt per proces (nu distribuite între replici), triage determinist top 1–3 încă neimplementat și costul monetar nu este calculat în lipsa unui tarif și usage verificabil. PR #154 trebuie să treacă CI complet înainte de a fi declarat finalizat.
 
 ### Paper Rehearsal — încă blocat
 
@@ -1053,8 +1053,8 @@ Următoarele work packages sunt ordonate după dependențe și riscul pe care î
 2. Queue full produce HTTP 429; timeout per request sau deadline comun produce HTTP 504. Committee nu avansează la Judge dacă rolurile nu trec schema/validarea.
 3. Slotul de concurență nu se eliberează la timeout-ul wrapper-ului, ci doar când promise-ul upstream se termină efectiv; apelurile lente nu sunt înlocuite prin retry ascuns.
 4. Usage ledger bounded per proces: model, prompt version, rol, request kind, status, queue wait, duration, error code și token counts doar dacă sunt furnizate de SDK. Promptul și response body nu sunt salvate.
-5. Cache-ul bounded pentru aceeași identitate de request a fost adăugat în PR #152 (branch, CI în curs): cache key include `packSha256 + model + promptVersion + role + schemaVersion + requestDigest`; request digest acoperă exact system instruction, prompt și response schema. Răspunsurile Agent/Judge sunt revalidate înainte de scriere; cache-ul OPTION expiră cel târziu odată cu fereastra de quote fresh de 30 s. Cache-ul este memory-only, LRU bounded și coalescează miss-urile simultane pentru aceeași cheie. Rămân: governor/cache distribuite între replici, triage determinist top 1–3 și estimated cost până există pricing + usage măsurabil.
-6. Testele PR #151 acoperă concurrency ceiling, RPM sliding-window, queue saturation, timeout, deadline comun, late upstream settlement și provider error; CI-ul PR #151 a trecut cu 778/778 Node tests și 8/8 Python tests. PR #152 adaugă teste pentru identitatea cheii, canonical request digest, TTL, LRU eviction, defensive cloning, concurrent miss coalescing, răspunsuri malformate necache-uite și invalidarea Judge la schimbarea evaluărilor Committee; rezultatul CI pentru acest branch se consemnează numai după finalizarea workflow-urilor.
+5. Cache-ul bounded pentru aceeași identitate de request a fost adăugat în PR #154 (branch, CI în curs): cache key include `packSha256 + model + promptVersion + role + schemaVersion + requestDigest`; request digest acoperă exact system instruction, prompt și response schema. Răspunsurile Agent/Judge sunt revalidate înainte de scriere; cache-ul OPTION expiră cel târziu odată cu fereastra de quote fresh de 30 s. Cache-ul este memory-only, LRU bounded și coalescează miss-urile simultane pentru aceeași cheie. Rămân: governor/cache distribuite între replici, triage determinist top 1–3 și estimated cost până există pricing + usage măsurabil.
+6. Testele PR #151 acoperă concurrency ceiling, RPM sliding-window, queue saturation, timeout, deadline comun, late upstream settlement și provider error; CI-ul PR #151 a trecut cu 778/778 Node tests și 8/8 Python tests. PR #154 adaugă teste pentru identitatea cheii, canonical request digest, TTL, LRU eviction, defensive cloning, concurrent miss coalescing, răspunsuri malformate necache-uite și invalidarea Judge la schimbarea evaluărilor Committee; rezultatul CI pentru acest branch se consemnează numai după finalizarea workflow-urilor.
 
 ### P1.1/P1.2 — Options data maturity și simulare
 
