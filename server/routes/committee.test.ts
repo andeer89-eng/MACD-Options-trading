@@ -5,11 +5,26 @@ import type { AddressInfo } from 'node:net';
 import { createMarketDataService } from '../services/marketData.ts';
 import { AlpacaApiError } from '../services/alpaca.ts';
 import { createGeminiCommitteeAdapters } from '../services/geminiCommitteeAdapter.ts';
+import { GeminiRequestGovernor } from '../services/geminiRequestGovernor.ts';
 import {
   createCommitteeRouter,
   type CommitteeAlpacaDependency,
 } from './committee.ts';
 import { COMMITTEE_PROMPT_VERSION } from '../services/multiAgentCommittee.ts';
+
+function createTestGeminiCommitteeAdapters(
+  options: Parameters<typeof createGeminiCommitteeAdapters>[0] = {},
+) {
+  return createGeminiCommitteeAdapters({
+    ...options,
+    requestGovernor: new GeminiRequestGovernor({
+      maxConcurrent: 2,
+      maxQueue: 8,
+      maxRequestsPerMinute: 600,
+      requestTimeoutMs: 5_000,
+    }),
+  });
+}
 
 function buildValidCandles(count = 75) {
   const start = Date.parse('2026-08-01T00:00:00.000Z');
@@ -241,7 +256,7 @@ test('POST /api/research/committee returns 422 when historical OHLCV bars are in
     {
       marketData,
       adaptersFactoryOverride: () =>
-        createGeminiCommitteeAdapters({
+        createTestGeminiCommitteeAdapters({
           clientOverride: {
             models: {
               generateContent: async () => ({ text: '{}' }),
@@ -290,7 +305,7 @@ test('POST /api/research/committee builds verified Evidence Pack and runs 4-agen
     }),
   });
 
-  const adapter = createGeminiCommitteeAdapters({
+  const adapter = createTestGeminiCommitteeAdapters({
     model: 'gemini-4-hydrogen',
     clientOverride: {
       models: {
@@ -403,7 +418,7 @@ test('POST /api/research/committee evaluates OPTION evidence pack with verified 
     },
   });
 
-  const adapter = createGeminiCommitteeAdapters({
+  const adapter = createTestGeminiCommitteeAdapters({
     model: 'gemini-4-hydrogen',
     clientOverride: {
       models: {
@@ -513,7 +528,7 @@ test('POST /api/research/committee deterministically rejects stale OPTION quote 
     },
   });
 
-  const adapter = createGeminiCommitteeAdapters({
+  const adapter = createTestGeminiCommitteeAdapters({
     model: 'gemini-4-hydrogen',
     clientOverride: {
       models: {
@@ -577,7 +592,7 @@ test('POST /api/research/committee returns 502 with clean formatted error on Gem
   const marketData = createCommitteeTestMarketDataService({
     fetchYahooDataOverride: async () => buildValidCandles(75),
   });
-  const adapter = createGeminiCommitteeAdapters({
+  const adapter = createTestGeminiCommitteeAdapters({
     clientOverride: {
       models: {
         generateContent: async () => {
@@ -633,7 +648,7 @@ test('POST /api/research/committee falls back to indicative for OPTION when OPRA
     return baseGetSnapshots({ symbols, feed: 'indicative' });
   };
 
-  const adapter = createGeminiCommitteeAdapters({
+  const adapter = createTestGeminiCommitteeAdapters({
     model: 'gemini-4-hydrogen',
     clientOverride: {
       models: {
