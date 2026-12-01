@@ -1650,12 +1650,17 @@ export function selectAlpacaEquityCandidates(
       dataQuality: itemDataQuality,
       asOf: asOfIso,
     });
-    const outcomeFields = Number.isFinite(Number(item.evaluatedBarTimestamp)) &&
+    const outcomeFields: {
+      signalTimestamp?: number;
+      signalDate?: string;
+      signalPrice?: number;
+      stopLoss?: number;
+      atr14?: number;
+    } = Number.isFinite(Number(item.evaluatedBarTimestamp)) &&
       typeof item.evaluatedBarDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(item.evaluatedBarDate)
       ? {
           signalTimestamp: Number(item.evaluatedBarTimestamp),
           signalDate: item.evaluatedBarDate,
-          ...outcomeFields,
           signalPrice: item.currentPrice,
           stopLoss: levels.stop.price,
           atr14: atr,
