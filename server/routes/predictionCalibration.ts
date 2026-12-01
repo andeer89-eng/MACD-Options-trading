@@ -10,8 +10,9 @@ import {
 
 type CalibrationJournal = Pick<ReturnType<typeof createFirestorePredictionJournal>,
   'getCalibrationSnapshot' | 'getPendingPredictions' | 'getBotDecisions' |
-  'getBotDecisionOutcomes' | 'getPendingBotDecisionOutcomes' |
-  'recordPrediction' | 'recordBotDecision' | 'labelOutcome' | 'labelBotDecisionOutcome'>;
+  'recordPrediction' | 'recordBotDecision' | 'labelOutcome'> &
+  Partial<Pick<ReturnType<typeof createFirestorePredictionJournal>,
+    'getBotDecisionOutcomes' | 'getPendingBotDecisionOutcomes' | 'labelBotDecisionOutcome'>>;
 type ResearchMarketData = {
   fetchYahooData: (symbol: string, timeframe?: string, range?: string, minCandles?: number) => Promise<Candle[]>;
 };
