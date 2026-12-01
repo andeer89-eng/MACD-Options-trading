@@ -63,7 +63,7 @@ Testele CI folosesc fixture-uri SEC deterministe. Nu a fost declarată o certifi
 ### P2.2 — AI Request Governance (PR #151, CI PASS)
 
 - Governor per proces Node, comun pentru toate rolurile Committee și Independent Judge.
-- Default: maximum 2 apeluri active, coadă limitată la 8, timeout 25 s/request și deadline 90 s pentru ciclul Committee + Judge; valorile sunt configurabile în limite stricte prin env.
+- Default: maximum 2 apeluri active, coadă limitată la 8, plafon sliding-window de 12 request-uri/minut/proces, timeout 25 s/request și deadline 90 s pentru ciclul Committee + Judge; valorile sunt configurabile în limite stricte prin env.
 - Queue saturation produce 429, iar timeout/deadline produce 504 și fail-closed.
 - Un request timed-out își păstrează slotul până la terminarea efectivă a promise-ului upstream; nu se ascunde o cerere încă activă prin `Promise.race`.
 - Usage telemetry bounded per ciclu: model, prompt version, rol, tip, status, queue wait, durată, error code și token counts dacă SDK le expune. Prompturile și răspunsurile nu sunt persistate.
@@ -1048,12 +1048,12 @@ Următoarele work packages sunt ordonate după dependențe și riscul pe care î
 
 ### PR #151 — AI Request Governance (P2.2; branch validation PASS)
 
-1. Governor comun per proces pentru toate cele patru roluri și Judge: maximum 2 apeluri active, coadă limitată la 8, timeout de 25 s/apel și deadline total de 90 s.
+1. Governor comun per proces pentru toate cele patru roluri și Judge: maximum 2 apeluri active, coadă limitată la 8, 12 request-uri/minut într-o fereastră glisantă, timeout de 25 s/apel și deadline total de 90 s.
 2. Queue full produce HTTP 429; timeout per request sau deadline comun produce HTTP 504. Committee nu avansează la Judge dacă rolurile nu trec schema/validarea.
 3. Slotul de concurență nu se eliberează la timeout-ul wrapper-ului, ci doar când promise-ul upstream se termină efectiv; apelurile lente nu sunt înlocuite prin retry ascuns.
 4. Usage ledger bounded per proces: model, prompt version, rol, request kind, status, queue wait, duration, error code și token counts doar dacă sunt furnizate de SDK. Promptul și response body nu sunt salvate.
 5. Limitări rămase: semaphore-ul nu este distribuit între mai multe replici; cache-ul `packSha256 + model + promptVersion + role + schemaVersion` și triage-ul determinist top 1–3 rămân work packages ulterioare; estimated cost nu este raportat fără tarif și usage măsurabil.
-6. Testele acoperă concurrency ceiling, queue saturation, timeout, deadline comun, late upstream settlement și provider error. CI PR #151: 777/777 Node tests, 8/8 Python tests, P0/Options/P1.4 PASS, TypeScript PASS și production build PASS.
+6. Testele acoperă concurrency ceiling, RPM sliding-window, queue saturation, timeout, deadline comun, late upstream settlement și provider error. CI-ul pentru head-ul anterior PR #151 a trecut cu 777/777 Node tests și 8/8 Python tests; noul test RPM va fi reconfirmat pe head-ul final, împreună cu P0/Options/P1.4, TypeScript și production build.
 
 ### P1.1/P1.2 — Options data maturity și simulare
 
