@@ -37,6 +37,8 @@ export interface GeminiRequestGovernorOptions {
   maxConcurrent?: number;
   maxQueue?: number;
   requestTimeoutMs?: number;
+  maxRequestsPerMinute?: number;
+  rateLimitWindowMs?: number;
   maxHistoryEntries?: number;
   now?: () => number;
 }
@@ -103,11 +105,15 @@ export class GeminiRequestGovernor {
   readonly maxConcurrent: number;
   readonly maxQueue: number;
   readonly requestTimeoutMs: number;
+  readonly maxRequestsPerMinute: number;
+  readonly rateLimitWindowMs: number;
   private readonly maxHistoryEntries: number;
   private readonly now: () => number;
   private active = 0;
   private queue: Waiter[] = [];
   private history: GeminiRequestUsageRecord[] = [];
+  private startedAtTimestamps: number[] = [];
+  private dispatchTimer: ReturnType<typeof setTimeout> | null = null;
 
   constructor(options: GeminiRequestGovernorOptions = {}) {
     this.maxConcurrent = positiveInt(options.maxConcurrent, 2, 32);
@@ -115,6 +121,8 @@ export class GeminiRequestGovernor {
       ? Math.min(Number(options.maxQueue), 500)
       : 8;
     this.requestTimeoutMs = positiveInt(options.requestTimeoutMs, 25_000, 180_000);
+    this.maxRequestsPerMinute = positiveInt(options.maxRequestsPerMinute, 12, 600);
+    this.rateLimitWindowMs = positiveInt(options.rateLimitWindowMs, 60_000, 300_000);
     this.maxHistoryEntries = positiveInt(options.maxHistoryEntries, 1000, 10_000);
     this.now = options.now ?? Date.now;
   }
@@ -144,6 +152,33 @@ export class GeminiRequestGovernor {
     }
   }
 
+  private rateLimitWaitMs(): number {
+    const cutoff = this.now() - this.rateLimitWindowMs;
+    this.startedAtTimestamps = this.startedAtTimestamps.filter((startedAt) => startedAt > cutoff);
+    if (this.startedAtTimestamps.length < this.maxRequestsPerMinute) return 0;
+    const earliest = this.startedAtTimestamps[0];
+    return Math.max(1, earliest + this.rateLimitWindowMs - this.now());
+  }
+
+  private recordRequestStart(): void {
+    this.startedAtTimestamps.push(this.now());
+  }
+
+  private scheduleRateLimitedDispatch(delayMs: number): void {
+    if (this.dispatchTimer !== null || this.queue.length === 0) return;
+    this.dispatchTimer = setTimeout(() => {
+      this.dispatchTimer = null;
+      this.dispatch();
+    }, Math.max(1, delayMs));
+  }
+
+  private clearDispatchTimerWhenIdle(): void {
+    if (this.queue.length === 0 && this.dispatchTimer !== null) {
+      clearTimeout(this.dispatchTimer);
+      this.dispatchTimer = null;
+    }
+  }
+
   private releasePermit(): ReleasePermit {
     let released = false;
     return () => {
@@ -156,6 +191,11 @@ export class GeminiRequestGovernor {
 
   private dispatch(): void {
     while (this.active < this.maxConcurrent && this.queue.length > 0) {
+      const rateWaitMs = this.rateLimitWaitMs();
+      if (rateWaitMs > 0) {
+        this.scheduleRateLimitedDispatch(rateWaitMs);
+        break;
+      }
       const waiter = this.queue.shift()!;
       clearTimeout(waiter.timer);
       if (waiter.expiresAt <= this.now()) {
@@ -165,11 +205,14 @@ export class GeminiRequestGovernor {
             ? 'The Committee/Judge cycle deadline expired while waiting for Gemini capacity.'
             : 'The Gemini request timed out while waiting for capacity.',
         ));
+        this.clearDispatchTimerWhenIdle();
         continue;
       }
       this.active += 1;
+      this.recordRequestStart();
       waiter.resolve(this.releasePermit());
     }
+    this.clearDispatchTimerWhenIdle();
   }
 
   private acquire(context: GeminiRequestContext, requestedAt: number): Promise<ReleasePermit> {
@@ -186,8 +229,10 @@ export class GeminiRequestGovernor {
         'The Committee/Judge cycle deadline has already expired.',
       ));
     }
-    if (this.active < this.maxConcurrent) {
+    const rateWaitMs = this.rateLimitWaitMs();
+    if (this.active < this.maxConcurrent && rateWaitMs === 0) {
       this.active += 1;
+      this.recordRequestStart();
       return Promise.resolve(this.releasePermit());
     }
     if (this.queue.length >= this.maxQueue) {
@@ -208,6 +253,7 @@ export class GeminiRequestGovernor {
         timer: setTimeout(() => {
           const index = this.queue.indexOf(waiter);
           if (index >= 0) this.queue.splice(index, 1);
+          this.clearDispatchTimerWhenIdle();
           reject(new GeminiRequestGovernorError(
             timeoutCode,
             timeoutCode === 'GEMINI_CYCLE_DEADLINE_EXCEEDED'
@@ -336,6 +382,7 @@ function envInt(name: string, fallback: number, minimum: number, maximum: number
 export const GEMINI_COMMITTEE_REQUEST_GOVERNOR = new GeminiRequestGovernor({
   maxConcurrent: envInt('GEMINI_COMMITTEE_MAX_CONCURRENT', 2, 1, 32),
   maxQueue: envInt('GEMINI_COMMITTEE_MAX_QUEUE', 8, 0, 500),
+  maxRequestsPerMinute: envInt('GEMINI_COMMITTEE_MAX_REQUESTS_PER_MINUTE', 12, 1, 600),
   requestTimeoutMs: envInt('GEMINI_COMMITTEE_REQUEST_TIMEOUT_MS', 25_000, 1000, 180_000),
   maxHistoryEntries: 1000,
 });
