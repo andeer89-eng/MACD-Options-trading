@@ -38,9 +38,9 @@ const isProduction = process.env.NODE_ENV === 'production';
 
 type PredictionJournalAdapter = Pick<ReturnType<typeof createFirestorePredictionJournal>,
   'getCalibrationSnapshot' | 'getPendingPredictions' | 'getBotDecisions' |
-  'getBotDecisionOutcomes' | 'getPendingBotDecisionOutcomes' |
-  'recordPrediction' | 'recordBotPrediction' | 'recordBotDecision' |
-  'labelOutcome' | 'labelBotDecisionOutcome'>;
+  'recordPrediction' | 'recordBotPrediction' | 'recordBotDecision' | 'labelOutcome'> &
+  Partial<Pick<ReturnType<typeof createFirestorePredictionJournal>,
+    'getBotDecisionOutcomes' | 'getPendingBotDecisionOutcomes' | 'labelBotDecisionOutcome'>>;
 
 export interface CreateAppOptions extends MarketDataServiceOptions {
   attachFrontend?: boolean;
