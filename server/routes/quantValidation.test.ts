@@ -170,7 +170,7 @@ test('Committee-review Triple-Barrier endpoint derives owner-scoped STOCK cohort
   const candles = generateSeries(175, startMs, 200);
   const approvedBar = candles[80];
   const rejectedBar = candles[90];
-  const toCandidate = (bar: Candle, disposition: 'APPROVE' | 'REJECT') => ({
+  const toCandidate = (bar: Candle) => ({
     direction: 'long' as const,
     signalTimestamp: bar.timestamp,
     signalDate: bar.dateStr,
@@ -216,8 +216,8 @@ test('Committee-review Triple-Barrier endpoint derives owner-scoped STOCK cohort
   });
 
   const reviews = [
-    makeReview('1'.repeat(64), 'APPROVE', { assetClass: 'STOCK', data: toCandidate(approvedBar, 'APPROVE') }),
-    makeReview('2'.repeat(64), 'REJECT', { assetClass: 'STOCK', data: toCandidate(rejectedBar, 'REJECT') }),
+    makeReview('1'.repeat(64), 'APPROVE', { assetClass: 'STOCK', data: toCandidate(approvedBar) }),
+    makeReview('2'.repeat(64), 'REJECT', { assetClass: 'STOCK', data: toCandidate(rejectedBar) }),
     makeReview('3'.repeat(64), 'INCOMPLETE', null),
     makeReview('4'.repeat(64), 'APPROVE', {
       assetClass: 'OPTION',
