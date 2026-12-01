@@ -415,9 +415,9 @@ function validateCommitteeJudgeDecision(
       !['ADVANCE_TO_JUDGE', 'VETO'].includes(input.committeeDecision) ||
       !finite(input.committeeRiskMultiplierCeiling) || input.committeeRiskMultiplierCeiling < 0 ||
       input.committeeRiskMultiplierCeiling > 1 ||
-      !validTextList(input.committeeReasons, 50, 500) ||
+      !validTextList(input.committeeReasons, 50, 500, true) ||
       !Array.isArray(input.committeeAssessments) || input.committeeAssessments.length > 4 ||
-      !validTextList(input.model, 1, 128) || !validTextList(input.promptVersion, 1, 128) ||
+      !text(input.model) || input.model.length > 128 || !text(input.promptVersion) || input.promptVersion.length > 128 ||
       !validContext ||
       (input.committeeDecision === 'ADVANCE_TO_JUDGE' && (!judge || roles.size !== 4)) ||
       (input.committeeDecision === 'VETO' && judge !== null) ||
@@ -431,8 +431,8 @@ function validateCommitteeJudgeDecision(
         (judge.summary !== null && (!text(judge.summary) || judge.summary.length > 4000)) ||
         (judge.evidenceCompleteness !== null && !['COMPLETE', 'PARTIAL', 'INSUFFICIENT'].includes(judge.evidenceCompleteness)) ||
         !validEvidenceRefs(judge.sourceRefs, input.sourceCount, true) ||
-        !validTextList(judge.reasons, 50, 500) ||
-        (judge.generatedAt !== input.createdAt && judge.generatedAt > input.createdAt))) {
+        !validTextList(judge.reasons, 50, 500, true) ||
+        judge.generatedAt > input.createdAt)) {
     throw new PredictionJournalError('INVALID_COMMITTEE_JUDGE_DECISION');
   }
   if (input.assetClass === 'OPTION' && context !== undefined) {
