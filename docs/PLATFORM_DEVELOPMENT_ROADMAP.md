@@ -16,7 +16,7 @@ Această secțiune este snapshot-ul operațional al roadmap-ului, verificat în 
 ### Dovezi CI verificate
 
 Pe PR #151 head `975d306cf348db0a401c13ccc093aaa0f94b1430` au trecut:
-- suita Node/unit/server: **777/777** teste;
+- suita Node/unit/server: **778/778** teste;
 - suita Python din workflow-ul P0: **8/8** teste;
 - Options Accounting Validation: PASS;
 - P1.4 Portfolio Risk Validation: PASS;
@@ -32,7 +32,7 @@ PR #149 — SEC Company Facts numeric și point-in-time — este integrat în `m
 |---|---|---|
 | OPRA Forward Snapshot Recorder | `server/services/opraSnapshotRecorder.ts`, `opraDataQualityAudit.ts`, `server/routes/opraSnapshots.ts`; sloturi NY, univers inițial, DTE/moneyness, batching, SHA-256 și carantină `indicative` | Existența recorder-ului nu demonstrează încă 60–90 de zile de istoric și nici o arhivă tick/NBBO continuă |
 | Backtest ↔ Shadow Parity | `src/utils/stockCandidateEvaluation.ts`, testele sale și integrarea în fluxurile STOCK | Paritatea contractuală este testată; robustețea statistică pe suficiente regimuri și eșantioane OOS trebuie acumulată și raportată |
-| Committee Consolidation | `multiAgentCommittee.ts` deține model, prompt version, limitations și evaluările tipizate | `aiInvestmentCommittee.ts` a rămas în repository fără apeluri active; Revizia v3 îl elimină împreună cu testul duplicat, păstrând testele canonice |
+| Committee Consolidation | `multiAgentCommittee.ts` deține model, prompt version, limitations și evaluările tipizate | `aiInvestmentCommittee.ts` și testul legacy au fost eliminate prin PR #150; singurul orchestrator activ este cel canonic |
 | Committee OPTION (P1.5) | `committee.ts`, `multiAssetEvidencePack.ts`, `multiAgentCommittee.ts`, `independentJudge.ts` și `geminiCommitteeAdapter.ts` validează contractul OPTION și `optionReview` | Committee este research-only (`executionEligible: false`); nu acordă drept de execuție |
 | Cross-Bot Portfolio Risk | `portfolioRiskEngine.ts` + `crossBotStressSuite.ts`: expunere delta agregată, fallback conservator la delta indisponibilă/stale și scenariu Gamma la șoc `-10%` | Stress fixtures nu substituie testarea pe poziții reale Paper și cotații sincronizate la momentul evaluării |
 
@@ -1053,7 +1053,7 @@ Următoarele work packages sunt ordonate după dependențe și riscul pe care î
 3. Slotul de concurență nu se eliberează la timeout-ul wrapper-ului, ci doar când promise-ul upstream se termină efectiv; apelurile lente nu sunt înlocuite prin retry ascuns.
 4. Usage ledger bounded per proces: model, prompt version, rol, request kind, status, queue wait, duration, error code și token counts doar dacă sunt furnizate de SDK. Promptul și response body nu sunt salvate.
 5. Limitări rămase: semaphore-ul nu este distribuit între mai multe replici; cache-ul `packSha256 + model + promptVersion + role + schemaVersion` și triage-ul determinist top 1–3 rămân work packages ulterioare; estimated cost nu este raportat fără tarif și usage măsurabil.
-6. Testele acoperă concurrency ceiling, RPM sliding-window, queue saturation, timeout, deadline comun, late upstream settlement și provider error. CI-ul pentru head-ul anterior PR #151 a trecut cu 777/777 Node tests și 8/8 Python tests; noul test RPM va fi reconfirmat pe head-ul final, împreună cu P0/Options/P1.4, TypeScript și production build.
+6. Testele acoperă concurrency ceiling, RPM sliding-window, queue saturation, timeout, deadline comun, late upstream settlement și provider error. CI-ul pentru head-ul anterior PR #151 a trecut cu 778/778 Node tests și 8/8 Python tests; noul test RPM va fi reconfirmat pe head-ul final, împreună cu P0/Options/P1.4, TypeScript și production build.
 
 ### P1.1/P1.2 — Options data maturity și simulare
 
