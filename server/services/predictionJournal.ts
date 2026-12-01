@@ -189,7 +189,7 @@ function validateBotDecision(input: BotDecisionSnapshotInput, now: number): void
         return !context || context.schemaVersion !== '1.0.0' || context.assetClass !== 'STOCK' ||
           !finite(context.signalTimestamp) || context.signalTimestamp <= 0 ||
           context.signalTimestamp > input.createdAt ||
-          !/^\\d{4}-\\d{2}-\\d{2}$/.test(context.signalDate) ||
+          !/^\d{4}-\d{2}-\d{2}$/.test(context.signalDate) ||
           context.direction !== 'long' ||
           !finite(context.entryReferencePrice) || context.entryReferencePrice <= 0 ||
           !finite(context.stopPrice) || context.stopPrice <= 0 || context.stopPrice >= context.entryReferencePrice ||
