@@ -42,7 +42,7 @@ function stockOutcomeContext(
   const atr = Number(value.atr14);
   const signalDate = String(value.signalDate || '');
   if (!Number.isSafeInteger(signalTimestamp) || signalTimestamp <= 0 ||
-      signalTimestamp > createdAt || !/^\\d{4}-\\d{2}-\\d{2}$/.test(signalDate) ||
+      signalTimestamp > createdAt || !/^\d{4}-\d{2}-\d{2}$/.test(signalDate) ||
       !Number.isFinite(entryReferencePrice) || entryReferencePrice <= 0 ||
       !Number.isFinite(stopPrice) || stopPrice <= 0 || stopPrice >= entryReferencePrice ||
       !Number.isFinite(atr) || atr <= 0) return undefined;
