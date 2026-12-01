@@ -1,3 +1,5 @@
+import { SP500_UNIVERSE } from '../data/sp500Universe.ts';
+
 export interface PortfolioRiskAccount {
   equity: number;
   day_pnl_pct: number;
@@ -21,6 +23,18 @@ export interface PortfolioRiskPosition {
   market_value: number;
   /** Entry-premium maximum loss for a long option position, in USD. */
   option_max_loss_usd?: number;
+  /** Contract per-share option delta in [0, 1] for CALL or [-1, 0] for PUT. */
+  delta?: number | null;
+  /** Contract per-share option gamma (>= 0). */
+  gamma?: number | null;
+  /** Epoch ms timestamp when option Greeks were observed. */
+  deltaTimestampMs?: number | null;
+  /** Underlying spot price in USD for exact delta dollar exposure. */
+  underlyingPrice?: number | null;
+  /** Optional explicit GICS/portfolio sector override. */
+  sector?: string | null;
+  /** Optional contract multiplier (defaults to 100 for OCC options, 1 for equities). */
+  multiplier?: number;
 }
 
 export interface PortfolioRiskOrder {
@@ -41,6 +55,11 @@ export interface PortfolioRiskLimits {
   maxShortPutCollateralPct: number;
   maxSingleOptionLossPct: number;
   maxHistoryAgeMs: number;
+  maxDeltaAgeMs: number;
+  maxUnderlyingDeltaPct: number;
+  maxSectorDeltaPct: number;
+  maxPortfolioStressLossPct: number;
+  stressShockPct: number;
 }
 
 export const DEFAULT_PORTFOLIO_RISK_LIMITS: PortfolioRiskLimits = {
@@ -51,7 +70,45 @@ export const DEFAULT_PORTFOLIO_RISK_LIMITS: PortfolioRiskLimits = {
   maxShortPutCollateralPct: 50,
   maxSingleOptionLossPct: 1,
   maxHistoryAgeMs: 90_000,
+  maxDeltaAgeMs: 120_000,
+  maxUnderlyingDeltaPct: 50,
+  maxSectorDeltaPct: 80,
+  maxPortfolioStressLossPct: 15,
+  stressShockPct: -0.10,
 };
+
+export interface UnderlyingConcentrationSummary {
+  underlying: string;
+  sector: string;
+  stockDeltaUsd: number;
+  optionDeltaUsd: number;
+  netDeltaUsd: number;
+  netDeltaPctOfEquity: number;
+  stressedDeltaUsd: number;
+  stressPnlUsd: number;
+  hasStockAndOptionOverlap: boolean;
+  deltaFallbackUsed: boolean;
+}
+
+export interface SectorConcentrationSummary {
+  sector: string;
+  netDeltaUsd: number;
+  netDeltaPctOfEquity: number;
+  grossDeltaUsd: number;
+  stressPnlUsd: number;
+}
+
+export interface CrossBotConcentrationReport {
+  netDeltaUsd: number;
+  grossDeltaUsd: number;
+  totalStressPnlUsd: number;
+  adverseStressLossUsd: number;
+  adverseStressLossPct: number;
+  fallbackPositionCount: number;
+  staleOrMissingDeltaSymbols: string[];
+  byUnderlying: UnderlyingConcentrationSummary[];
+  bySector: SectorConcentrationSummary[];
+}
 
 export interface PortfolioRiskReport {
   allowNewEntries: boolean;
@@ -64,6 +121,7 @@ export interface PortfolioRiskReport {
   grossExposurePct: number;
   shortPutCollateralUsd: number;
   shortPutCollateralPct: number;
+  crossBotConcentration: CrossBotConcentrationReport;
   reasons: string[];
   evaluatedAt: string;
 }
@@ -100,6 +158,234 @@ function parseShortPutCollateral(position: PortfolioRiskPosition): number {
   const strike = Number(match[2]) / 1000;
   const contracts = Math.abs(Number(position.qty));
   return Number.isFinite(strike) && Number.isFinite(contracts) ? strike * 100 * contracts : 0;
+}
+
+const SECTOR_BY_SYMBOL = new Map<string, string>(
+  SP500_UNIVERSE.map((item) => [item.symbol.toUpperCase(), item.sector]),
+);
+
+function parseOccOptionContract(symbol: string): {
+  isOption: boolean;
+  underlying: string;
+  optionType: 'CALL' | 'PUT' | null;
+  strike: number;
+} {
+  const upper = String(symbol || '').trim().toUpperCase();
+  const match = upper.match(/^([A-Z]{1,6})(\d{6})([CP])(\d{8})$/);
+  if (!match) {
+    return {
+      isOption: false,
+      underlying: upper,
+      optionType: null,
+      strike: 0,
+    };
+  }
+  return {
+    isOption: true,
+    underlying: match[1],
+    optionType: match[3] === 'C' ? 'CALL' : 'PUT',
+    strike: Number(match[4]) / 1000,
+  };
+}
+
+function clampNumber(value: number, min: number, max: number): number {
+  return Math.max(min, Math.min(max, value));
+}
+
+function evaluateCrossBotConcentration(
+  positions: PortfolioRiskPosition[],
+  equity: number,
+  nowMs: number,
+  limits: PortfolioRiskLimits,
+): CrossBotConcentrationReport {
+  const underlyingMap = new Map<
+    string,
+    {
+      underlying: string;
+      sector: string;
+      stockDeltaUsd: number;
+      optionDeltaUsd: number;
+      stressedDeltaUsd: number;
+      stressPnlUsd: number;
+      hasStock: boolean;
+      hasOption: boolean;
+      deltaFallbackUsed: boolean;
+    }
+  >();
+  const staleOrMissingDeltaSymbols: string[] = [];
+  let fallbackPositionCount = 0;
+
+  for (const pos of positions) {
+    const rawSym = String(pos.symbol || '').trim().toUpperCase();
+    if (!rawSym) continue;
+    const occ = parseOccOptionContract(rawSym);
+    const isOption = occ.isOption || pos.asset_class === 'us_option';
+    const underlying = occ.underlying || rawSym;
+    const sector =
+      (typeof pos.sector === 'string' && pos.sector.trim()) ||
+      SECTOR_BY_SYMBOL.get(underlying) ||
+      'Unclassified';
+
+    const rawQty = Number(pos.qty) || 0;
+    const absQty = Math.abs(rawQty);
+    if (absQty <= 0) continue;
+    const isShort = pos.side === 'short' || rawQty < 0;
+    const signedQ = isShort ? -absQty : absQty;
+
+    let entry = underlyingMap.get(underlying);
+    if (!entry) {
+      entry = {
+        underlying,
+        sector,
+        stockDeltaUsd: 0,
+        optionDeltaUsd: 0,
+        stressedDeltaUsd: 0,
+        stressPnlUsd: 0,
+        hasStock: false,
+        hasOption: false,
+        deltaFallbackUsed: false,
+      };
+      underlyingMap.set(underlying, entry);
+    }
+
+    if (!isOption) {
+      const spot =
+        finitePositive(pos.underlyingPrice) ??
+        (absQty > 0 && Math.abs(Number(pos.market_value) || 0) > 0
+          ? Math.abs(Number(pos.market_value)) / absQty
+          : 0);
+      const deltaUsd = signedQ * 1.0 * 1 * spot;
+      const dS = spot * limits.stressShockPct;
+      const stressPnl = signedQ * 1 * (1.0 * dS);
+      entry.stockDeltaUsd += deltaUsd;
+      entry.stressedDeltaUsd += deltaUsd;
+      entry.stressPnlUsd += stressPnl;
+      entry.hasStock = true;
+      continue;
+    }
+
+    entry.hasOption = true;
+    const optionType: 'CALL' | 'PUT' = occ.optionType ?? 'PUT';
+    const multiplier = finitePositive(pos.multiplier) ?? 100;
+    const spot = finitePositive(pos.underlyingPrice) ?? (occ.strike > 0 ? occ.strike : 0);
+
+    const deltaTs = pos.deltaTimestampMs;
+    const deltaAgeOk =
+      deltaTs === undefined ||
+      deltaTs === null ||
+      (Number.isFinite(deltaTs) && nowMs - Number(deltaTs) >= 0 && nowMs - Number(deltaTs) <= limits.maxDeltaAgeMs);
+
+    const rawDelta = pos.delta;
+    const deltaInContractBounds =
+      typeof rawDelta === 'number' &&
+      Number.isFinite(rawDelta) &&
+      (optionType === 'CALL' ? rawDelta >= -0.001 && rawDelta <= 1.001 : rawDelta >= -1.001 && rawDelta <= 0.001);
+
+    let contractDelta: number;
+    let contractGamma = 0;
+    let usedFallback = false;
+
+    if (deltaInContractBounds && deltaAgeOk) {
+      contractDelta = clampNumber(
+        rawDelta!,
+        optionType === 'CALL' ? 0 : -1,
+        optionType === 'CALL' ? 1 : 0,
+      );
+      if (typeof pos.gamma === 'number' && Number.isFinite(pos.gamma) && pos.gamma >= 0) {
+        contractGamma = pos.gamma;
+      }
+    } else {
+      usedFallback = true;
+      fallbackPositionCount += 1;
+      staleOrMissingDeltaSymbols.push(rawSym);
+      // Conservative ±1.0 fallback contract delta (never 0) preserving position & contract sign:
+      // CALL -> +1.0 (Long Call = +1, Short Call = -1); PUT -> -1.0 (Long Put = -1, Short Put = +1)
+      contractDelta = optionType === 'CALL' ? 1.0 : -1.0;
+    }
+
+    const deltaExposureUsd = signedQ * contractDelta * multiplier * spot;
+    const dS = spot * limits.stressShockPct; // negative on -10% drop
+    const stressedSpot = Math.max(0, spot + dS);
+    const stressedContractDelta = usedFallback
+      ? contractDelta
+      : clampNumber(
+          contractDelta + contractGamma * dS,
+          optionType === 'CALL' ? 0 : -1,
+          optionType === 'CALL' ? 1 : 0,
+        );
+    const stressedDeltaUsd = signedQ * stressedContractDelta * multiplier * stressedSpot;
+    const stressPnl = signedQ * multiplier * (contractDelta * dS + 0.5 * contractGamma * dS * dS);
+
+    entry.optionDeltaUsd += deltaExposureUsd;
+    entry.stressedDeltaUsd += stressedDeltaUsd;
+    entry.stressPnlUsd += stressPnl;
+    if (usedFallback) entry.deltaFallbackUsed = true;
+  }
+
+  const byUnderlying: UnderlyingConcentrationSummary[] = [...underlyingMap.values()]
+    .map((u) => {
+      const netDeltaUsd = Number((u.stockDeltaUsd + u.optionDeltaUsd).toFixed(2));
+      return {
+        underlying: u.underlying,
+        sector: u.sector,
+        stockDeltaUsd: Number(u.stockDeltaUsd.toFixed(2)),
+        optionDeltaUsd: Number(u.optionDeltaUsd.toFixed(2)),
+        netDeltaUsd,
+        netDeltaPctOfEquity: equity > 0 ? Number(((netDeltaUsd / equity) * 100).toFixed(2)) : 0,
+        stressedDeltaUsd: Number(u.stressedDeltaUsd.toFixed(2)),
+        stressPnlUsd: Number(u.stressPnlUsd.toFixed(2)),
+        hasStockAndOptionOverlap: u.hasStock && u.hasOption,
+        deltaFallbackUsed: u.deltaFallbackUsed,
+      };
+    })
+    .sort((a, b) => Math.abs(b.netDeltaUsd) - Math.abs(a.netDeltaUsd));
+
+  const sectorMap = new Map<
+    string,
+    { netDeltaUsd: number; grossDeltaUsd: number; stressPnlUsd: number }
+  >();
+  for (const u of byUnderlying) {
+    const cur = sectorMap.get(u.sector) ?? { netDeltaUsd: 0, grossDeltaUsd: 0, stressPnlUsd: 0 };
+    cur.netDeltaUsd += u.netDeltaUsd;
+    cur.grossDeltaUsd += Math.abs(u.netDeltaUsd);
+    cur.stressPnlUsd += u.stressPnlUsd;
+    sectorMap.set(u.sector, cur);
+  }
+
+  const bySector: SectorConcentrationSummary[] = [...sectorMap.entries()]
+    .map(([sector, s]) => ({
+      sector,
+      netDeltaUsd: Number(s.netDeltaUsd.toFixed(2)),
+      netDeltaPctOfEquity: equity > 0 ? Number(((s.netDeltaUsd / equity) * 100).toFixed(2)) : 0,
+      grossDeltaUsd: Number(s.grossDeltaUsd.toFixed(2)),
+      stressPnlUsd: Number(s.stressPnlUsd.toFixed(2)),
+    }))
+    .sort((a, b) => Math.abs(b.netDeltaUsd) - Math.abs(a.netDeltaUsd));
+
+  const netDeltaUsd = Number(byUnderlying.reduce((sum, u) => sum + u.netDeltaUsd, 0).toFixed(2));
+  const grossDeltaUsd = Number(
+    byUnderlying.reduce((sum, u) => sum + Math.abs(u.netDeltaUsd), 0).toFixed(2),
+  );
+  const totalStressPnlUsd = Number(
+    byUnderlying.reduce((sum, u) => sum + u.stressPnlUsd, 0).toFixed(2),
+  );
+  const adverseStressLossUsd = Number(
+    byUnderlying.reduce((sum, u) => sum + Math.max(0, -u.stressPnlUsd), 0).toFixed(2),
+  );
+  const adverseStressLossPct =
+    equity > 0 ? Number(((adverseStressLossUsd / equity) * 100).toFixed(2)) : 0;
+
+  return {
+    netDeltaUsd,
+    grossDeltaUsd,
+    totalStressPnlUsd,
+    adverseStressLossUsd,
+    adverseStressLossPct,
+    fallbackPositionCount,
+    staleOrMissingDeltaSymbols,
+    byUnderlying,
+    bySector,
+  };
 }
 
 export function evaluatePortfolioRisk(params: {
@@ -222,12 +508,41 @@ export function evaluatePortfolioRisk(params: {
     reasons.push(`Cash-secured put collateral ${shortPutCollateralPct.toFixed(1)}% reached ${limits.maxShortPutCollateralPct}% equity cap.`);
   }
 
+  const crossBotConcentration = evaluateCrossBotConcentration(
+    positions,
+    equity,
+    now.getTime(),
+    limits,
+  );
+  if (equity > 0) {
+    for (const u of crossBotConcentration.byUnderlying) {
+      if (Math.abs(u.netDeltaPctOfEquity) > limits.maxUnderlyingDeltaPct) {
+        reasons.push(
+          `Cross-bot underlying delta exposure for ${u.underlying} (${u.netDeltaPctOfEquity.toFixed(1)}%) exceeds ${limits.maxUnderlyingDeltaPct}% cap.`,
+        );
+      }
+    }
+    for (const sec of crossBotConcentration.bySector) {
+      if (Math.abs(sec.netDeltaPctOfEquity) > limits.maxSectorDeltaPct) {
+        reasons.push(
+          `Cross-bot sector delta exposure for ${sec.sector} (${sec.netDeltaPctOfEquity.toFixed(1)}%) exceeds ${limits.maxSectorDeltaPct}% cap.`,
+        );
+      }
+    }
+    if (crossBotConcentration.adverseStressLossPct > limits.maxPortfolioStressLossPct) {
+      reasons.push(
+        `Cross-bot -10% underlying stress loss (${crossBotConcentration.adverseStressLossPct.toFixed(1)}%) exceeds ${limits.maxPortfolioStressLossPct}% equity limit.`,
+      );
+    }
+  }
+
   const hardHalt = reasons.length > 0;
   const nearLimit = dailyDrawdownPct >= limits.dailyLossLimitPct * 0.75 ||
     (weeklyDrawdownPct !== null && weeklyDrawdownPct >= limits.weeklyLossLimitPct * 0.75) ||
     (monthlyDrawdownPct !== null && monthlyDrawdownPct >= limits.monthlyLossLimitPct * 0.75) ||
     grossExposurePct >= limits.maxGrossExposurePct * 0.9 ||
-    shortPutCollateralPct >= limits.maxShortPutCollateralPct * 0.9;
+    shortPutCollateralPct >= limits.maxShortPutCollateralPct * 0.9 ||
+    crossBotConcentration.adverseStressLossPct >= limits.maxPortfolioStressLossPct * 0.85;
 
   return {
     allowNewEntries: !hardHalt,
@@ -240,6 +555,7 @@ export function evaluatePortfolioRisk(params: {
     grossExposurePct: Number(grossExposurePct.toFixed(2)),
     shortPutCollateralUsd: Number(shortPutCollateralUsd.toFixed(2)),
     shortPutCollateralPct: Number(shortPutCollateralPct.toFixed(2)),
+    crossBotConcentration,
     reasons,
     evaluatedAt: now.toISOString(),
   };

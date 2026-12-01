@@ -13,8 +13,12 @@ import { fetchJsonSafe } from '../utils/safeFetchJson';
 
 export interface ResearchCommitteeResponse {
   symbol: string;
+  assetClass?: 'STOCK' | 'OPTION';
+  occSymbol?: string;
   direction: 'BULLISH' | 'BEARISH';
   model: string;
+  promptVersion?: string;
+  limitations?: string[];
   executionEligible: false;
   evidencePack: {
     packId: string;
@@ -34,6 +38,9 @@ export interface ResearchCommitteeResponse {
     decision: 'ADVANCE_TO_JUDGE' | 'VETO';
     riskMultiplierCeiling: number;
     reasons: string[];
+    model?: string;
+    promptVersion?: string;
+    limitations?: string[];
     executionEligible: false;
     assessments: Array<{
       role: 'STRATEGIST' | 'BULL' | 'BEAR' | 'RISK';
@@ -65,6 +72,15 @@ export interface ResearchCommitteeResponse {
       stockReview?: {
         thesisInvalidationReviewed: boolean;
         fundamentalsReviewed: boolean;
+      };
+      optionReview?: {
+        occSymbol: string;
+        expirationDate: string;
+        strike: number;
+        bidAskSpreadPct: number;
+        liquidityReviewed: boolean;
+        ivAndGreeksReviewed: boolean;
+        assignmentAndExerciseReviewed: boolean;
       };
     } | null;
   } | null;
@@ -203,6 +219,7 @@ export const ResearchCommitteePanel: React.FC<ResearchCommitteePanelProps> = ({
               </div>
               <div className="text-[10px] text-zinc-400 font-mono">
                 Plafon risc: {(result.committee.riskMultiplierCeiling * 100).toFixed(0)}% · {result.model}
+                {result.promptVersion ? ` · v${result.promptVersion}` : ''}
               </div>
             </div>
 
@@ -289,6 +306,15 @@ export const ResearchCommitteePanel: React.FC<ResearchCommitteePanelProps> = ({
               </div>
             ))}
           </div>
+
+          {result.limitations && result.limitations.length > 0 && (
+            <div className="bg-zinc-900/50 border border-zinc-800/80 rounded-lg px-3 py-2 text-[10px] text-zinc-400 space-y-0.5">
+              <div className="font-mono uppercase text-zinc-500 font-semibold">Limitări Audit &amp; Governance</div>
+              {result.limitations.slice(0, 3).map((item, idx) => (
+                <div key={idx}>· {item}</div>
+              ))}
+            </div>
+          )}
         </div>
       )}
     </div>

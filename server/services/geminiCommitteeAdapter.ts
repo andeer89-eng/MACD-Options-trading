@@ -1,9 +1,10 @@
 import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
-import type { MultiAssetEvidencePack, StockEvidenceInput } from './multiAssetEvidencePack.ts';
-import type { CommitteeAgent, CommitteeRole } from './multiAgentCommittee.ts';
+import type { MultiAssetEvidencePack, OptionEvidenceInput, StockEvidenceInput } from './multiAssetEvidencePack.ts';
+import { COMMITTEE_PROMPT_VERSION, type CommitteeAgent, type CommitteeRole } from './multiAgentCommittee.ts';
 import type { IndependentJudge } from './independentJudge.ts';
 
 export const DEFAULT_COMMITTEE_GEMINI_MODEL = 'gemini-4-hydrogen';
+export const GEMINI_COMMITTEE_PROMPT_VERSION = COMMITTEE_PROMPT_VERSION;
 
 export class GeminiCommitteeUnavailableError extends Error {
   readonly statusCode: number;
@@ -45,7 +46,18 @@ const ROLE_DIRECTIVES: Record<CommitteeRole, string> = {
 };
 
 function summarizeEvidencePackForPrompt(pack: MultiAssetEvidencePack): Record<string, unknown> {
-  if (pack.assetClass !== 'STOCK') {
+  const indexedSources = pack.sources.map((s, idx) => ({
+    ref: `source:${idx}`,
+    kind: s.kind,
+    provider: s.provider,
+    retrievedAt: new Date(s.retrievedAt).toISOString(),
+    uri: s.uri ?? null,
+  }));
+
+  if (pack.assetClass === 'OPTION') {
+    const opt = pack.evidence as OptionEvidenceInput;
+    const mid = (opt.quote.bid + opt.quote.ask) / 2;
+    const bidAskSpreadPct = mid > 0 ? Number((((opt.quote.ask - opt.quote.bid) / mid) * 100).toFixed(4)) : null;
     return {
       packId: pack.packId,
       canonicalSha256: pack.canonicalSha256,
@@ -53,10 +65,21 @@ function summarizeEvidencePackForPrompt(pack: MultiAssetEvidencePack): Record<st
       symbol: pack.symbol,
       asOf: new Date(pack.asOf).toISOString(),
       risk: pack.risk,
-      sources: pack.sources.map((s, idx) => ({ ref: `source:${idx}`, ...s })),
-      evidence: pack.evidence,
+      indexedSources,
+      contract: opt.contract,
+      quote: {
+        ...opt.quote,
+        quoteAtIso: new Date(opt.quote.quoteAt).toISOString(),
+        bidAskSpreadPct,
+      },
+      market: {
+        provider: opt.market.provider,
+        retrievedAt: new Date(opt.market.retrievedAt).toISOString(),
+        payloadSha256: opt.market.payloadSha256,
+      },
     };
   }
+
   const stock = pack.evidence as StockEvidenceInput;
   const candles = stock.market.candles || [];
   const recentCandles = candles.slice(-20);
@@ -69,13 +92,7 @@ function summarizeEvidencePackForPrompt(pack: MultiAssetEvidencePack): Record<st
     symbol: pack.symbol,
     asOf: new Date(pack.asOf).toISOString(),
     risk: pack.risk,
-    indexedSources: pack.sources.map((s, idx) => ({
-      ref: `source:${idx}`,
-      kind: s.kind,
-      provider: s.provider,
-      retrievedAt: new Date(s.retrievedAt).toISOString(),
-      uri: s.uri ?? null,
-    })),
+    indexedSources,
     marketSummary: {
       provider: stock.market.provider,
       timeframe: stock.market.timeframe,
@@ -133,9 +150,8 @@ function buildRoleSchema(role: CommitteeRole) {
   };
 }
 
-const JUDGE_SCHEMA = {
-  type: Type.OBJECT,
-  properties: {
+function buildJudgeSchema(assetClass: 'STOCK' | 'OPTION') {
+  const commonProperties: Record<string, unknown> = {
     disposition: { type: Type.STRING, enum: ['APPROVE', 'REDUCE', 'REJECT'] },
     summary: { type: Type.STRING },
     confidence: { type: Type.NUMBER },
@@ -143,10 +159,8 @@ const JUDGE_SCHEMA = {
     evidenceCompleteness: { type: Type.STRING, enum: ['COMPLETE', 'PARTIAL', 'INSUFFICIENT'] },
     riskMultiplier: { type: Type.NUMBER },
     reasons: { type: Type.ARRAY, items: { type: Type.STRING } },
-    thesisInvalidationReviewed: { type: Type.BOOLEAN },
-    fundamentalsReviewed: { type: Type.BOOLEAN },
-  },
-  required: [
+  };
+  const commonRequired = [
     'disposition',
     'summary',
     'confidence',
@@ -154,10 +168,40 @@ const JUDGE_SCHEMA = {
     'evidenceCompleteness',
     'riskMultiplier',
     'reasons',
-    'thesisInvalidationReviewed',
-    'fundamentalsReviewed',
-  ],
-};
+  ];
+
+  if (assetClass === 'OPTION') {
+    return {
+      type: Type.OBJECT,
+      properties: {
+        ...commonProperties,
+        liquidityReviewed: { type: Type.BOOLEAN },
+        ivAndGreeksReviewed: { type: Type.BOOLEAN },
+        assignmentAndExerciseReviewed: { type: Type.BOOLEAN },
+      },
+      required: [
+        ...commonRequired,
+        'liquidityReviewed',
+        'ivAndGreeksReviewed',
+        'assignmentAndExerciseReviewed',
+      ],
+    };
+  }
+
+  return {
+    type: Type.OBJECT,
+    properties: {
+      ...commonProperties,
+      thesisInvalidationReviewed: { type: Type.BOOLEAN },
+      fundamentalsReviewed: { type: Type.BOOLEAN },
+    },
+    required: [
+      ...commonRequired,
+      'thesisInvalidationReviewed',
+      'fundamentalsReviewed',
+    ],
+  };
+}
 
 function parseJsonResponse(rawText: string | undefined): Record<string, unknown> {
   if (typeof rawText !== 'string' || !rawText.trim()) {
@@ -250,6 +294,8 @@ export function createGeminiCommitteeAdapters(options: GeminiCommitteeAdapterOpt
         assetClass: pack.assetClass,
         packSha256: pack.canonicalSha256,
         generatedAt: context.generatedAt,
+        model,
+        promptVersion: GEMINI_COMMITTEE_PROMPT_VERSION,
         finding: {
           summary: parsed.summary,
           stance: parsed.stance,
@@ -286,6 +332,11 @@ export function createGeminiCommitteeAdapters(options: GeminiCommitteeAdapterOpt
     );
     const summaryPack = summarizeEvidencePackForPrompt(pack);
 
+    const assetRule =
+      pack.assetClass === 'OPTION'
+        ? '- Explicitly audit option liquidity (bid/ask spread, volume, open interest), IV & Greeks (delta/gamma/theta/vega), and assignment/early-exercise risk.'
+        : '- Verify whether fundamentals are present and reviewed (fundamentalsReviewed=true if fundamentals supplied and checked, or false if unavailable/unchecked).';
+
     const systemInstruction = [
       'You are the Independent Judge auditing a 4-agent AI Investment Committee.',
       `Checklist: ${context.reviewChecklist.join('; ')}.`,
@@ -294,7 +345,7 @@ export function createGeminiCommitteeAdapters(options: GeminiCommitteeAdapterOpt
       `- riskMultiplier must be >= 0 and <= ${context.riskMultiplierCeiling}.`,
       `- If disposition is REDUCE, riskMultiplier MUST be strictly less than ${context.riskMultiplierCeiling}.`,
       `- If disposition is REJECT, set riskMultiplier to 0.`,
-      `- Verify whether fundamentals are present and reviewed (fundamentalsReviewed=true if fundamentals supplied and checked, or false if unavailable/unchecked).`,
+      assetRule,
       `- Research only — executionEligible is strictly false.`,
     ].join('\n');
 
@@ -314,11 +365,11 @@ export function createGeminiCommitteeAdapters(options: GeminiCommitteeAdapterOpt
           systemInstruction,
           thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
           responseMimeType: 'application/json',
-          responseSchema: JUDGE_SCHEMA,
+          responseSchema: buildJudgeSchema(pack.assetClass),
         },
       });
       const parsed = parseJsonResponse(response.text);
-      return {
+      const baseAssessment = {
         packId: pack.packId,
         packSha256: pack.canonicalSha256,
         assetClass: pack.assetClass,
@@ -332,6 +383,28 @@ export function createGeminiCommitteeAdapters(options: GeminiCommitteeAdapterOpt
         evidenceCompleteness: parsed.evidenceCompleteness,
         riskMultiplier: parsed.riskMultiplier,
         reasons: parsed.reasons,
+      };
+
+      if (pack.assetClass === 'OPTION') {
+        const { contract, quote } = pack.evidence as OptionEvidenceInput;
+        const mid = (quote.bid + quote.ask) / 2;
+        const spreadPct = mid > 0 ? (quote.ask - quote.bid) / mid : 1;
+        return {
+          ...baseAssessment,
+          optionReview: {
+            occSymbol: contract.occSymbol,
+            expirationDate: contract.expirationDate,
+            strike: contract.strike,
+            bidAskSpreadPct: spreadPct,
+            liquidityReviewed: Boolean(parsed.liquidityReviewed),
+            ivAndGreeksReviewed: Boolean(parsed.ivAndGreeksReviewed),
+            assignmentAndExerciseReviewed: Boolean(parsed.assignmentAndExerciseReviewed),
+          },
+        };
+      }
+
+      return {
+        ...baseAssessment,
         stockReview: {
           thesisInvalidationReviewed: Boolean(parsed.thesisInvalidationReviewed),
           fundamentalsReviewed: Boolean(parsed.fundamentalsReviewed),
@@ -346,6 +419,7 @@ export function createGeminiCommitteeAdapters(options: GeminiCommitteeAdapterOpt
 
   return {
     model,
+    promptVersion: GEMINI_COMMITTEE_PROMPT_VERSION,
     runAgent,
     judge,
     getLastUpstreamError: () => lastUpstreamError,

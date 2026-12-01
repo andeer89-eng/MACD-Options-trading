@@ -1,15 +1,18 @@
 import { createHash } from 'node:crypto';
 import { Router, type Request, type Response } from 'express';
 import type { MarketDataService } from '../services/marketData.ts';
+import { AlpacaApiError, type createAlpacaService } from '../services/alpaca.ts';
 import {
   buildMultiAssetEvidencePack,
   type EvidenceSource,
+  type OptionEvidenceInput,
   type StockEvidenceInput,
 } from '../services/multiAssetEvidencePack.ts';
 import { runMultiAgentCommittee, type CommitteeAgent } from '../services/multiAgentCommittee.ts';
 import { runIndependentJudge, type IndependentJudge, type JudgeResult } from '../services/independentJudge.ts';
 import {
   createGeminiCommitteeAdapters,
+  GEMINI_COMMITTEE_PROMPT_VERSION,
   GeminiCommitteeUnavailableError,
 } from '../services/geminiCommitteeAdapter.ts';
 import { selectClosedValidDailyCandles } from '../services/stockBotShadowStrategy.ts';
@@ -18,6 +21,7 @@ import { summarizeCboeOptionsChain } from '../../src/utils/cboeOptionsEngine.ts'
 import { SP500_UNIVERSE } from '../../src/data/sp500Universe.ts';
 
 const VALID_SYMBOL_REGEX = /^[A-Z][A-Z0-9.\-]{0,14}$/;
+const OCC_OPTION_REGEX = /^([A-Z]{1,6})(\d{6})([CP])(\d{8})$/;
 const ISO_DATE_REGEX = /^\d{4}-\d{2}-\d{2}$/;
 
 function isValidIsoDate(value: unknown): value is string {
@@ -30,8 +34,37 @@ function sha256Hex(value: unknown): string {
   return createHash('sha256').update(JSON.stringify(value)).digest('hex');
 }
 
+function parseOccSymbol(occSymbol: string): {
+  occSymbol: string;
+  underlyingSymbol: string;
+  expirationDate: string;
+  optionType: 'CALL' | 'PUT';
+  strike: number;
+} | null {
+  const match = occSymbol.match(OCC_OPTION_REGEX);
+  if (!match) return null;
+  const [, underlyingSymbol, yymmdd, cpFlag, strikeMill] = match;
+  const expirationDate = `20${yymmdd.slice(0, 2)}-${yymmdd.slice(2, 4)}-${yymmdd.slice(4, 6)}`;
+  if (!isValidIsoDate(expirationDate)) return null;
+  const strike = Number(strikeMill) / 1000;
+  if (!Number.isFinite(strike) || strike <= 0) return null;
+  return {
+    occSymbol,
+    underlyingSymbol,
+    expirationDate,
+    optionType: cpFlag === 'C' ? 'CALL' : 'PUT',
+    strike,
+  };
+}
+
+export type CommitteeAlpacaDependency = Pick<
+  ReturnType<typeof createAlpacaService>,
+  'getConfig' | 'getOptionContracts' | 'getOptionSnapshots'
+>;
+
 export interface CommitteeAdapters {
   model: string;
+  promptVersion?: string;
   runAgent: CommitteeAgent;
   judge: IndependentJudge;
   getLastUpstreamError: () => Error | null;
@@ -39,10 +72,23 @@ export interface CommitteeAdapters {
 
 export interface CommitteeRouterOptions {
   marketData: MarketDataService;
+  alpaca?: CommitteeAlpacaDependency;
   apiKeyOverride?: string;
   modelOverride?: string;
   adaptersFactoryOverride?: () => CommitteeAdapters;
   now?: () => number;
+}
+
+function extractOpraEntitlementReason(err: unknown): string | null {
+  const message = err instanceof Error ? err.message : String(err ?? '');
+  if (
+    /opra agreement is not signed|not entitled.*opra|opra.*subscription|subscription.*opra/i.test(
+      message,
+    )
+  ) {
+    return message;
+  }
+  return null;
 }
 
 export function createCommitteeRouter(options: CommitteeRouterOptions): Router {
@@ -58,16 +104,64 @@ export function createCommitteeRouter(options: CommitteeRouterOptions): Router {
       return;
     }
 
-    const allowedKeys = ['symbol', 'direction', 'assetClass'];
+    const allowedKeys = ['symbol', 'direction', 'assetClass', 'occSymbol', 'feed'];
     if (!Object.keys(body).every((k) => allowedKeys.includes(k))) {
       res.status(400).json({ error: 'Unexpected fields in committee request body.' });
       return;
     }
 
-    const rawSymbol = typeof body.symbol === 'string' ? body.symbol.trim().toUpperCase() : '';
-    if (!VALID_SYMBOL_REGEX.test(rawSymbol)) {
-      res.status(400).json({ error: 'Invalid ticker symbol format.' });
+    const assetClassRaw = body.assetClass === undefined ? 'STOCK' : String(body.assetClass).trim().toUpperCase();
+    if (assetClassRaw !== 'STOCK' && assetClassRaw !== 'OPTION') {
+      res.status(400).json({ error: 'assetClass must be STOCK or OPTION.' });
       return;
+    }
+    const assetClass = assetClassRaw as 'STOCK' | 'OPTION';
+
+    let explicitFeed: 'opra' | 'indicative' | null = null;
+    if (body.feed !== undefined) {
+      const feedRaw = typeof body.feed === 'string' ? body.feed.trim().toLowerCase() : '';
+      if (feedRaw !== 'opra' && feedRaw !== 'indicative') {
+        res.status(400).json({ error: 'feed must be opra or indicative.' });
+        return;
+      }
+      if (assetClass !== 'OPTION') {
+        res.status(400).json({ error: 'feed is only valid when assetClass is OPTION.' });
+        return;
+      }
+      explicitFeed = feedRaw as 'opra' | 'indicative';
+    }
+
+    const rawSymbolInput = typeof body.symbol === 'string' ? body.symbol.trim().toUpperCase() : '';
+    const rawOccInput = typeof body.occSymbol === 'string' ? body.occSymbol.trim().toUpperCase() : '';
+
+    let targetSymbol = rawSymbolInput;
+    let parsedOcc: ReturnType<typeof parseOccSymbol> = null;
+
+    if (assetClass === 'OPTION') {
+      const candidateOcc = rawOccInput || rawSymbolInput;
+      parsedOcc = parseOccSymbol(candidateOcc);
+      if (!parsedOcc) {
+        res.status(400).json({
+          error: 'occSymbol (valid OCC contract symbol) is required for OPTION assetClass.',
+        });
+        return;
+      }
+      if (rawSymbolInput && rawSymbolInput !== parsedOcc.underlyingSymbol && rawSymbolInput !== parsedOcc.occSymbol) {
+        res.status(400).json({
+          error: `symbol (${rawSymbolInput}) does not match occSymbol underlying (${parsedOcc.underlyingSymbol}).`,
+        });
+        return;
+      }
+      targetSymbol = parsedOcc.underlyingSymbol;
+    } else {
+      if (rawOccInput) {
+        res.status(400).json({ error: 'occSymbol is only valid when assetClass is OPTION.' });
+        return;
+      }
+      if (!VALID_SYMBOL_REGEX.test(targetSymbol)) {
+        res.status(400).json({ error: 'Invalid ticker symbol format.' });
+        return;
+      }
     }
 
     const directionRaw = body.direction === undefined ? 'BULLISH' : String(body.direction).trim().toUpperCase();
@@ -77,10 +171,15 @@ export function createCommitteeRouter(options: CommitteeRouterOptions): Router {
     }
     const direction = directionRaw as 'BULLISH' | 'BEARISH';
 
-    const assetClassRaw = body.assetClass === undefined ? 'STOCK' : String(body.assetClass).trim().toUpperCase();
-    if (assetClassRaw !== 'STOCK') {
-      res.status(400).json({ error: 'Only STOCK evidence packs are currently supported by this endpoint.' });
-      return;
+    if (assetClass === 'OPTION') {
+      const alpacaCfg = options.alpaca?.getConfig();
+      if (!options.alpaca || !alpacaCfg?.configured || alpacaCfg.paperViolation) {
+        res.status(503).json({
+          error: 'Alpaca Paper credentials are required to verify OPTION evidence packs.',
+          code: 'ALPACA_UNCONFIGURED',
+        });
+        return;
+      }
     }
 
     let adapters: CommitteeAdapters;
@@ -105,11 +204,49 @@ export function createCommitteeRouter(options: CommitteeRouterOptions): Router {
 
     try {
       const requestStartedMs = now();
-      const [rawCandles, marketHealth, secFilings, cboeChain] = await Promise.all([
-        options.marketData.fetchYahooData(rawSymbol, '1d', '6mo', 30),
+      let fallbackFromOpra = false;
+      let opraUnavailableReason: string | null = null;
+
+      const fetchOptionSnapshotsForResearch = async () => {
+        if (!(assetClass === 'OPTION' && parsedOcc)) return null;
+        const primaryFeed = explicitFeed ?? 'opra';
+        try {
+          return await options.alpaca!.getOptionSnapshots({
+            symbols: [parsedOcc.occSymbol],
+            feed: primaryFeed,
+          });
+        } catch (err) {
+          const entitlementReason =
+            explicitFeed === null ? extractOpraEntitlementReason(err) : null;
+          if (!entitlementReason) {
+            throw err;
+          }
+          fallbackFromOpra = true;
+          opraUnavailableReason = entitlementReason;
+          return await options.alpaca!.getOptionSnapshots({
+            symbols: [parsedOcc.occSymbol],
+            feed: 'indicative',
+          });
+        }
+      };
+
+      const [rawCandles, marketHealth, secFilings, cboeChain, optionSnapshotsResp, optionContracts] = await Promise.all([
+        options.marketData.fetchYahooData(targetSymbol, '1d', '6mo', 30),
         options.marketData.fetchMarketHealthReport(false).catch(() => null),
-        options.marketData.fetchSECFilings(rawSymbol).catch(() => null),
-        options.marketData.fetchCboeRawChain(rawSymbol, false).catch(() => null),
+        assetClass === 'STOCK' ? options.marketData.fetchSECFilings(targetSymbol).catch(() => null) : Promise.resolve(null),
+        assetClass === 'STOCK' ? options.marketData.fetchCboeRawChain(targetSymbol, false).catch(() => null) : Promise.resolve(null),
+        fetchOptionSnapshotsForResearch(),
+        assetClass === 'OPTION' && parsedOcc
+          ? options.alpaca!.getOptionContracts({
+              underlying: parsedOcc.underlyingSymbol,
+              type: parsedOcc.optionType === 'CALL' ? 'call' : 'put',
+              minDte: 1,
+              maxDte: 365,
+              minStrike: Number((parsedOcc.strike - 0.01).toFixed(2)),
+              maxStrike: Number((parsedOcc.strike + 0.01).toFixed(2)),
+              limit: 100,
+            }).catch(() => [])
+          : Promise.resolve([]),
       ]);
       const dataRetrievedMs = Math.max(requestStartedMs, now());
 
@@ -131,7 +268,7 @@ export function createCommitteeRouter(options: CommitteeRouterOptions): Router {
 
       if (validCandles.length < 30) {
         res.status(422).json({
-          error: `Date OHLCV insuficiente pentru ${rawSymbol} (${validCandles.length} bare valide; minim 30 necesare).`,
+          error: `Date OHLCV insuficiente pentru ${targetSymbol} (${validCandles.length} bare valide; minim 30 necesare).`,
           code: 'INSUFFICIENT_MARKET_DATA',
         });
         return;
@@ -142,7 +279,7 @@ export function createCommitteeRouter(options: CommitteeRouterOptions): Router {
       const cboeSummary =
         cboeChain && Array.isArray(cboeChain.rawOptions) && cboeChain.rawOptions.length > 0
           ? summarizeCboeOptionsChain({
-              symbol: rawSymbol,
+              symbol: targetSymbol,
               underlyingPrice: cboeChain.currentPrice ?? spotPrice,
               rawOptions: cboeChain.rawOptions,
               maxExpirations: 3,
@@ -150,31 +287,46 @@ export function createCommitteeRouter(options: CommitteeRouterOptions): Router {
             })
           : null;
 
-      const confluence = evaluateCandidate360Confluence(rawSymbol, validCandles, direction, {
+      const confluence = evaluateCandidate360Confluence(targetSymbol, validCandles, direction, {
         cboeSummary,
       });
 
-      if (!confluence) {
+      if (assetClass === 'STOCK' && !confluence) {
         res.status(422).json({
-          error: `Evaluarea Confluence 360° nu a putut fi calculată pentru ${rawSymbol}.`,
+          error: `Evaluarea Confluence 360° nu a putut fi calculată pentru ${targetSymbol}.`,
           code: 'CONFLUENCE_EVALUATION_FAILED',
         });
         return;
       }
 
-      const asOfMs = dataRetrievedMs;
-      const asOfDate = new Date(asOfMs).toISOString().slice(0, 10);
-      const generatedAtMs = Math.max(asOfMs, now());
+      const allowNewEntries = marketHealth?.current ? Boolean(marketHealth.current.allowNewEntries) : true;
+      let riskStatus: 'OK' | 'CAUTION' | 'HALTED' | 'DATA_INVALID' = !marketHealth?.current
+        ? 'CAUTION'
+        : !allowNewEntries || marketHealth.current.safetyStatus === 'CRASH_DEFENSE'
+          ? 'HALTED'
+          : marketHealth.current.safetyStatus === 'CAUTIOUS'
+            ? 'CAUTION'
+            : 'OK';
+
+      const riskReasons = marketHealth?.current?.reasons?.length
+        ? [...marketHealth.current.reasons]
+        : [`Public ${assetClass} research snapshot (no broker execution authority).`];
+
+      let asOfMs = dataRetrievedMs;
+      let generatedAtMs = Math.max(asOfMs, now());
 
       const sources: EvidenceSource[] = [
         {
           kind: 'MARKET_OHLCV',
           provider: 'Yahoo Finance v8 (1D)',
           retrievedAt: dataRetrievedMs,
-          uri: `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(rawSymbol)}`,
+          uri: `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(targetSymbol)}`,
           sha256: sha256Hex(validCandles),
         },
-        {
+      ];
+
+      if (confluence) {
+        sources.push({
           kind: 'QUANT_CONFLUENCE_360_ML4T',
           provider: 'Confluence 360° + ML4T 1D Causal Engine',
           retrievedAt: dataRetrievedMs,
@@ -183,8 +335,8 @@ export function createCommitteeRouter(options: CommitteeRouterOptions): Router {
             overallGrade: confluence.overallGrade,
             ml4tProfile: confluence.ml4tProfile,
           }),
-        },
-      ];
+        });
+      }
 
       if (marketHealth?.current) {
         sources.push({
@@ -195,123 +347,224 @@ export function createCommitteeRouter(options: CommitteeRouterOptions): Router {
         });
       }
 
-      if (cboeSummary?.chainAvailable) {
+      let packResult: ReturnType<typeof buildMultiAssetEvidencePack>;
+      let optionFeedUsed: 'opra' | 'indicative' | null = null;
+
+      if (assetClass === 'OPTION' && parsedOcc) {
+        const snap = optionSnapshotsResp?.snapshots.find((s) => s.symbol === parsedOcc!.occSymbol);
+        if (!snap || snap.quoteStatus === 'MISSING') {
+          res.status(422).json({
+            error: `Snapshot-ul OPRA/Indicative nu este disponibil pentru contractul ${parsedOcc.occSymbol}.`,
+            code: 'OPTION_SNAPSHOT_UNAVAILABLE',
+          });
+          return;
+        }
+        optionFeedUsed = snap.feed;
+        if (snap.feed === 'indicative') {
+          if (riskStatus === 'OK') {
+            riskStatus = 'CAUTION';
+          }
+          if (!riskReasons.includes('OPTION_INDICATIVE_FEED_ONLY_NO_OPRA_ENTITLEMENT')) {
+            riskReasons.push('OPTION_INDICATIVE_FEED_ONLY_NO_OPRA_ENTITLEMENT');
+          }
+        }
+        const quoteAtMs = snap.quoteTimestamp ? Date.parse(snap.quoteTimestamp) : NaN;
+        if (
+          !Number.isFinite(quoteAtMs) ||
+          quoteAtMs > dataRetrievedMs + 5_000 ||
+          snap.bidPrice === null ||
+          snap.askPrice === null ||
+          snap.delta === null ||
+          snap.gamma === null ||
+          snap.theta === null ||
+          snap.vega === null ||
+          snap.impliedVolatility === null
+        ) {
+          res.status(422).json({
+            error: `Datele de cotație sau Greeks Options sunt incomplete pentru ${parsedOcc.occSymbol}.`,
+            code: 'OPTION_QUOTE_INCOMPLETE',
+          });
+          return;
+        }
+        asOfMs = Math.max(dataRetrievedMs, quoteAtMs);
+        generatedAtMs = Math.max(asOfMs, now());
+
+        const matchedContract = optionContracts.find((c) => c.symbol === parsedOcc!.occSymbol);
+        const openInterest = matchedContract?.open_interest !== null && matchedContract?.open_interest !== undefined
+          ? Math.max(0, matchedContract.open_interest)
+          : 0;
+
         sources.push({
-          kind: 'OPTIONS_FLOW',
-          provider: cboeChain?.sourceProvider === 'yahoo_options' ? 'Yahoo Options Chain' : 'CBOE Delayed Quotes',
+          kind: 'OPTIONS_OPRA_SNAPSHOT',
+          provider: `Alpaca Options Data (${snap.feed})`,
           retrievedAt: dataRetrievedMs,
-          sha256: sha256Hex({
-            putCallRatio: cboeSummary.putCallRatio,
-            totalGexMillions: cboeSummary.totalGexMillions,
-          }),
+          sha256: sha256Hex(snap),
         });
-      }
-
-      let fundamentals: StockEvidenceInput['fundamentals'] | undefined;
-      if (secFilings?.available && Array.isArray(secFilings.filings)) {
-        const validFacts = secFilings.filings
-          .filter(
-            (f: any) =>
-              f &&
-              typeof f.form === 'string' &&
-              f.form.trim().length > 0 &&
-              isValidIsoDate(f.filingDate) &&
-              f.filingDate <= asOfDate &&
-              isValidIsoDate(f.reportDate) &&
-              typeof f.accessionNumber === 'string' &&
-              f.accessionNumber.trim().length > 0 &&
-              typeof f.url === 'string' &&
-              /^https:\/\//.test(f.url),
-          )
-          .slice(0, 6)
-          .map((f: any) => ({
-            metric: `SEC Form ${String(f.form).trim()}`,
-            value: null,
-            unit: String(f.description || `Form ${f.form}`).slice(0, 80),
-            periodEnd: String(f.reportDate),
-            filingDate: String(f.filingDate),
-            accession: String(f.accessionNumber).trim(),
-            sourceUri: String(f.url).trim(),
-          }));
-
-        if (validFacts.length > 0) {
-          fundamentals = {
-            asOfDate,
-            facts: validFacts,
-          };
+        if (matchedContract) {
           sources.push({
-            kind: 'SEC_EDGAR_FILINGS',
-            provider: 'SEC EDGAR Submissions',
+            kind: 'OPTION_CONTRACT_METADATA',
+            provider: 'Alpaca Options Contracts API',
             retrievedAt: dataRetrievedMs,
-            uri: validFacts[0].sourceUri,
-            sha256: sha256Hex(validFacts),
+            sha256: sha256Hex(matchedContract),
           });
         }
-      }
 
-      const spMeta = SP500_UNIVERSE.find((item) => item.symbol === rawSymbol);
-      const allowNewEntries = marketHealth?.current ? Boolean(marketHealth.current.allowNewEntries) : true;
-      const riskStatus: 'OK' | 'CAUTION' | 'HALTED' | 'DATA_INVALID' = !marketHealth?.current
-        ? 'CAUTION'
-        : !allowNewEntries || marketHealth.current.safetyStatus === 'CRASH_DEFENSE'
-          ? 'HALTED'
-          : marketHealth.current.safetyStatus === 'CAUTIOUS'
-            ? 'CAUTION'
-            : 'OK';
-
-      const riskReasons = marketHealth?.current?.reasons?.length
-        ? [...marketHealth.current.reasons]
-        : ['Public equity research snapshot (no broker execution authority).'];
-
-      const stockEvidence: StockEvidenceInput = {
-        symbol: rawSymbol,
-        market: {
-          provider: 'Yahoo Finance v8 (1D)',
-          retrievedAt: dataRetrievedMs,
-          timeframe: '1d',
-          candles: validCandles.map((c) => ({
-            timestamp: Number(c.timestamp),
-            dateStr: c.dateStr ?? new Date(Number(c.timestamp)).toISOString().slice(0, 10),
-            open: Number(c.open),
-            high: Number(c.high),
-            low: Number(c.low),
-            close: Number(c.close),
-            volume: Number(c.volume || 0),
-          })),
-          payloadSha256: sha256Hex(validCandles),
-        },
-        technical: {
-          sector: spMeta?.sector ?? confluence.sector,
-          direction,
-          closedDailyBarsOnly: closedCandles.length >= 30,
-          confluence360: {
-            overallScore: confluence.overallScore,
-            overallGrade: confluence.overallGrade,
-            confidenceTier: confluence.confidenceTier,
-            angles: confluence.angles,
-            executionPlan: confluence.executionPlan,
+        const optionEvidence: OptionEvidenceInput = {
+          contract: {
+            occSymbol: parsedOcc.occSymbol,
+            underlyingSymbol: parsedOcc.underlyingSymbol,
+            optionType: parsedOcc.optionType,
+            expirationDate: parsedOcc.expirationDate,
+            strike: parsedOcc.strike,
+            multiplier: 100,
           },
-          ml4tProfile: confluence.ml4tProfile ?? null,
-          marketHealth: marketHealth?.current ?? null,
-        },
-        ...(fundamentals ? { fundamentals } : {}),
-      };
+          quote: {
+            bid: snap.bidPrice,
+            ask: snap.askPrice,
+            bidSize: snap.bidSize,
+            askSize: snap.askSize,
+            ...(snap.tradePrice !== null ? { last: snap.tradePrice } : {}),
+            volume: snap.tradeSize,
+            openInterest,
+            impliedVolatility: snap.impliedVolatility,
+            greeks: {
+              delta: snap.delta,
+              gamma: snap.gamma,
+              theta: snap.theta,
+              vega: snap.vega,
+            },
+            quoteAt: quoteAtMs,
+            underlyingPrice: spotPrice,
+          },
+          market: {
+            provider: `Alpaca Options Data (${snap.feed})`,
+            retrievedAt: dataRetrievedMs,
+            payloadSha256: sha256Hex(snap),
+          },
+        };
 
-      const packResult = buildMultiAssetEvidencePack({
-        assetClass: 'STOCK',
-        symbol: rawSymbol,
-        generatedAt: generatedAtMs,
-        asOf: asOfMs,
-        sources,
-        risk: {
-          evaluatedAt: dataRetrievedMs,
-          allowNewEntries,
-          status: riskStatus,
-          reasons: riskReasons,
-          policyVersion: 'CONFLUENCE_360_ML4T_RESEARCH_V1',
-        },
-        stock: stockEvidence,
-      });
+        packResult = buildMultiAssetEvidencePack({
+          assetClass: 'OPTION',
+          symbol: parsedOcc.underlyingSymbol,
+          generatedAt: generatedAtMs,
+          asOf: asOfMs,
+          sources,
+          risk: {
+            evaluatedAt: dataRetrievedMs,
+            allowNewEntries,
+            status: riskStatus,
+            reasons: riskReasons,
+            policyVersion: 'OPTION_OPRA_RESEARCH_V1',
+          },
+          option: optionEvidence,
+        });
+      } else {
+        const asOfDate = new Date(asOfMs).toISOString().slice(0, 10);
+        if (cboeSummary?.chainAvailable) {
+          sources.push({
+            kind: 'OPTIONS_FLOW',
+            provider: cboeChain?.sourceProvider === 'yahoo_options' ? 'Yahoo Options Chain' : 'CBOE Delayed Quotes',
+            retrievedAt: dataRetrievedMs,
+            sha256: sha256Hex({
+              putCallRatio: cboeSummary.putCallRatio,
+              totalGexMillions: cboeSummary.totalGexMillions,
+            }),
+          });
+        }
+
+        let fundamentals: StockEvidenceInput['fundamentals'] | undefined;
+        if (secFilings?.available && Array.isArray(secFilings.filings)) {
+          const validFacts = secFilings.filings
+            .filter(
+              (f: any) =>
+                f &&
+                typeof f.form === 'string' &&
+                f.form.trim().length > 0 &&
+                isValidIsoDate(f.filingDate) &&
+                f.filingDate <= asOfDate &&
+                isValidIsoDate(f.reportDate) &&
+                typeof f.accessionNumber === 'string' &&
+                f.accessionNumber.trim().length > 0 &&
+                typeof f.url === 'string' &&
+                /^https:\/\//.test(f.url),
+            )
+            .slice(0, 6)
+            .map((f: any) => ({
+              metric: `SEC Form ${String(f.form).trim()}`,
+              value: null,
+              unit: String(f.description || `Form ${f.form}`).slice(0, 80),
+              periodEnd: String(f.reportDate),
+              filingDate: String(f.filingDate),
+              accession: String(f.accessionNumber).trim(),
+              sourceUri: String(f.url).trim(),
+            }));
+
+          if (validFacts.length > 0) {
+            fundamentals = {
+              asOfDate,
+              facts: validFacts,
+            };
+            sources.push({
+              kind: 'SEC_EDGAR_FILINGS',
+              provider: 'SEC EDGAR Submissions',
+              retrievedAt: dataRetrievedMs,
+              uri: validFacts[0].sourceUri,
+              sha256: sha256Hex(validFacts),
+            });
+          }
+        }
+
+        const spMeta = SP500_UNIVERSE.find((item) => item.symbol === targetSymbol);
+        const stockEvidence: StockEvidenceInput = {
+          symbol: targetSymbol,
+          market: {
+            provider: 'Yahoo Finance v8 (1D)',
+            retrievedAt: dataRetrievedMs,
+            timeframe: '1d',
+            candles: validCandles.map((c) => ({
+              timestamp: Number(c.timestamp),
+              dateStr: c.dateStr ?? new Date(Number(c.timestamp)).toISOString().slice(0, 10),
+              open: Number(c.open),
+              high: Number(c.high),
+              low: Number(c.low),
+              close: Number(c.close),
+              volume: Number(c.volume || 0),
+            })),
+            payloadSha256: sha256Hex(validCandles),
+          },
+          technical: {
+            sector: spMeta?.sector ?? confluence!.sector,
+            direction,
+            closedDailyBarsOnly: closedCandles.length >= 30,
+            confluence360: {
+              overallScore: confluence!.overallScore,
+              overallGrade: confluence!.overallGrade,
+              confidenceTier: confluence!.confidenceTier,
+              angles: confluence!.angles,
+              executionPlan: confluence!.executionPlan,
+            },
+            ml4tProfile: confluence!.ml4tProfile ?? null,
+            marketHealth: marketHealth?.current ?? null,
+          },
+          ...(fundamentals ? { fundamentals } : {}),
+        };
+
+        packResult = buildMultiAssetEvidencePack({
+          assetClass: 'STOCK',
+          symbol: targetSymbol,
+          generatedAt: generatedAtMs,
+          asOf: asOfMs,
+          sources,
+          risk: {
+            evaluatedAt: dataRetrievedMs,
+            allowNewEntries,
+            status: riskStatus,
+            reasons: riskReasons,
+            policyVersion: 'CONFLUENCE_360_ML4T_RESEARCH_V1',
+          },
+          stock: stockEvidence,
+        });
+      }
 
       if (!packResult.ok) {
         res.status(422).json({
@@ -323,6 +576,8 @@ export function createCommitteeRouter(options: CommitteeRouterOptions): Router {
 
       const committee = await runMultiAgentCommittee(packResult.pack, adapters.runAgent, {
         now: () => Math.max(generatedAtMs, now()),
+        model: adapters.model,
+        promptVersion: adapters.promptVersion ?? GEMINI_COMMITTEE_PROMPT_VERSION,
       });
 
       const upstreamError = adapters.getLastUpstreamError();
@@ -342,9 +597,15 @@ export function createCommitteeRouter(options: CommitteeRouterOptions): Router {
       }
 
       res.status(200).json({
-        symbol: rawSymbol,
+        symbol: targetSymbol,
+        assetClass,
+        ...(parsedOcc ? { occSymbol: parsedOcc.occSymbol } : {}),
+        ...(optionFeedUsed ? { feed: optionFeedUsed, fallbackFromOpra } : {}),
+        ...(opraUnavailableReason ? { opraUnavailableReason } : {}),
         direction,
-        model: adapters.model,
+        model: committee.model,
+        promptVersion: committee.promptVersion,
+        limitations: committee.limitations,
         executionEligible: false,
         evidencePack: {
           packId: packResult.pack.packId,
@@ -355,19 +616,28 @@ export function createCommitteeRouter(options: CommitteeRouterOptions): Router {
           sources: packResult.pack.sources,
           risk: packResult.pack.risk,
         },
-        confluenceSummary: {
-          overallScore: confluence.overallScore,
-          overallGrade: confluence.overallGrade,
-          confidenceTier: confluence.confidenceTier,
-          ml4tScore: confluence.ml4tProfile?.ml4tScore ?? null,
-          ml4tAlignedCount: confluence.ml4tProfile?.alignedCount ?? null,
-          ml4tTotalEvaluated: confluence.ml4tProfile?.totalEvaluated ?? null,
-          ml4tEdgeDeltaPts: confluence.ml4tProfile?.edgeDeltaPts ?? null,
-        },
+        confluenceSummary: confluence
+          ? {
+              overallScore: confluence.overallScore,
+              overallGrade: confluence.overallGrade,
+              confidenceTier: confluence.confidenceTier,
+              ml4tScore: confluence.ml4tProfile?.ml4tScore ?? null,
+              ml4tAlignedCount: confluence.ml4tProfile?.alignedCount ?? null,
+              ml4tTotalEvaluated: confluence.ml4tProfile?.totalEvaluated ?? null,
+              ml4tEdgeDeltaPts: confluence.ml4tProfile?.edgeDeltaPts ?? null,
+            }
+          : null,
         committee,
         judge,
       });
     } catch (err) {
+      if (err instanceof AlpacaApiError) {
+        res.status(err.status === 503 ? 503 : 502).json({
+          error: `Alpaca OPRA / Options Data upstream error: ${err.message}`,
+          code: 'ALPACA_UPSTREAM_ERROR',
+        });
+        return;
+      }
       res.status(500).json({
         error: err instanceof Error ? err.message : 'Internal AI Investment Committee error.',
         code: 'COMMITTEE_INTERNAL_ERROR',

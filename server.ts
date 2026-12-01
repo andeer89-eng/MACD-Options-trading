@@ -25,6 +25,13 @@ import { createStockBotShadowStrategy } from './server/services/stockBotShadowSt
 import { createOptionBotShadowStrategy } from './server/services/optionBotShadowStrategy.ts';
 import { createTradingOrchestrator } from './server/services/tradingOrchestrator.ts';
 import { createFirestorePredictionJournal } from './server/services/predictionJournalFirestore.ts';
+import { createOpraSnapshotsRouter } from './server/routes/opraSnapshots.ts';
+import { createQuantValidationRouter } from './server/routes/quantValidation.ts';
+import {
+  createFirestoreOpraSnapshotStore,
+  createInMemoryOpraSnapshotStore,
+  type OpraSnapshotStore,
+} from './server/services/opraSnapshotRecorder.ts';
 
 const PORT = process.env.PORT ? parseInt(process.env.PORT, 10) : 3000;
 const isProduction = process.env.NODE_ENV === 'production';
@@ -56,6 +63,7 @@ export interface CreateAppOptions extends MarketDataServiceOptions {
   optionBotShadowStrategyOverride?: { evaluate: (portfolio: any, options?: { signal?: AbortSignal }) => Promise<any> };
   committeeApiKeyOverride?: string;
   committeeAdaptersFactoryOverride?: () => CommitteeAdapters;
+  opraSnapshotStoreOverride?: OpraSnapshotStore;
 }
 
 export async function createApp(options: CreateAppOptions = {}): Promise<{ app: Express; startBackgroundWorkers: () => void }> {
@@ -78,6 +86,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<{ app: 
   app.use(createStreamRouter(marketData, { pulseIntervalMs: options.streamPulseIntervalMs }));
   app.use(createCommitteeRouter({
     marketData,
+    alpaca,
     apiKeyOverride: options.committeeApiKeyOverride,
     adaptersFactoryOverride: options.committeeAdaptersFactoryOverride,
   }));
@@ -86,7 +95,11 @@ export async function createApp(options: CreateAppOptions = {}): Promise<{ app: 
   const firebaseProjectId = options.firebaseProjectIdOverride || process.env.FIREBASE_PROJECT_ID || firebaseConfig.projectId;
   const serviceAccountJson = options.firebaseServiceAccountJsonOverride ?? process.env.FIREBASE_SERVICE_ACCOUNT_JSON;
   const executionLedger = options.executionLedgerOverride ?? (serviceAccountJson
-    ? createExecutionLedger({ projectId: firebaseProjectId, serviceAccountJson })
+    ? createExecutionLedger({
+        projectId: firebaseProjectId,
+        databaseId: firebaseConfig.firestoreDatabaseId,
+        serviceAccountJson,
+      })
     : undefined);
   const executionLedgerRequired = options.executionLedgerRequiredOverride ??
     (process.env.EXECUTION_LEDGER_REQUIRED === 'true' || (isProduction && process.env.EXECUTION_LEDGER_REQUIRED !== 'false'));
@@ -112,6 +125,27 @@ export async function createApp(options: CreateAppOptions = {}): Promise<{ app: 
         fetchImpl: options.firebaseAuthFetchOverride,
       })
     : undefined);
+
+  const opraSnapshotStore: OpraSnapshotStore = options.opraSnapshotStoreOverride ?? (serviceAccountJson
+    ? createFirestoreOpraSnapshotStore({
+        projectId: firebaseProjectId,
+        databaseId: firebaseConfig.firestoreDatabaseId,
+        serviceAccountJson,
+        fetchImpl: options.firebaseAuthFetchOverride,
+      })
+    : createInMemoryOpraSnapshotStore());
+
+  app.use(createOpraSnapshotsRouter({
+    alpaca,
+    marketData,
+    store: opraSnapshotStore,
+  }));
+
+  app.use(createQuantValidationRouter({
+    opraSnapshotStore,
+    marketData,
+    alpaca,
+  }));
 
   app.use(createPredictionCalibrationRouter({
     projectId: firebaseProjectId,

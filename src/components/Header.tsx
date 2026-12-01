@@ -309,6 +309,16 @@ export const QUICK_JUMP_TARGETS: JumpDestination[] = [
     description: 'Complete multi-oscillator divergence & 1% risk methodology guide',
   },
   {
+    id: 'quant-validation',
+    tab: 'quant',
+    subTab: 'validation',
+    label: 'Sprint 2 Quant Validation',
+    group: 'Quant Lab',
+    icon: Sparkles,
+    color: 'text-emerald-400',
+    description: 'OPRA quality audit, Backtest-Shadow parity, cross-bot stress, Triple-Barrier & shortfall',
+  },
+  {
     id: 'ops-alerts',
     tab: 'ops',
     subTab: 'alerts',

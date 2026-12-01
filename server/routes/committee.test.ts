@@ -3,8 +3,13 @@ import assert from 'node:assert/strict';
 import express from 'express';
 import type { AddressInfo } from 'node:net';
 import { createMarketDataService } from '../services/marketData.ts';
+import { AlpacaApiError } from '../services/alpaca.ts';
 import { createGeminiCommitteeAdapters } from '../services/geminiCommitteeAdapter.ts';
-import { createCommitteeRouter } from './committee.ts';
+import {
+  createCommitteeRouter,
+  type CommitteeAlpacaDependency,
+} from './committee.ts';
+import { COMMITTEE_PROMPT_VERSION } from '../services/multiAgentCommittee.ts';
 
 function buildValidCandles(count = 75) {
   const start = Date.parse('2026-08-01T00:00:00.000Z');
@@ -21,6 +26,62 @@ function buildValidCandles(count = 75) {
       volume: 15_000_000 + idx * 50_000,
     };
   });
+}
+
+function buildMockAlpaca(overrides: {
+  configured?: boolean;
+  quoteTimestamp?: string;
+  openInterest?: number;
+} = {}): CommitteeAlpacaDependency {
+  const configured = overrides.configured ?? true;
+  return {
+    getConfig: () => ({
+      configured,
+      mode: 'PAPER',
+      paperEndpoint: 'https://paper-api.alpaca.markets',
+      dataEndpoint: 'https://data.alpaca.markets',
+      message: configured ? 'Configured' : 'Unconfigured',
+    }),
+    getOptionContracts: async () => [
+      {
+        id: 'opt-1',
+        symbol: 'AAPL261218C00210000',
+        name: 'AAPL Dec 18 2026 210 Call',
+        underlying_symbol: 'AAPL',
+        expiration_date: '2026-12-18',
+        type: 'call',
+        strike_price: 210,
+        close_price: 4.85,
+        open_interest: overrides.openInterest ?? 1450,
+        tradable: true,
+      },
+    ],
+    getOptionSnapshots: async ({ symbols, feed }) => ({
+      feed: feed ?? 'opra',
+      fetchedAt: '2026-11-30T10:00:00.000Z',
+      snapshots: symbols.map((symbol) => ({
+        symbol,
+        feed: feed ?? 'opra',
+        bidPrice: 4.8,
+        askPrice: 5.0,
+        bidSize: 25,
+        askSize: 30,
+        quoteTimestamp: overrides.quoteTimestamp ?? '2026-11-30T09:59:45.000Z',
+        quoteAgeMs: 15_000,
+        spreadPercent: 4.0816,
+        delta: 0.42,
+        gamma: 0.035,
+        theta: -0.08,
+        vega: 0.24,
+        impliedVolatility: 0.29,
+        tradePrice: 4.9,
+        tradeSize: 120,
+        tradeTimestamp: overrides.quoteTimestamp ?? '2026-11-30T09:59:40.000Z',
+        quoteStatus: 'FRESH',
+        isUsable: true,
+      })),
+    }),
+  };
 }
 
 async function withCommitteeServer(
@@ -60,13 +121,51 @@ test('POST /api/research/committee rejects invalid inputs with HTTP 400', async 
     });
     assert.equal(extraKey.status, 400);
 
-    const badAsset = await fetch(`${baseUrl}/api/research/committee`, {
+    const missingOcc = await fetch(`${baseUrl}/api/research/committee`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ symbol: 'AAPL', assetClass: 'OPTION' }),
     });
-    assert.equal(badAsset.status, 400);
+    assert.equal(missingOcc.status, 400);
+
+    const mismatchedSymbol = await fetch(`${baseUrl}/api/research/committee`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        symbol: 'MSFT',
+        assetClass: 'OPTION',
+        occSymbol: 'AAPL261218C00210000',
+      }),
+    });
+    assert.equal(mismatchedSymbol.status, 400);
   });
+});
+
+test('POST /api/research/committee fails closed with 503 when OPTION requested without Alpaca credentials', async () => {
+  const marketData = createMarketDataService({
+    fetchYahooDataOverride: async () => buildValidCandles(),
+  });
+  await withCommitteeServer(
+    {
+      marketData,
+      alpaca: buildMockAlpaca({ configured: false }),
+      apiKeyOverride: 'test-key',
+    },
+    async (baseUrl) => {
+      const res = await fetch(`${baseUrl}/api/research/committee`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          symbol: 'AAPL',
+          assetClass: 'OPTION',
+          occSymbol: 'AAPL261218C00210000',
+        }),
+      });
+      assert.equal(res.status, 503);
+      const body = (await res.json()) as any;
+      assert.equal(body.code, 'ALPACA_UNCONFIGURED');
+    },
+  );
 });
 
 test('POST /api/research/committee fails closed with 503 when GEMINI_API_KEY is missing', async () => {
@@ -223,18 +322,207 @@ test('POST /api/research/committee builds verified Evidence Pack and runs 4-agen
       assert.equal(res.headers.get('cache-control'), 'no-store');
       const body = (await res.json()) as any;
       assert.equal(body.symbol, 'AAPL');
+      assert.equal(body.assetClass, 'STOCK');
       assert.equal(body.model, 'gemini-4-hydrogen');
+      assert.equal(body.promptVersion, COMMITTEE_PROMPT_VERSION);
+      assert.equal(Array.isArray(body.limitations) && body.limitations.length >= 3, true);
       assert.equal(body.executionEligible, false);
       assert.equal(/^[a-f0-9]{64}$/.test(body.evidencePack.canonicalSha256), true);
       assert.equal(body.evidencePack.sourcesCount >= 3, true);
       assert.equal(body.confluenceSummary.ml4tTotalEvaluated, 8);
       assert.equal(body.committee.decision, 'ADVANCE_TO_JUDGE');
+      assert.equal(body.committee.model, 'gemini-4-hydrogen');
+      assert.equal(body.committee.promptVersion, COMMITTEE_PROMPT_VERSION);
       assert.equal(body.committee.assessments.length, 4);
       assert.equal(body.committee.executionEligible, false);
       assert.equal(body.judge.disposition, 'REDUCE');
       assert.equal(body.judge.assessment.conflictDetected, true);
       assert.equal(body.judge.riskMultiplierCeiling, 0.6);
       assert.equal(body.judge.executionEligible, false);
+    },
+  );
+});
+
+test('POST /api/research/committee evaluates OPTION evidence pack with verified optionReview', async () => {
+  const fixedNow = Date.parse('2026-11-30T10:00:00.000Z');
+  const marketData = createMarketDataService({
+    fetchYahooDataOverride: async (sym) => {
+      if (sym === '^VIX' || sym === '^VIX3M') {
+        return buildValidCandles(75).map((c) => ({ ...c, open: 16, high: 17, low: 15.5, close: 16.2 }));
+      }
+      if (sym === '^VVIX') {
+        return buildValidCandles(75).map((c) => ({ ...c, open: 84, high: 86, low: 82, close: 84 }));
+      }
+      return buildValidCandles(75);
+    },
+  });
+
+  const adapter = createGeminiCommitteeAdapters({
+    model: 'gemini-4-hydrogen',
+    clientOverride: {
+      models: {
+        generateContent: async ({ contents }) => {
+          if (contents.includes('Independently adjudicate')) {
+            return {
+              text: JSON.stringify({
+                disposition: 'APPROVE',
+                summary: 'OPRA quote fresh, tight spread, healthy OI, and delta aligned with 1D trend.',
+                confidence: 0.79,
+                sourceRefs: ['source:0', 'source:2', 'source:3'],
+                evidenceCompleteness: 'COMPLETE',
+                riskMultiplier: 0.75,
+                reasons: ['Liquidity, IV/Greeks, and assignment risk verified cleanly.'],
+                liquidityReviewed: true,
+                ivAndGreeksReviewed: true,
+                assignmentAndExerciseReviewed: true,
+              }),
+            };
+          }
+          if (contents.includes('role=RISK')) {
+            return {
+              text: JSON.stringify({
+                summary: 'Option spread and OI satisfy policy; cap risk multiplier at 0.75.',
+                stance: 'NEUTRAL',
+                confidence: 0.84,
+                sourceRefs: ['source:0', 'source:3'],
+                risks: ['Theta decay into expiry'],
+                vetoNewRisk: false,
+                maxRiskMultiplier: 0.75,
+                riskReasons: ['OPRA spread ~4% and OI 1450'],
+              }),
+            };
+          }
+          if (contents.includes('role=BEAR')) {
+            return {
+              text: JSON.stringify({
+                summary: 'Negative theta creates time decay drag if underlying consolidates.',
+                stance: 'BEARISH',
+                confidence: 0.55,
+                sourceRefs: ['source:0', 'source:3'],
+                risks: ['IV compression post-rally'],
+              }),
+            };
+          }
+          return {
+            text: JSON.stringify({
+              summary: '0.42 delta call offers convex upside exposure with manageable spread.',
+              stance: 'BULLISH',
+              confidence: 0.76,
+              sourceRefs: ['source:0', 'source:3'],
+              risks: ['Vega sensitivity'],
+            }),
+          };
+        },
+      },
+    },
+  });
+
+  await withCommitteeServer(
+    {
+      marketData,
+      alpaca: buildMockAlpaca(),
+      adaptersFactoryOverride: () => adapter,
+      now: () => fixedNow,
+    },
+    async (baseUrl) => {
+      const res = await fetch(`${baseUrl}/api/research/committee`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          symbol: 'AAPL',
+          assetClass: 'OPTION',
+          occSymbol: 'AAPL261218C00210000',
+          direction: 'BULLISH',
+        }),
+      });
+      assert.equal(res.status, 200);
+      const body = (await res.json()) as any;
+      assert.equal(body.symbol, 'AAPL');
+      assert.equal(body.assetClass, 'OPTION');
+      assert.equal(body.occSymbol, 'AAPL261218C00210000');
+      assert.equal(body.executionEligible, false);
+      assert.equal(body.judge.disposition, 'APPROVE');
+      assert.equal(body.judge.assessment.stockReview, undefined);
+      assert.equal(body.judge.assessment.optionReview.occSymbol, 'AAPL261218C00210000');
+      assert.equal(body.judge.assessment.optionReview.strike, 210);
+      assert.equal(body.judge.assessment.optionReview.liquidityReviewed, true);
+      assert.equal(body.judge.assessment.optionReview.ivAndGreeksReviewed, true);
+      assert.equal(body.judge.assessment.optionReview.assignmentAndExerciseReviewed, true);
+      assert.equal(body.judge.executionEligible, false);
+    },
+  );
+});
+
+test('POST /api/research/committee deterministically rejects stale OPTION quote in Independent Judge', async () => {
+  const fixedNow = Date.parse('2026-11-30T10:00:00.000Z');
+  const marketData = createMarketDataService({
+    fetchYahooDataOverride: async (sym) => {
+      if (sym === '^VIX' || sym === '^VIX3M') {
+        return buildValidCandles(75).map((c) => ({ ...c, open: 16, high: 17, low: 15.5, close: 16.2 }));
+      }
+      if (sym === '^VVIX') {
+        return buildValidCandles(75).map((c) => ({ ...c, open: 84, high: 86, low: 82, close: 84 }));
+      }
+      return buildValidCandles(75);
+    },
+  });
+
+  const adapter = createGeminiCommitteeAdapters({
+    model: 'gemini-4-hydrogen',
+    clientOverride: {
+      models: {
+        generateContent: async ({ contents }) => {
+          if (contents.includes('role=RISK')) {
+            return {
+              text: JSON.stringify({
+                summary: 'Risk review completed.',
+                stance: 'NEUTRAL',
+                confidence: 0.7,
+                sourceRefs: ['source:0'],
+                risks: ['Quote age concern'],
+                vetoNewRisk: false,
+                maxRiskMultiplier: 0.8,
+                riskReasons: ['Proceed to judge'],
+              }),
+            };
+          }
+          return {
+            text: JSON.stringify({
+              summary: 'Analyst view.',
+              stance: 'BULLISH',
+              confidence: 0.7,
+              sourceRefs: ['source:0'],
+              risks: ['Gamma risk'],
+            }),
+          };
+        },
+      },
+    },
+  });
+
+  await withCommitteeServer(
+    {
+      marketData,
+      alpaca: buildMockAlpaca({ quoteTimestamp: '2026-11-30T09:50:00.000Z' }),
+      adaptersFactoryOverride: () => adapter,
+      now: () => fixedNow,
+    },
+    async (baseUrl) => {
+      const res = await fetch(`${baseUrl}/api/research/committee`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          symbol: 'AAPL',
+          assetClass: 'OPTION',
+          occSymbol: 'AAPL261218C00210000',
+          direction: 'BULLISH',
+        }),
+      });
+      assert.equal(res.status, 200);
+      const body = (await res.json()) as any;
+      assert.equal(body.judge.disposition, 'REJECT');
+      assert.equal(body.judge.riskMultiplierCeiling, 0);
+      assert.equal(body.judge.reasons.includes('OPTION_QUOTE_STALE'), true);
     },
   );
 });
@@ -275,3 +563,132 @@ test('POST /api/research/committee returns 502 with clean formatted error on Gem
     assert.equal(body.error.includes('google.rpc.Help'), false);
   });
 });
+
+test('POST /api/research/committee falls back to indicative for OPTION when OPRA agreement is not signed, tagging CAUTION risk, and fails closed if feed=opra is explicit', async () => {
+  const fixedNow = Date.parse('2026-11-30T10:00:00.000Z');
+  const marketData = createMarketDataService({
+    fetchYahooDataOverride: async (sym) => {
+      if (sym === '^VIX' || sym === '^VIX3M') {
+        return buildValidCandles(75).map((c) => ({ ...c, open: 16, high: 17, low: 15.5, close: 16.2 }));
+      }
+      if (sym === '^VVIX') {
+        return buildValidCandles(75).map((c) => ({ ...c, open: 84, high: 86, low: 82, close: 84 }));
+      }
+      return buildValidCandles(75);
+    },
+  });
+
+  const mockAlpaca = buildMockAlpaca();
+  const baseGetSnapshots = mockAlpaca.getOptionSnapshots;
+  mockAlpaca.getOptionSnapshots = async ({ symbols, feed }) => {
+    if ((feed ?? 'opra') === 'opra') {
+      throw new AlpacaApiError(403, 'OPRA agreement is not signed');
+    }
+    return baseGetSnapshots({ symbols, feed: 'indicative' });
+  };
+
+  const adapter = createGeminiCommitteeAdapters({
+    model: 'gemini-4-hydrogen',
+    clientOverride: {
+      models: {
+        generateContent: async ({ contents }) => {
+          if (contents.includes('Independently adjudicate')) {
+            return {
+              text: JSON.stringify({
+                disposition: 'REDUCE',
+                summary: 'Indicative feed used for research only; spread and Greeks evaluated cautiously.',
+                confidence: 0.65,
+                sourceRefs: ['source:0', 'source:2', 'source:3'],
+                evidenceCompleteness: 'COMPLETE',
+                riskMultiplier: 0.5,
+                reasons: ['Indicative feed lacks OPRA entitlement; sizing constrained.'],
+                liquidityReviewed: true,
+                ivAndGreeksReviewed: true,
+                assignmentAndExerciseReviewed: true,
+              }),
+            };
+          }
+          if (contents.includes('role=RISK')) {
+            return {
+              text: JSON.stringify({
+                summary: 'Indicative feed caution applied; cap risk multiplier at 0.7.',
+                stance: 'NEUTRAL',
+                confidence: 0.8,
+                sourceRefs: ['source:0', 'source:3'],
+                risks: ['Indicative pricing feed only'],
+                vetoNewRisk: false,
+                maxRiskMultiplier: 0.7,
+                riskReasons: ['OPRA entitlement unavailable; research only'],
+              }),
+            };
+          }
+          return {
+            text: JSON.stringify({
+              summary: 'Analyst option view.',
+              stance: contents.includes('role=BEAR') ? 'BEARISH' : 'BULLISH',
+              confidence: 0.7,
+              sourceRefs: ['source:0', 'source:3'],
+              risks: ['Indicative quote variance'],
+            }),
+          };
+        },
+      },
+    },
+  });
+
+  await withCommitteeServer(
+    {
+      marketData,
+      alpaca: mockAlpaca,
+      adaptersFactoryOverride: () => adapter,
+      now: () => fixedNow,
+    },
+    async (baseUrl) => {
+      // 1. Omitted feed falls back cleanly to indicative with CAUTION status
+      const autoRes = await fetch(`${baseUrl}/api/research/committee`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          symbol: 'AAPL',
+          assetClass: 'OPTION',
+          occSymbol: 'AAPL261218C00210000',
+          direction: 'BULLISH',
+        }),
+      });
+      assert.equal(autoRes.status, 200);
+      const autoBody = (await autoRes.json()) as any;
+      assert.equal(autoBody.feed, 'indicative');
+      assert.equal(autoBody.fallbackFromOpra, true);
+      assert.match(autoBody.opraUnavailableReason, /OPRA agreement is not signed/);
+      assert.equal(autoBody.executionEligible, false);
+      assert.equal(autoBody.evidencePack.risk.status, 'CAUTION');
+      assert.equal(
+        autoBody.evidencePack.risk.reasons.includes('OPTION_INDICATIVE_FEED_ONLY_NO_OPRA_ENTITLEMENT'),
+        true,
+      );
+      assert.equal(
+        autoBody.evidencePack.sources.some((s: any) => s.provider === 'Alpaca Options Data (indicative)'),
+        true,
+      );
+      assert.equal(autoBody.judge.disposition, 'REDUCE');
+
+      // 2. Explicit feed='opra' fails closed with 502 ALPACA_UPSTREAM_ERROR
+      const strictRes = await fetch(`${baseUrl}/api/research/committee`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          symbol: 'AAPL',
+          assetClass: 'OPTION',
+          occSymbol: 'AAPL261218C00210000',
+          direction: 'BULLISH',
+          feed: 'opra',
+        }),
+      });
+      assert.equal(strictRes.status, 502);
+      const strictBody = (await strictRes.json()) as any;
+      assert.equal(strictBody.code, 'ALPACA_UPSTREAM_ERROR');
+      assert.match(strictBody.error, /OPRA agreement is not signed/);
+    },
+  );
+});
+

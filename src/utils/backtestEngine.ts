@@ -36,6 +36,11 @@ import {
   type RuleAttributionRow,
 } from './tradeAttribution.ts';
 import { calculateATR, calculateEMA } from './trullasStrategy.ts';
+import {
+  evaluateStockCandidatePointInTime,
+  type PointInTimeMacroInputs,
+  type StockCandidateEvaluation,
+} from './stockCandidateEvaluation.ts';
 
 export type BacktestStrategyMode =
   | 'trullas_divergence'
@@ -1316,4 +1321,35 @@ function runTosStrategyBacktest(
     ruleAttribution: computeBacktestRuleAttribution(simulatedTrades),
   };
 }
+
+/**
+ * Shared Backtest ↔ Shadow point-in-time evaluator for bar index `barIndex`.
+ * Uses strictly candles[0..barIndex] and historical macro inputs <= bar timestamp
+ * so Backtest and Shadow candidate evaluation produce identical decisions.
+ */
+export function evaluateBacktestCandidateAtBar(params: {
+  symbol: string;
+  sector?: string;
+  candles: Candle[];
+  barIndex: number;
+  minConfluenceScore?: number;
+  macroInputs?: PointInTimeMacroInputs | null;
+}): StockCandidateEvaluation {
+  const { symbol, sector = 'ETFs & Index', candles, barIndex, minConfluenceScore, macroInputs } = params;
+  if (!Array.isArray(candles) || !Number.isInteger(barIndex) || barIndex < 29 || barIndex >= candles.length) {
+    throw new Error(`Invalid barIndex ${barIndex} for Backtest candidate evaluation.`);
+  }
+  const prefix = candles.slice(0, barIndex + 1);
+  const asOfTimestamp = Number(prefix[prefix.length - 1].timestamp);
+  return evaluateStockCandidatePointInTime({
+    symbol,
+    sector,
+    candles: prefix,
+    asOfTimestamp,
+    fetchedAtMs: asOfTimestamp,
+    minConfluenceScore,
+    macroInputs,
+  });
+}
+
 

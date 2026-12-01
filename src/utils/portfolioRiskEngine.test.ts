@@ -213,4 +213,126 @@ describe('portfolioRiskEngine', () => {
     assert.equal(typeof next, 'function');
     next?.();
   });
+
+  it('aggregates cross-bot signed delta exposure across STOCK and OPTION by underlying and sector', () => {
+    const report = evaluatePortfolioRisk(baseParams({
+      positions: [
+        {
+          symbol: 'NVDA',
+          asset_class: 'us_equity',
+          qty: 200,
+          side: 'long',
+          market_value: 30_000,
+          underlyingPrice: 150,
+          sector: 'Information Technology',
+        },
+        {
+          symbol: 'NVDA261218P00140000',
+          asset_class: 'us_option',
+          qty: -5,
+          side: 'short',
+          market_value: -1_500,
+          delta: -0.30,
+          gamma: 0.02,
+          deltaTimestampMs: now.getTime() - 10_000,
+          underlyingPrice: 150,
+          sector: 'Information Technology',
+        },
+      ],
+      limits: {
+        maxShortPutCollateralPct: 90,
+        maxUnderlyingDeltaPct: 50,
+        maxSectorDeltaPct: 80,
+      },
+    }));
+
+    // Stock delta USD = 200 * 1.0 * 150 = +$30,000
+    // Short Put delta USD = (-5) * (-0.30) * 100 * 150 = +$22,500
+    // Net NVDA delta = +$52,500 (52.5% of $100,000 equity -> exceeds 50% underlying cap!)
+    assert.equal(report.crossBotConcentration.byUnderlying.length, 1);
+    const nvda = report.crossBotConcentration.byUnderlying[0];
+    assert.equal(nvda.underlying, 'NVDA');
+    assert.equal(nvda.hasStockAndOptionOverlap, true);
+    assert.equal(nvda.stockDeltaUsd, 30_000);
+    assert.equal(nvda.optionDeltaUsd, 22_500);
+    assert.equal(nvda.netDeltaUsd, 52_500);
+    assert.equal(nvda.deltaFallbackUsed, false);
+    assert.equal(report.allowNewEntries, false);
+    assert.ok(report.reasons.some((r) => r.includes('Cross-bot underlying delta exposure for NVDA')));
+  });
+
+  it('uses conservative ±1.0 delta fallback (never zero) when option delta is missing or stale', () => {
+    const report = evaluatePortfolioRisk(baseParams({
+      positions: [
+        {
+          symbol: 'AAPL261218P00200000',
+          asset_class: 'us_option',
+          qty: -2,
+          side: 'short',
+          market_value: -400,
+          // delta omitted -> must fall back to -1.0 contract delta -> +2 * 100 * 200 = +$40,000
+        },
+        {
+          symbol: 'MSFT261218P00300000',
+          asset_class: 'us_option',
+          qty: 1,
+          side: 'long',
+          market_value: 300,
+          delta: -0.25,
+          deltaTimestampMs: now.getTime() - 600_000, // stale (> 120s) -> fallback to -1.0 -> -$30,000
+        },
+      ],
+      limits: {
+        maxShortPutCollateralPct: 90,
+        maxUnderlyingDeltaPct: 80,
+      },
+    }));
+
+    assert.equal(report.crossBotConcentration.fallbackPositionCount, 2);
+    assert.deepEqual(
+      report.crossBotConcentration.staleOrMissingDeltaSymbols,
+      ['AAPL261218P00200000', 'MSFT261218P00300000'],
+    );
+    const aapl = report.crossBotConcentration.byUnderlying.find((u) => u.underlying === 'AAPL');
+    const msft = report.crossBotConcentration.byUnderlying.find((u) => u.underlying === 'MSFT');
+    assert.equal(aapl?.optionDeltaUsd, 40_000);
+    assert.equal(aapl?.deltaFallbackUsed, true);
+    assert.equal(msft?.optionDeltaUsd, -30_000);
+    assert.equal(msft?.deltaFallbackUsed, true);
+  });
+
+  it('computes -10% underlying stress loss including Gamma convexity and halts on stress breach', () => {
+    const report = evaluatePortfolioRisk(baseParams({
+      positions: [
+        {
+          symbol: 'SPY261218P00480000',
+          asset_class: 'us_option',
+          qty: -5,
+          side: 'short',
+          market_value: -1_500,
+          delta: -0.20,
+          gamma: 0.02,
+          deltaTimestampMs: now.getTime() - 5_000,
+          underlyingPrice: 500,
+        },
+      ],
+      limits: {
+        maxShortPutCollateralPct: 300, // isolate stress limit check
+        maxUnderlyingDeltaPct: 100,
+        maxSectorDeltaPct: 100,
+        maxPortfolioStressLossPct: 15,
+      },
+    }));
+
+    // Short 5 puts @ S=500, dS=-50, delta=-0.20, gamma=0.02:
+    // delta term = -5*100*(-0.20 * -50) = -500 * 10 = -$5,000
+    // gamma term = -5*100*(0.5 * 0.02 * 2500) = -500 * 25 = -$12,500
+    // total stress P&L = -$17,500 (17.5% adverse stress loss > 15% limit)
+    assert.equal(report.crossBotConcentration.totalStressPnlUsd, -17_500);
+    assert.equal(report.crossBotConcentration.adverseStressLossUsd, 17_500);
+    assert.equal(report.crossBotConcentration.adverseStressLossPct, 17.5);
+    assert.equal(report.allowNewEntries, false);
+    assert.ok(report.reasons.some((r) => r.includes('Cross-bot -10% underlying stress loss')));
+  });
 });
+

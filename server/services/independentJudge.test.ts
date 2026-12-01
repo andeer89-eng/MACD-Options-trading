@@ -43,7 +43,8 @@ function committeeFor(pack: ReturnType<typeof stockPack>): CommitteeResult {
     ...(role === 'RISK' ? { riskControls: { vetoNewRisk: false, maxRiskMultiplier: 0.8, reasons: ['reduced risk budget'] } } : {}),
   }));
   return { schemaVersion: '1.0.0', packId: pack.packId, assetClass: pack.assetClass, decision: 'ADVANCE_TO_JUDGE',
-    assessments, riskMultiplierCeiling: 0.8, reasons: [], generatedAt, executionEligible: false };
+    assessments, riskMultiplierCeiling: 0.8, reasons: [], generatedAt,
+    model: 'test-model', promptVersion: '2.0.0', limitations: [], executionEligible: false };
 }
 function validJudge(pack: ReturnType<typeof stockPack>, committee: CommitteeResult, context: any, overrides: Record<string, unknown> = {}) {
   const common = {

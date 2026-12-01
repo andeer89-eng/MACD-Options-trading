@@ -1,11 +1,11 @@
 # Plan de dezvoltare a platformei — MACD Options Trading
 
-> **Status:** roadmap tehnic propus, rezultat din auditul celor 20 de repository-uri externe și din inspecția codului curent  
+> **Status:** referință tehnică aprobată (revizia v2 — Sprint 1 & contracte canonice fixate)  
 > **Data evaluării:** 1 decembrie 2026  
-> **Repository evaluat:** \`andeer89-eng/MACD-Options-trading\`  
-> **Branch:** \`main\`  
-> **Bază de cod inspectată:** HEAD \`a945f56a7f91cb3e934ae6101346677d5e9143cd\`  
-> **Domeniu:** Stock Bot, Options Bot, research, backtesting, AI committee, risk, execution, accounting și operațiuni
+> **Repository evaluat:** `andeer89-eng/MACD-Options-trading`  
+> **Branch:** `main`  
+> **Bază de cod inspectată:** HEAD `a945f56a7f91cb3e934ae6101346677d5e9143cd` + audit `Committee` / `Shadow` / `PortfolioRisk`  
+> **Domeniu:** Stock Bot, Options Bot, OPRA Forward Recorder, backtesting, AI committee, cross-bot risk, Triple Barrier, accounting și operațiuni
 
 ---
 
@@ -99,17 +99,19 @@ Acestea sunt infrastructură activă și nu trebuie rescrise doar pentru a semă
 
 ### 2.2 Gap-uri confirmate cu impact real
 
-**A. Committee-ul nu are încă un contract unic.** Cele două implementări au modele de date și validări diferite. Ruta folosită efectiv este STOCK-only; Judge-ul Gemini este încă definit în jurul review-ului STOCK. Este necesară consolidarea, nu încă o implementare paralelă.
+**A. Committee-ul avea două contracte paralele și era STOCK-only la rută/Judge.** `multiAssetEvidencePack.ts`, `multiAgentCommittee.ts` și `independentJudge.ts` suportă deja STOCK și OPTION, în timp ce `aiInvestmentCommittee.ts` este nefolosit în rute (păstrând doar `model`, `promptVersion`, `limitations[]`), iar `server/routes/committee.ts` + `geminiCommitteeAdapter.ts` restricționau endpoint-ul și `JUDGE_SCHEMA` la STOCK. Consolidarea și activarea OPTION devin PR-uri dedicate (**Committee Consolidation** + **Committee OPTION P1.5**), fără a aștepta întregul simulator istoric Options.
 
-**B. Datele fundamentale SEC nu sunt încă numerice.** Metadata despre filings confirmă documentele și proveniența, dar \`value: null\` nu poate susține un DCF, trend al marjelor sau analiză numerică de bilanț. Este necesar SEC XBRL Company Facts, cu reguli stricte point-in-time.
+**B. Lipsa parității verificate între Backtest și Shadow STOCK.** `backtestEngine.ts` folosește motoare distincte (`trullasStrategy` + `tosScansEngine` + filtre proprii), în timp ce `stockBotShadowStrategy.ts` și `stockBotShadowReplay.ts` evaluează prin `evaluateCandidate360Confluence()` + profilul causal ML4T 1D. Este obligatoriu un evaluator pur și determinist (`StockCandidateEvaluation`) care separă stratul pur OHLCV de overlay-ul Market Health reconstruit strict point-in-time.
 
-**C. Options analytics sunt încă centrate pe chain/snapshot.** Un snapshot cu IV și Greeks nu este o suprafață de volatilitate istorică și nu oferă singur term structure, skew/smile stabil, risk aggregation sau simulare de payoff pe parcursul vieții contractului.
+**C. Lipsa colectării forward OPRA/OCC.** Datele istorice OPRA nu pot fi recuperate retroactiv gratuit. `AlpacaOptionSnapshotItem` (`server/services/alpaca.ts`) conține `bid/ask/sizes/IV/Greeks/feed`, dar nu include `open_interest` (din `AlpacaOptionContractItem`) și `underlyingPrice`. Este urgent un **OPRA Forward Snapshot Recorder** imutabil, batched (≤100 contracte/request), cu distincție strictă `opra` vs `indicative`.
 
-**D. Motorul istoric Options este incomplet.** Lipsesc un flux istoric OPRA/OCC arhivat și replayabil, costuri/fill models calibrate pe contracte, partial fills multi-leg, exercise/assignment în backtest și accounting complet pentru toate livrabilele.
+**D. Lipsa agregării Delta și a stresului cross-bot în `portfolioRiskEngine.ts`.** Motorul calculează drawdown, `grossExposureUsd`, `shortPutCollateralUsd` și `maxSingleOptionLossPct`, dar pozițiile Alpaca `/v2/positions` nu includ `delta` și nu agregă expunerea delta-echivalentă STOCK + OPTION pe underlying/sector sau șocul `-10%` cu Gamma.
 
-**E. Research performance nu este încă un sistem complet de atribuire și promovare.** Există piese separate (trade attribution, bot decision capture, prediction journal, WFO, DSR/PBO, bootstrap), dar nu încă un dosar unic, comparabil și versionat pentru model/strategie/asset/regim, cu toate trial-urile și outcome-urile.
+**E. Datele fundamentale SEC nu sunt încă numerice.** Metadata despre filings confirmă documentele și proveniența, dar `value: null` nu poate susține un DCF, trend al marjelor sau analiză numerică de bilanț. Este necesar SEC XBRL Company Facts, cu reguli stricte point-in-time.
 
-**F. Dovezile din cod nu înlocuiesc dovezile operaționale.** Gate-ul PAPER_RELEASE rămâne blocat până la o repetiție controlată, cu cont Paper identificat, date OPRA verificate, cazuri de submit/fill/reconcile și revizie independentă. Nu se presupune că aceste teste au avut loc.
+**F. Triple Barrier Outcome Labeling & selection bias pe AI Judge.** `trullasOutcomeEngine.ts` oferă `X1_fixed_v1` (`2R`, 15 bare `1d`, `10 bps`), dar nu garantează automat `-1R` ATR, nu modelează OCC `assignment/exercise`, și nu are worker care să eticheteze **contrafactual** inclusiv candidații respinși de Judge (`REJECT`/`REDUCE`) pentru a elimina bias-ul de selecție.
+
+**G. Dovezile din cod nu înlocuiesc dovezile operaționale.** Gate-ul `PAPER_RELEASE` (`paperProductionReleaseGate.ts`) rămâne blocat până la o repetiție controlată cu credențiale Alpaca Paper, Firestore și reviewer independent.
 
 ---
 
@@ -655,33 +657,76 @@ Un experiment RL este acceptat doar dacă:
 
 ---
 
-## 5. Prioritizarea finală și dependențele
+## 5. Prioritizarea aprobată, contractele tehnice obligatorii și ordinea PR-urilor
 
-| Ordine | Inițiativă | Prioritate | Motiv |
+### 5.1 Ordinea de execuție aprobată
+
+| Ordine | Inițiativă | Prioritate | Scop principal |
 |---:|---|---|---|
-| 1 | Rehearsal și hardening pentru Execution Integrity existent | P0 | Protejează direct contul și elimină riscul de duplicate/ledger divergence |
-| 2 | Backtest Integrity: look-ahead, recursive, timestamp, manifest verifier și cost stress | P0 | Fără validitate temporală, performanța istorică nu este credibilă |
-| 3 | Paper release gate cu dovezi reale și reviewer independent | P0 | Codul nu certifică feed-ul și execuția live Paper |
-| 4 | Options Volatility & Portfolio Risk Engine | P1 | Gap diferențiator pentru analiza instrumentelor derivate |
-| 5 | Option backtesting și multi-leg/lifecycle simulator | P1 | Fără el nu putem măsura realist strategiile OPTION |
-| 6 | Performance Attribution & Strategy Scorecard | P1 | Leagă research-ul de rezultate măsurabile și calibrare |
-| 7 | SEC XBRL numeric și point-in-time fundamentals | P1 | Închide gap-ul major pentru Stock Equity Research |
-| 8 | Unificare Committee și Judge + suport OPTION real | P2 | Elimină contractele paralele și completează cercetarea multi-asset |
-| 9 | Budget/concurrency/cache și Domain Specialists | P2 | Controlează costul și crește profunzimea numai unde contează |
-| 10 | Thesis Review și Evidence Store la nivel de claim | P2 | Crește verificabilitatea și identifică invalidarea tezei |
-| 11 | Sentiment/Event Intelligence + Financial RAG | P2 | Context incremental, numai după validare OOS |
-| 12 | Strategy Pods și Dynamic Allocation | P3 | Necesită istoricul și scorecard-ul validate |
-| 13 | RL offline | P3 | Cercetare opțională, fără justificare de producție acum |
+| 1 | **Actualizare Roadmap (`docs/PLATFORM_DEVELOPMENT_ROADMAP.md`)** | P0 | Fixarea priorităților, contractelor de date, fișierelor afectate și criteriilor de acceptare |
+| 2 | **OPRA Forward Snapshot Recorder** | P0.3 (Urgent) | Colectare forward imutabilă (3×/zi NY, batch ≤100) cu proveniență `opra`/`indicative`, `openInterest`, `underlyingPrice` și SHA-256 |
+| 3 | **Backtest–Shadow Parity Gate** *(în paralel cu OPRA)* | P0.2 (Critic) | Evaluator comun pur OHLCV `StockCandidateEvaluation` + regim macro strict point-in-time |
+| 4 | **Committee Consolidation** | P1-prep | Păstrarea `model`, `promptVersion`, `limitations[]` în `multiAgentCommittee.ts` și eliminarea `aiInvestmentCommittee.ts` |
+| 5 | **Cross-Bot Portfolio Risk** | P0.5 | Expunere delta semnată STOCK + OPTION pe underlying și sector, fallback conservator `±1.0`, stres `-10%` cu Gamma |
+| 6 | **Committee OPTION** | P1.5 | Deblocare `assetClass: 'OPTION'` în `committee.ts` și ramură `optionReview` în `geminiCommitteeAdapter.ts` |
+| 7 | **Paper Rehearsal & Execution Integrity** | P0.1 / P0.4 | Cele 8 scenarii Paper Rehearsal și promovarea gate-ului după disponibilitatea credențialelor și infrastructurii |
+| 8 | **Options Volatility Surface & Backtester / Triple Barrier Labeller** | P1 | Suprafață IV din snapshot-urile arhivate, simulator multi-leg/lifecycle, outcome contrafactual pentru Judge + `-1R` ATR |
+| 9 | **SEC XBRL numeric, Domain Specialists selectivi & Thesis Review** | P1 / P2 | Triage determinist → Committee (top 1–3 candidați) → Judge; specialiști condiționați și RAG verificabil |
+| 10 | **ML regulat (Logistic Regression → Walk-Forward → LightGBM) & RL izolat** | P3 | Baseline calibrat pe regimuri și testare de staționaritate; RL doar ca experiment offline |
+
+---
+
+### 5.2 Contracte de date canonice (Specificații obligatorii)
+
+#### A. `CanonicalOpraSnapshot` (OPRA Forward Snapshot Recorder)
+- **Reguli obligatorii:**
+  1. Distincție explicită `feed: 'opra' | 'indicative'` pe fiecare batch și contract; `calibrationEligible = (feed === 'opra')`. Datele `indicative` sunt excluse din calibrarea spread-ului și lichidității OPRA.
+  2. Filtrare inițială pe univers: **DTE `3–60`** și **moneyness `±20–25%`** față de `underlyingPrice` (pentru `PUT` și `CALL`), colectate în batch-uri de **max 100 contracte/request** către Alpaca `/v1beta1/options/snapshots`.
+  3. Combinare obligatorie cu proveniență separată: quote (`bidPrice`, `askPrice`, `bidSize`, `askSize`, `quoteTimestamp`, `quoteAgeMs`, `spreadPercent`), analytics (`impliedVolatility`, `delta`, `gamma`, `theta`, `vega`), contract metadata (`openInterest`, `closePrice`, `expirationDate`, `strikePrice`, `optionType`, `contractTimestamp`) și spot (`underlyingPrice`, `underlyingSource`, `underlyingTimestamp`).
+  4. Persistență imuabilă cu `canonicalSha256`, `duplicateOfDigest` / deduplicare idempotentă, `sessionSlot: 'OPEN' | 'MIDDAY' | 'CLOSE'` (ora New York) și `dataQualityStatus: 'OK' | 'PARTIAL' | 'INDICATIVE_ONLY' | 'STALE_OR_INCOMPLETE'`.
+- **Schema TS țintă:** `server/services/opraSnapshotRecorder.ts` (`OpraUniverseSessionRecord`, `CanonicalOpraContractSnapshot`).
+
+#### B. `StockCandidateEvaluation` (Backtest ↔ Shadow Parity Gate)
+- **Reguli obligatorii:**
+  1. Separare strictă între **stratul pur OHLCV** (determinist din bare daily închise `<= T`) și **overlay-ul Market Health** (reconstruit strict din date istorice point-in-time `date <= T`, fără feed-uri live sau viitoare).
+  2. Evaluatorul comun produce exact aceleași câmpuri pentru același prefix de lumânări în Backtest și Shadow: `direction`, `activeSetups`, `confluence360` (`overallScore`, `overallGrade`, `confidenceTier`), `ml4tProfile` (`evaluatedBarDate`, `ml4tScore`, `alignedCount`, `totalEvaluated`, `edgeDeltaPts` cu lag cauzal `.shift(1)`), `macroRegimePointInTime` și `decisionReasons` (acceptare/respingere).
+  3. Comparăm evaluările și eligibilitatea semnalului, nu fill-urile (fill models rămân separate).
+- **Schema TS țintă:** `src/utils/stockCandidateEvaluation.ts` (`StockCandidateEvaluation`, `PointInTimeMacroRegime`).
+
+#### C. `CrossBotConcentrationReport` (Cross-Bot Portfolio Risk Guard)
+- **Reguli obligatorii:**
+  1. Agregare semnată pe underlying și sector: `Delta Exposure USD = Q × Δ × M × S` (`M = 100` pentru opțiuni standard, `M = 1` pentru equity; `Q` cu semnul poziției).
+  2. **Fallback conservator (zero-delta interzis pentru opțiuni fără Greeks):** dacă `delta` lipsește, este `null`/`NaN` sau quote-ul este stale, se aplică magnitudine **`1.0`** cu semnul expunerii economice a poziției și tipului de contract: `long call = +1`, `short call = -1`, `long put = -1`, `short put = +1`. Orice fallback activează flag-ul `deltaFallbackUsed: true`.
+  3. **Scenariu de stres `-10%` pe underlying (cu efect Gamma):** `Δ_stress = clamp(Δ + Γ × (-0.10 × S))` (în limitele `[0, 1]` pentru call și `[-1, 0]` pentru put, păstrând ±1.0 dacă s-a aplicat fallback) și estimare `stressPnlUsd = Q × M × (Δ × dS + 0.5 × Γ × dS²)` cu `dS = -0.10 × S`.
+  4. `shortPutCollateralUsd` și `maxSingleOptionLossPct` rămân controale independente obligatorii, nu sunt înlocuite de delta agregată.
+- **Schema TS țintă:** extindere `PortfolioRiskPosition` & `PortfolioRiskReport` în `src/utils/portfolioRiskEngine.ts`.
+
+#### D. `TripleBarrierOutcomeLabel` & `CounterfactualJudgeRecord` (P1)
+- **Reguli obligatorii:**
+  1. Păstrare strict separată în jurnal și scorecard a celor trei entități:
+     - **Probabilitatea & calibrarea predicției** (`predictionJournal.ts`: Brier/log-loss);
+     - **Verdictul Committee/Judge** (`APPROVE` / `REDUCE` / `REJECT` + `riskMultiplier`);
+     - **Outcome-ul contrafactual al candidatului** (`TripleBarrierOutcomeLabel`: TP `2R`, stop garantat `-1R` normalizat pe ATR, time-stop `15` bare daily, cost `10 bps` + pentru OPTION lifecycle OCC `EXPIRY / ASSIGNMENT / EXERCISE`), calculat **inclusiv când Judge-ul a respins ideea (`REJECT`)** pentru a măsura valoarea incrementală reală a AI fără selection bias.
+
+---
+
+### 5.3 Harta fișierelor, ordinea PR-urilor și Definition of Done (DoD)
+
+| PR | Inițiativă | Fișiere modificate / create | Definition of Done (DoD) |
+|---|---|---|---|
+| **PR 1** | Roadmap v2 | `docs/PLATFORM_DEVELOPMENT_ROADMAP.md` | Ordinea aprobată, cele 4 condiții tehnice, contractele TS/JSON, harta de fișiere, ordinea PR-urilor și DoD documentate integral. |
+| **PR 2** | OPRA Forward Snapshot Recorder *(paralel cu PR 3)* | `server/services/opraSnapshotRecorder.ts`, `server/routes/opraSnapshots.ts`, `server.ts`, `server/services/opraSnapshotRecorder.test.ts` | Univers inițial 15 underlyings (extensibil 25), 3 sesiuni NY (`OPEN/MIDDAY/CLOSE`), filtru DTE 3–60 & moneyness ±20–25%, batch ≤100, merge `openInterest` + `underlyingPrice` cu proveniență distinctă, flag `opra`/`indicative` (date indicative excluse din calibrare), SHA-256 + deduplicare + stocare imuabilă. Teste unitare & rută verzi. |
+| **PR 3** | Backtest ↔ Shadow Parity Gate *(paralel cu PR 2)* | `src/utils/stockCandidateEvaluation.ts`, `server/services/stockBotShadowStrategy.ts`, `server/services/stockBotShadowReplay.ts`, `src/utils/backtestEngine.ts`, `src/utils/stockCandidateEvaluation.test.ts` | Evaluator pur `evaluateStockCandidatePointInTime` apelat de Backtest și Shadow; separare OHLCV pur vs `MarketHealth` reconstruit point-in-time; test de paritate determinist care verifică egalitatea exactă pe prefix istoric fără look-ahead. |
+| **PR 4** | Committee Consolidation | `server/services/multiAgentCommittee.ts`, `server/services/geminiCommitteeAdapter.ts`, `server/routes/committee.ts`, `server/services/multiAgentCommittee.test.ts`, `server/services/aiInvestmentCommittee.test.ts` *(migrat)*, ștergere `server/services/aiInvestmentCommittee.ts` | `model`, `promptVersion` și `limitations[]` migrate în contractul canonic `CommitteeResult`; un singur orchestrator în repository; toate testele actualizate și trecute. |
+| **PR 5** | Cross-Bot Portfolio Risk | `src/utils/portfolioRiskEngine.ts`, `src/utils/portfolioRiskEngine.test.ts` | Agregare delta semnată STOCK + OPTION pe underlying și sector; fallback conservator `±1.0` la delta lipsă/stale (cu `deltaFallbackUsed`); stres `-10%` pe underlying cu Gamma; plafon concentrație cross-bot; păstrarea controalelor separate de colateral/max-loss. |
+| **PR 6** | Committee OPTION (P1.5) | `server/routes/committee.ts`, `server/services/geminiCommitteeAdapter.ts`, `server/routes/committee.test.ts`, `src/components/ResearchCommitteePanel.tsx` *(după caz)* | `POST /api/research/committee` acceptă `assetClass: 'OPTION'` + simbol OCC, validează `OptionEvidenceInput` din snapshot/contract real și întoarce `optionReview` structurat verificat de `independentJudge.ts`; `executionEligible` rămâne `false`. |
+| **PR 7** | Paper Rehearsal & Gate | `docs/PAPER_PRODUCTION_RELEASE_GATE.md`, `server/services/paperProductionReleaseGate.ts` | După configurarea credențialelor Alpaca Paper & Firestore, execuția celor 8 scenarii operaționale cu evidence digest, operator și reviewer independent. |
 
 ### Dependențe
-
-- Option Backtesting depinde de OPRA/OCC historical data, surface snapshot și instrument model corect.
-- Option Portfolio Risk depinde de Greeks validate și contract/deliverable identity.
-- AI Committee OPTION depinde de Evidence Pack OPTION complet și Judge schema OPTIONS.
-- Equity Research numeric depinde de SEC XBRL point-in-time adapter.
-- Strategy Scorecard depinde de ID/versioning și outcomes separate de decizii.
-- Dynamic Allocation depinde de scorecards cu suficient OOS și de verificarea trial-urilor complete.
-- Paper Release depinde de toate dovezile operaționale, nu de finalizarea funcționalităților UI.
+- Option Backtesting depinde de snapshot-urile arhivate de **OPRA Forward Snapshot Recorder** (PR 2) cu `feed === 'opra'`.
+- Option Portfolio Risk complet depinde de fluxul de Greeks și de agregarea delta + stress din **Cross-Bot Portfolio Risk** (PR 5).
+- **Committee OPTION** (PR 6) depinde de consolidarea contractului canonic (PR 4) și reutilizează `multiAssetEvidencePack.ts` + `independentJudge.ts`.
+- **Paper Release** depinde exclusiv de dovezi operaționale reale (PR 7), nu de finalizarea funcționalităților UI.
 
 ---
 
@@ -878,23 +923,25 @@ Niciun pas nu este sărit pe baza unui rezultat LLM sau a existenței unei func�
 
 ---
 
-## 11. Primul sprint recomandat
+## 11. Primul sprint aprobat (Sprint 1 — Ordine de execuție)
 
-Primul increment nu trebuie să adauge un nou agent sau un nou framework. Trebuie să producă o hartă de dovezi și să închidă riscurile concrete deja vizibile.
+Sprint 1 fixează arhitectura țintă și începe imediat execuția în paralel a colectării forward OPRA și a garanției de paritate Backtest–Shadow, fără a amâna acumularea datelor istorice:
 
-1. **P0.1:** construirea matricei de cazuri end-to-end pentru order intent, timeout, duplicate ID, lease/fencing, partial fill, cancel, ledger și broker reconciliation.
-2. **P0.2:** testele de look-ahead, recursive indicator și prefix invariance pentru STOCK; definirea contractului de date istorice pentru OPTION.
-3. **P0.3:** generarea listei actuale de PASS/PARTIAL/BLOCKED/FAIL din Paper Release Gate și planificarea doar a rehearsal-urilor care lipsesc.
-4. **P1.1 design:** specificația versionată pentru OptionMarketSnapshot și Historical Option Surface, fără a porni încă un serviciu de date paralel.
-5. **P2.1 design:** ADR pentru contractul canonic Committee/Judge și inventarul call-site-urilor \`aiInvestmentCommittee.ts\`.
+1. **PR 1 — Actualizare Roadmap (`docs/PLATFORM_DEVELOPMENT_ROADMAP.md`):** fixarea priorităților, contractelor tehnice, fișierelor afectate și criteriilor de acceptare.
+2. **PR 2 — OPRA Forward Snapshot Recorder *(început imediat, paralel cu PR 3)*:** 15 underlyings inițiale (extensibil 25), 3 sesiuni/zi NY, filtrare DTE 3–60 & moneyness ±20–25%, batch ≤100, proveniență `opra` vs `indicative`, merge `openInterest` + `underlyingPrice`, SHA-256 și stocare imuabilă.
+3. **PR 3 — Backtest ↔ Shadow Parity Gate *(început imediat, paralel cu PR 2)*:** evaluator comun determinist `StockCandidateEvaluation` (OHLCV pur + regim macro strict point-in-time), utilizat de Backtest și Shadow.
+4. **PR 4 — Committee Consolidation:** migrarea `model`, `promptVersion`, `limitations[]` în `multiAgentCommittee.ts` și eliminarea duplicatului `aiInvestmentCommittee.ts`.
+5. **PR 5 — Cross-Bot Portfolio Risk:** delta agregată STOCK + OPTION pe underlying/sector, fallback conservator `±1.0` la delta lipsă/stale, stres `-10%` cu Gamma, păstrând separat colateralul și max loss.
+6. **PR 6 — Committee OPTION (P1.5):** suport complet `assetClass: 'OPTION'` în `server/routes/committee.ts` și `optionReview` în `geminiCommitteeAdapter.ts`.
+7. **PR 7 — Paper Rehearsal & Gate:** executat imediat ce credențialele Alpaca Paper și infrastructura operațională sunt disponibile în mediul țintă.
 
-### Definition of Done pentru primul increment
+### Definition of Done pentru Sprint 1
 
-- Există un raport de gap analysis cu probe și test references.
-- Nicio funcționalitate deja implementată nu este rescrisă fără motiv.
-- Orice gap este asociat unui owner, test și criteriu de acceptare.
-- Nu a fost modificată calea de execuție broker.
-- Paper/Live nu sunt activate ca rezultat al lucrului de research.
+- Fiecare PR are teste unitare și de integrare `node:test` + fixture-uri adversariale fail-closed.
+- `OPRA Forward Snapshot Recorder` marchează explicit `opra` vs `indicative` și exclude `indicative` din calibrarea de lichiditate/spread.
+- `StockCandidateEvaluation` produce rezultate identice în Backtest și Shadow pe același snapshot istoric, fără date viitoare de Market Health.
+- `portfolioRiskEngine.ts` aplică fallback conservator `±1.0` când delta lipsește/este stale și evaluează stresul `-10%` cu Gamma.
+- Nicio modificare de research/AI nu expune tool-uri de execuție broker; Paper/Live nu sunt activate fără rehearsal și gate `PASS`.
 
 ---
 

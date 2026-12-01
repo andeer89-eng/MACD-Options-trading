@@ -61,6 +61,7 @@ export interface TrackedExecutionOrder {
 
 export interface ExecutionLedgerOptions {
   projectId: string;
+  databaseId?: string;
   serviceAccountJson: string;
   fetchImpl?: typeof fetch;
   now?: () => number;
@@ -160,7 +161,8 @@ export function createExecutionLedger(options: ExecutionLedgerOptions) {
     throw new Error('FIREBASE_SERVICE_ACCOUNT_JSON must contain a valid service-account JSON document.');
   }
 
-  const databaseRoot = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(options.projectId)}/databases/(default)/documents`;
+  const databaseId = (options.databaseId || '').trim() || '(default)';
+  const databaseRoot = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(options.projectId)}/databases/${encodeURIComponent(databaseId)}/documents`;
 
   async function getAccessToken(): Promise<string> {
     if (accessToken && now() < tokenExpiresAt - 60_000) return accessToken;

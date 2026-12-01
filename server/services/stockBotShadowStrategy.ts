@@ -4,8 +4,7 @@ import {
   selectAlpacaEquityCandidates,
   type AlpacaOverviewDTO,
 } from '../../src/utils/alpacaJournalSync.ts';
-import { calculateIndicators, detectDivergences, filterActiveDivergences, getLatestVolatilityMetrics } from '../../src/utils/trullasStrategy.ts';
-import { evaluateCandidate360Confluence } from '../../src/utils/confluenceScoringEngine.ts';
+import { evaluateStockCandidatePointInTime } from '../../src/utils/stockCandidateEvaluation.ts';
 import { DEFAULT_SETTINGS, clampSettingsBounds } from '../../src/utils/masterPlanCore.ts';
 import { evaluatePortfolioRisk } from '../../src/utils/portfolioRiskEngine.ts';
 import { SP500_UNIVERSE } from '../../src/data/sp500Universe.ts';
@@ -32,51 +31,16 @@ export function evaluateShadowStockSymbol(params: {
   candles: any[];
   fetchedAtMs: number;
 }) {
-  const { symbol, sector, candles, fetchedAtMs } = params;
-  const indicators = calculateIndicators(candles);
-  const rawSetups = filterActiveDivergences(detectDivergences(symbol, '1d', indicators), candles);
-  const volatility = getLatestVolatilityMetrics(candles, 14);
-  const last = candles[candles.length - 1];
-  const primaryDir: 'BULLISH' | 'BEARISH' =
-    String(rawSetups[0]?.type || '').toUpperCase().includes('BEAR') ? 'BEARISH' : 'BULLISH';
-  const confluence = evaluateCandidate360Confluence(symbol, candles, primaryDir, {
-    matchingSetup: rawSetups[0] ?? null,
+  const evaluated = evaluateStockCandidatePointInTime({
+    symbol: params.symbol,
+    sector: params.sector,
+    candles: params.candles,
+    fetchedAtMs: params.fetchedAtMs,
   });
-  const setups = rawSetups.map((setup) => {
-    const setupIsSameDir =
-      (primaryDir === 'BULLISH' && String(setup.type || '').toUpperCase().includes('BULLISH')) ||
-      (primaryDir === 'BEARISH' && String(setup.type || '').toUpperCase().includes('BEARISH'));
-    if (!confluence || !setupIsSameDir) return setup;
-    return {
-      ...setup,
-      qualityScore: confluence.overallScore,
-    };
-  });
-  const confluenceProfile: ShadowConfluenceProfileSummary = {
-    symbol,
-    direction: primaryDir,
-    overallScore: confluence?.overallScore ?? null,
-    overallGrade: confluence?.overallGrade ?? null,
-    confidenceTier: confluence?.confidenceTier ?? null,
-    ml4tScore: confluence?.ml4tProfile?.ml4tScore ?? null,
-    ml4tAlignedCount: confluence?.ml4tProfile?.alignedCount ?? null,
-    ml4tTotalEvaluated: confluence?.ml4tProfile?.totalEvaluated ?? null,
-    ml4tEdgeDeltaPts: confluence?.ml4tProfile?.edgeDeltaPts ?? null,
-    evaluatedBarDate: confluence?.ml4tProfile?.evaluatedBarDate ?? null,
-    activeSetupCount: setups.length,
-  };
   return {
-    marketItem: {
-      symbol,
-      sector,
-      currentPrice: Number(last.close),
-      atr: volatility.atr,
-      atrPercent: volatility.atrPercent,
-      setups,
-      fetchedAtMs,
-      confluenceScore: confluence?.overallScore ?? 0,
-    },
-    confluenceProfile,
+    marketItem: evaluated.marketItem,
+    confluenceProfile: evaluated.confluenceProfile as ShadowConfluenceProfileSummary,
+    evaluation: evaluated,
   };
 }
 

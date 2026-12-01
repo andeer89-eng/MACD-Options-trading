@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
-  Activity, AlertTriangle, Bell, CheckCircle2, Clock3, Database, RefreshCw,
+  Activity, AlertTriangle, Bell, CheckCircle2, Clock3, Copy, Check, Database, RefreshCw,
   ShieldCheck, TrendingUp, Wallet, Wifi, Download, Search, FileCheck2,
 } from 'lucide-react';
 import { auth } from '../lib/firebase';
@@ -52,6 +52,16 @@ export const ExecutionOperationsDashboard: React.FC = () => {
   const [runFilter, setRunFilter] = useState('');
   const [integrityRunning, setIntegrityRunning] = useState(false);
   const [coverageRunning, setCoverageRunning] = useState(false);
+  const [copiedUid, setCopiedUid] = useState(false);
+  const currentUid = auth.currentUser?.uid ?? null;
+
+  const copyCurrentUid = () => {
+    if (!currentUid || !navigator.clipboard?.writeText) return;
+    void navigator.clipboard.writeText(currentUid).then(() => {
+      setCopiedUid(true);
+      window.setTimeout(() => setCopiedUid(false), 2000);
+    });
+  };
 
   const api = useCallback(async (path: string, init?: RequestInit) => {
     const user = auth.currentUser;
@@ -218,14 +228,45 @@ export const ExecutionOperationsDashboard: React.FC = () => {
             </button>
           </div>
         </div>
-        <div className="mt-4 flex flex-wrap gap-x-5 gap-y-2 text-[11px] text-zinc-500">
+        <div className="mt-4 flex flex-wrap items-center gap-x-5 gap-y-2 text-[11px] text-zinc-500">
           <span>Last refreshed: {fmtDate(data.loadedAt)}</span>
           <span>Broker mode: {overview.mode || 'PAPER'}</span>
           <span>Ledger: {data.worker?.ledgerConfigured ? 'Configured' : 'Unavailable / not configured'}</span>
+          {currentUid && (
+            <span className="inline-flex items-center gap-1.5 font-mono text-zinc-400">
+              <span>Firebase UID: {currentUid}</span>
+              <button
+                type="button"
+                onClick={copyCurrentUid}
+                className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-zinc-800 hover:bg-zinc-700 text-zinc-200 transition"
+                title="Copiază UID-ul pentru ALPACA_ALLOWED_UIDS"
+              >
+                {copiedUid ? <Check className="w-3 h-3 text-emerald-400" /> : <Copy className="w-3 h-3" />}
+                <span>{copiedUid ? 'Copiat' : 'Copiază UID'}</span>
+              </button>
+            </span>
+          )}
         </div>
       </section>
 
-      {error && <div role="alert" className="rounded-xl border border-rose-500/30 bg-rose-950/30 p-3 text-sm text-rose-300 flex gap-2"><AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />{error}</div>}
+      {error && (
+        <div role="alert" className="rounded-xl border border-rose-500/30 bg-rose-950/30 p-3 text-sm text-rose-300 flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-start gap-2">
+            <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+            <span>{error}</span>
+          </div>
+          {currentUid && (
+            <button
+              type="button"
+              onClick={copyCurrentUid}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-zinc-900 border border-zinc-700 text-xs font-mono text-zinc-200 hover:bg-zinc-800"
+            >
+              {copiedUid ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
+              <span>{copiedUid ? 'UID copiat' : `UID: ${currentUid}`}</span>
+            </button>
+          )}
+        </div>
+      )}
       {loading && <div className="rounded-xl border border-zinc-800 bg-zinc-900 p-5 text-sm text-zinc-400">Loading authenticated broker operations…</div>}
 
       <section className="grid grid-cols-2 lg:grid-cols-4 gap-3">
