@@ -268,3 +268,26 @@ test('does not create STOCK candidate from non-closed daily evidence', () => {
   });
   assert.equal(result.candidate, null);
 });
+
+
+test('preserves a deterministic Judge policy veto as REJECT without inventing model confidence', () => {
+  const pack = stockPack();
+  const deterministicReject: JudgeResult = {
+    ...judgeResult(pack, 'REJECT'),
+    assessment: null,
+    reasons: ['STOCK_MARKET_EVIDENCE_STALE'],
+    riskMultiplierCeiling: 0,
+  };
+  const result = buildCommitteeReviewInput({
+    ownerId: 'owner_1',
+    pack,
+    committee: committee(pack),
+    judge: deterministicReject,
+    capturedAt: now,
+  });
+  assert.equal(result.governanceDisposition, 'REJECT');
+  assert.equal(result.judgeDisposition, 'REJECT');
+  assert.equal(result.judgeSummary, 'STOCK_MARKET_EVIDENCE_STALE');
+  assert.equal(result.judgeConfidence, null);
+  assert.equal(result.riskMultiplier, 0);
+});
