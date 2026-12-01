@@ -131,10 +131,34 @@ test('reuses only a validated agent response for the same immutable pack and reh
   assert.equal(adapters.getResponseCacheStats()?.writes, 1);
 });
 
-test('does not cache malformed agent responses', async () => {
+test('does not cache malformed, oversized, or unrecognized agent response fields', async () => {
   const pack = buildStockPack();
   const responseCache = new GeminiCommitteeResponseCache({ maxEntries: 10 });
   let providerCalls = 0;
+  const invalidResponses = [
+    {
+      summary: 'Malformed confidence must not be cached.',
+      stance: 'BULLISH',
+      confidence: 1.5,
+      sourceRefs: ['source:0'],
+      risks: ['bad fixture'],
+    },
+    {
+      summary: 'Unknown provider fields must not be cached.',
+      stance: 'BULLISH',
+      confidence: 0.8,
+      sourceRefs: ['source:0'],
+      risks: ['bad fixture'],
+      providerDebug: 'unmodeled field',
+    },
+    {
+      summary: 'Oversized risk text must not be cached.',
+      stance: 'BULLISH',
+      confidence: 0.8,
+      sourceRefs: ['source:0'],
+      risks: ['x'.repeat(501)],
+    },
+  ];
   const adapters = createGeminiCommitteeAdapters({
     model: 'gemini-test',
     responseCache,
@@ -142,16 +166,9 @@ test('does not cache malformed agent responses', async () => {
     clientOverride: {
       models: {
         generateContent: async () => {
+          const value = invalidResponses[Math.min(providerCalls, invalidResponses.length - 1)];
           providerCalls++;
-          return {
-            text: JSON.stringify({
-              summary: 'Malformed confidence must not be cached.',
-              stance: 'BULLISH',
-              confidence: 1.5,
-              sourceRefs: ['source:0'],
-              risks: ['bad fixture'],
-            }),
-          };
+          return { text: JSON.stringify(value) };
         },
       },
     },
@@ -163,8 +180,9 @@ test('does not cache malformed agent responses', async () => {
   };
   await adapters.runAgent('BULL', pack, context);
   await adapters.runAgent('BULL', pack, { ...context, generatedAt: context.generatedAt + 1 });
+  await adapters.runAgent('BULL', pack, { ...context, generatedAt: context.generatedAt + 2 });
 
-  assert.equal(providerCalls, 2);
+  assert.equal(providerCalls, 3);
   assert.equal(adapters.getResponseCacheStats()?.writes, 0);
 });
 
