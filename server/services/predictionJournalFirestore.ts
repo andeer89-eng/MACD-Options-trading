@@ -2,11 +2,13 @@ import { createHash, createSign } from 'node:crypto';
 import { calculateCohortCalibration, calculateWalkForwardCalibration, summarizeWalkForwardCalibration, InMemoryPredictionJournal, PredictionJournalError, verifyPredictionJournal, type WalkForwardFold, type PredictionEvent, type PredictionOutcome, type PredictionSnapshot, type PredictionSnapshotInput, type BotDecisionSnapshot, type BotDecisionSnapshotInput } from './predictionJournal.ts';
 
 type FetchLike = typeof fetch;
+type StockBotDecisionOutcome = Extract<PredictionEvent, { eventType: 'BOT_DECISION_OUTCOME_RECORDED' }>['outcome'];
 type ServiceAccount = { client_email: string; private_key: string; token_uri?: string };
 type EventBody =
   | { eventType: 'PREDICTION_RECORDED'; prediction: Extract<PredictionEvent, { eventType: 'PREDICTION_RECORDED' }>['prediction'] }
   | { eventType: 'OUTCOME_LABELED'; predictionId: string; outcome: Extract<PredictionEvent, { eventType: 'OUTCOME_LABELED' }>['outcome'] }
-  | { eventType: 'BOT_DECISION_RECORDED'; decision: Extract<PredictionEvent, { eventType: 'BOT_DECISION_RECORDED' }>['decision'] };
+  | { eventType: 'BOT_DECISION_RECORDED'; decision: Extract<PredictionEvent, { eventType: 'BOT_DECISION_RECORDED' }>['decision'] }
+  | { eventType: 'BOT_DECISION_OUTCOME_RECORDED'; outcome: StockBotDecisionOutcome };
 
 export class FirestorePredictionJournalError extends Error {
   constructor(message: string, readonly status: number) {
@@ -97,7 +99,8 @@ export function createFirestorePredictionJournal(options: {
     if (!/^[A-Za-z0-9_-]{1,128}$/.test(ownerId) || !body ||
         (body.eventType === 'PREDICTION_RECORDED' && body.prediction.schemaVersion !== '1.0.0') ||
         (body.eventType === 'OUTCOME_LABELED' && !/^[A-Za-z0-9_-]{1,128}$/.test(body.predictionId)) ||
-        (body.eventType === 'BOT_DECISION_RECORDED' && body.decision.schemaVersion !== '1.0.0')) {
+        (body.eventType === 'BOT_DECISION_RECORDED' && body.decision.schemaVersion !== '1.0.0') ||
+        (body.eventType === 'BOT_DECISION_OUTCOME_RECORDED' && body.outcome.schemaVersion !== '1.0.0')) {
       throw new FirestorePredictionJournalError('Invalid prediction journal append input.', 400);
     }
     const bodyJson = canonical(body);
@@ -109,7 +112,9 @@ export function createFirestorePredictionJournal(options: {
       ? { kind: 'prediction', id: body.prediction.predictionId, identitySha256: hash(canonical(body.prediction)) }
       : body.eventType === 'OUTCOME_LABELED'
         ? { kind: 'outcome', id: body.predictionId, identitySha256: hash(canonical(body.outcome)) }
-        : { kind: 'bot-decision', id: body.decision.decisionId, identitySha256: hash(canonical(body.decision)) };
+        : body.eventType === 'BOT_DECISION_RECORDED'
+          ? { kind: 'bot-decision', id: body.decision.decisionId, identitySha256: hash(canonical(body.decision)) }
+          : { kind: 'bot-decision-outcome', id: body.outcome.decisionId, identitySha256: hash(canonical(body.outcome)) };
     const identityId = hash(`${identity.kind}:${identity.id}`);
     const identityPath = `${indexCollection(ownerId)}/${identityId}`;
     const identityName = `${resourceRoot}/${identityPath}`;
@@ -249,10 +254,12 @@ export function createFirestorePredictionJournal(options: {
           domain.record(savedInput as PredictionSnapshotInput);
         } else if (event.eventType === 'OUTCOME_LABELED') {
           domain.label(event.predictionId, event.outcome);
-        } else {
+        } else if (event.eventType === 'BOT_DECISION_RECORDED') {
           const { schemaVersion: _schemaVersion, recordedAt: _recordedAt, inputSha256: _inputSha256,
             snapshotSha256: _snapshotSha256, ...savedInput } = event.decision;
           domain.recordBotDecision(savedInput as BotDecisionSnapshotInput);
+        } else {
+          domain.labelBotDecisionOutcome(event.outcome.decisionId, event.outcome);
         }
       }
     } catch {
@@ -372,16 +379,61 @@ export function createFirestorePredictionJournal(options: {
         domain.record(input as PredictionSnapshotInput);
       } else if (event.eventType === 'OUTCOME_LABELED') {
         domain.label(event.predictionId, event.outcome);
-      } else {
+      } else if (event.eventType === 'BOT_DECISION_RECORDED') {
         const { schemaVersion: _schemaVersion, recordedAt: _recordedAt, inputSha256: _inputSha256,
           snapshotSha256: _snapshotSha256, ...input } = event.decision;
         domain.recordBotDecision(input as BotDecisionSnapshotInput);
+      } else {
+        domain.labelBotDecisionOutcome(event.outcome.decisionId, event.outcome);
       }
     }
     // label() enforces prediction existence, asset-class agreement, target horizon, outcome shape,
     // and immutable one-label-per-prediction semantics before the Firestore append is attempted.
     domain.label(predictionId, outcome);
     return appendEvent(ownerId, { eventType: 'OUTCOME_LABELED', predictionId, outcome });
+  }
+
+  async function labelBotDecisionOutcome(
+    ownerId: string,
+    decisionId: string,
+    outcome: StockBotDecisionOutcome,
+  ): Promise<{ event: PredictionEvent; replayed: boolean }> {
+    if (!/^[A-Za-z0-9_-]{1,128}$/.test(ownerId) ||
+        !/^[A-Za-z0-9_-]{1,128}$/.test(decisionId) ||
+        !outcome || outcome.decisionId !== decisionId) {
+      throw new FirestorePredictionJournalError('Invalid bot decision outcome identity.', 400);
+    }
+    const events = await readEvents(ownerId);
+    const chain = await verifyEventsForOwner(ownerId, events);
+    if (!chain.valid || !chain.headMatches) {
+      throw new FirestorePredictionJournalError('Prediction journal integrity verification failed; bot decision outcome labeling is blocked.', 409);
+    }
+    const domain = new InMemoryPredictionJournal(() => Number.MAX_SAFE_INTEGER);
+    try {
+      for (const event of events) {
+        if (event.eventType === 'PREDICTION_RECORDED') {
+          const { schemaVersion: _schemaVersion, recordedAt: _recordedAt, inputSha256: _inputSha256,
+            snapshotSha256: _snapshotSha256, ...input } = event.prediction;
+          domain.record(input as PredictionSnapshotInput);
+        } else if (event.eventType === 'OUTCOME_LABELED') {
+          domain.label(event.predictionId, event.outcome);
+        } else if (event.eventType === 'BOT_DECISION_RECORDED') {
+          const { schemaVersion: _schemaVersion, recordedAt: _recordedAt, inputSha256: _inputSha256,
+            snapshotSha256: _snapshotSha256, ...input } = event.decision;
+          domain.recordBotDecision(input as BotDecisionSnapshotInput);
+        } else {
+          domain.labelBotDecisionOutcome(event.outcome.decisionId, event.outcome);
+        }
+      }
+      domain.labelBotDecisionOutcome(decisionId, outcome);
+    } catch (error) {
+      if (error instanceof PredictionJournalError) {
+        const status = ['BOT_DECISION_NOT_FOUND', 'BOT_DECISION_OUTCOME_ALREADY_LABELED'].includes(error.code) ? 409 : 400;
+        throw new FirestorePredictionJournalError(`Bot decision outcome validation failed: ${error.code}.`, status);
+      }
+      throw new FirestorePredictionJournalError('Bot decision outcome semantic validation failed; labeling is blocked.', 409);
+    }
+    return appendEvent(ownerId, { eventType: 'BOT_DECISION_OUTCOME_RECORDED', outcome });
   }
 
   async function readEvents(ownerId: string): Promise<PredictionEvent[]> {
@@ -470,10 +522,12 @@ export function createFirestorePredictionJournal(options: {
         } else if (event.eventType === 'OUTCOME_LABELED') {
           domain.label(event.predictionId, event.outcome);
           labeled.add(event.predictionId);
-        } else {
+        } else if (event.eventType === 'BOT_DECISION_RECORDED') {
           const { schemaVersion: _schemaVersion, recordedAt: _recordedAt, inputSha256: _inputSha256,
             snapshotSha256: _snapshotSha256, ...input } = event.decision;
           domain.recordBotDecision(input as BotDecisionSnapshotInput);
+        } else {
+          domain.labelBotDecisionOutcome(event.outcome.decisionId, event.outcome);
         }
       }
     } catch {
@@ -536,11 +590,13 @@ export function createFirestorePredictionJournal(options: {
           domain.record(input as PredictionSnapshotInput);
         } else if (event.eventType === 'OUTCOME_LABELED') {
           domain.label(event.predictionId, event.outcome);
-        } else {
+        } else if (event.eventType === 'BOT_DECISION_RECORDED') {
           const { schemaVersion: _schemaVersion, recordedAt: _recordedAt, inputSha256: _inputSha256,
             snapshotSha256: _snapshotSha256, ...input } = event.decision;
           domain.recordBotDecision(input as BotDecisionSnapshotInput);
           decisions.push(event.decision);
+        } else {
+          domain.labelBotDecisionOutcome(event.outcome.decisionId, event.outcome);
         }
       }
     } catch {
@@ -560,6 +616,52 @@ export function createFirestorePredictionJournal(options: {
       offset,
       hasMore: offset + limit < filtered.length,
       decisions: filtered.slice(offset, offset + limit),
+    };
+  }
+
+  async function getBotDecisionOutcomes(ownerId: string, options: { limit?: number; offset?: number } = {}) {
+    const limit = options.limit ?? 50;
+    const offset = options.offset ?? 0;
+    if (!/^[A-Za-z0-9_-]{1,128}$/.test(ownerId) ||
+        !Number.isSafeInteger(limit) || limit < 1 || limit > 100 ||
+        !Number.isSafeInteger(offset) || offset < 0 || offset > 100_000) {
+      throw new FirestorePredictionJournalError('Invalid bot decision outcome query.', 400);
+    }
+    const events = await readEvents(ownerId);
+    const integrity = await verifyEventsForOwner(ownerId, events);
+    if (!integrity.valid || !integrity.headMatches) {
+      throw new FirestorePredictionJournalError('Prediction journal integrity verification failed; bot decision outcomes are blocked.', 409);
+    }
+    const domain = new InMemoryPredictionJournal(() => Number.MAX_SAFE_INTEGER);
+    const outcomes: StockBotDecisionOutcome[] = [];
+    try {
+      for (const event of events) {
+        if (event.eventType === 'PREDICTION_RECORDED') {
+          const { schemaVersion: _schemaVersion, recordedAt: _recordedAt, inputSha256: _inputSha256,
+            snapshotSha256: _snapshotSha256, ...input } = event.prediction;
+          domain.record(input as PredictionSnapshotInput);
+        } else if (event.eventType === 'OUTCOME_LABELED') {
+          domain.label(event.predictionId, event.outcome);
+        } else if (event.eventType === 'BOT_DECISION_RECORDED') {
+          const { schemaVersion: _schemaVersion, recordedAt: _recordedAt, inputSha256: _inputSha256,
+            snapshotSha256: _snapshotSha256, ...input } = event.decision;
+          domain.recordBotDecision(input as BotDecisionSnapshotInput);
+        } else {
+          domain.labelBotDecisionOutcome(event.outcome.decisionId, event.outcome);
+          outcomes.push(event.outcome);
+        }
+      }
+    } catch {
+      throw new FirestorePredictionJournalError('Prediction journal semantic validation failed; bot decision outcome listing is blocked.', 409);
+    }
+    const ordered = outcomes.sort((a, b) => b.realizedAt - a.realizedAt || a.decisionId.localeCompare(b.decisionId));
+    return {
+      integrity: { valid: true as const, headMatches: true as const, length: integrity.length, headHash: integrity.headHash },
+      total: ordered.length,
+      limit,
+      offset,
+      hasMore: offset + limit < ordered.length,
+      outcomes: ordered.slice(offset, offset + limit),
     };
   }
 
@@ -652,6 +754,6 @@ export function createFirestorePredictionJournal(options: {
     };
   }
 
-  return { append, recordPrediction, recordBotPrediction, recordBotDecision, labelOutcome, readEvents, verify, getPendingPredictions, getBotDecisions, getCalibrationReport, getWalkForwardCalibrationReport, getCalibrationSnapshot };
+  return { append, recordPrediction, recordBotPrediction, recordBotDecision, labelOutcome, labelBotDecisionOutcome, readEvents, verify, getPendingPredictions, getBotDecisions, getBotDecisionOutcomes, getCalibrationReport, getWalkForwardCalibrationReport, getCalibrationSnapshot };
 
 }
