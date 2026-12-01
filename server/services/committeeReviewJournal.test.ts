@@ -194,6 +194,11 @@ test('lists only owner-scoped reviews after verifying the complete hash chain', 
   assert.equal(all.integrity.valid, true);
   assert.equal(all.total, 2);
   assert.equal(all.reviews.length, 2);
+  const persistedEvents = await journal.readCommitteeEvents('owner_1');
+  const persistedStock = persistedEvents.find((event) => event.review.reviewId === review.reviewId)!.review;
+  const listedStock = all.reviews.find((item) => item.reviewId === review.reviewId)!;
+  assert.equal(listedStock.recordedAt, persistedStock.recordedAt);
+  assert.equal(listedStock.snapshotSha256, persistedStock.snapshotSha256);
 
   const stockOnly = await journal.getCommitteeReviews('owner_1', { assetClass: 'STOCK', limit: 10 });
   assert.equal(stockOnly.total, 1);
