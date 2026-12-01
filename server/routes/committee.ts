@@ -99,23 +99,26 @@ type CommitteeJournalAdapter = Pick<
   'getCommitteeJudgeOutcomeSkips'
 >>;
 
+type TerminalSkipOutcome = 'WRITTEN' | 'UNSUPPORTED' | 'FAILED';
+
 /**
- * Records the terminal skip of a decision that can never be labeled. Returns true
- * only when the record was written, so the response can tell whether the decision
- * will leave the pending window or keep occupying it.
+ * Records the terminal skip of a decision that can never be labeled. A journal
+ * without the capability and a failed write are reported separately, so an
+ * integrity rejection cannot be mistaken for a decision that simply stays
+ * pending by design.
  */
 async function recordTerminalCommitteeJudgeSkip(
   journal: CommitteeJournalAdapter,
   uid: string,
   decisionId: string,
-): Promise<boolean> {
+): Promise<TerminalSkipOutcome> {
   const skip = journal.skipCommitteeJudgeDecisionOutcome;
-  if (typeof skip !== 'function') return false;
+  if (typeof skip !== 'function') return 'UNSUPPORTED';
   try {
     await skip.call(journal, uid, decisionId, 'PRICE_BASIS_MISMATCH');
-    return true;
+    return 'WRITTEN';
   } catch {
-    return false;
+    return 'FAILED';
   }
 }
 
@@ -1033,6 +1036,7 @@ export function createCommitteeRouter(options: CommitteeRouterOptions): Router {
       let stillOpen = 0;
       let unavailable = 0;
       let skipped = 0;
+      let skipFailures = 0;
       let scanned = 0;
 
       for (const decision of pending.decisions) {
@@ -1065,9 +1069,15 @@ export function createCommitteeRouter(options: CommitteeRouterOptions): Router {
           // exit it produces would be fabricated, so refuse to label. The cause
           // is permanent, so the refusal is recorded as terminal: otherwise the
           // decision would hold the oldest-first pending window on every pass.
-          const terminal = await recordTerminalCommitteeJudgeSkip(journal, uid, decision.decisionId);
-          if (terminal) skipped++;
-          errors.push({ decisionId: decision.decisionId, symbol: decision.symbol, code: 'PRICE_BASIS_MISMATCH', terminal });
+          const terminalSkip = await recordTerminalCommitteeJudgeSkip(journal, uid, decision.decisionId);
+          if (terminalSkip === 'WRITTEN') skipped++;
+          if (terminalSkip === 'FAILED') skipFailures++;
+          errors.push({
+            decisionId: decision.decisionId,
+            symbol: decision.symbol,
+            code: 'PRICE_BASIS_MISMATCH',
+            terminal: terminalSkip === 'WRITTEN',
+          });
           continue;
         }
         const outcome = labelCommitteeJudgeCounterfactual({ decision, candles, observedAt: now() });
@@ -1119,6 +1129,9 @@ export function createCommitteeRouter(options: CommitteeRouterOptions): Router {
         stillOpen,
         unavailable,
         skipped,
+        // A non-zero value means the refusal could not be made terminal and the
+        // decision will keep occupying the pending window.
+        skipFailures,
         labeledDecisions: labeled,
         errors,
         dataProvider: 'YAHOO_FINANCE_DAILY',

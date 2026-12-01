@@ -1426,6 +1426,7 @@ test('judge outcome maturation records a terminal skip for a price-basis refusal
     assert.equal(res.status, 200, JSON.stringify(body));
     assert.equal(body.labeled, 0);
     assert.equal(body.skipped, 1);
+    assert.equal(body.skipFailures, 0);
     assert.equal(body.errors.length, 1);
     assert.equal(body.errors[0].code, 'PRICE_BASIS_MISMATCH');
     assert.equal(body.errors[0].terminal, true);
@@ -1457,6 +1458,78 @@ test('judge outcome maturation keeps a price-basis refusal pending when the jour
     const body = (await res.json()) as any;
     assert.equal(res.status, 200, JSON.stringify(body));
     assert.equal(body.skipped, 0);
+    assert.equal(body.skipFailures, 0);
+    assert.equal(body.errors[0].code, 'PRICE_BASIS_MISMATCH');
+    assert.equal(body.errors[0].terminal, false);
+  });
+});
+
+test('judge outcome maturation refuses a corroborated 3:2 split', async () => {
+  const decision = buildPendingJudgeDecision('b2'.repeat(32), 'AAPL');
+  const skips: Array<{ decisionId: string; reason: string }> = [];
+  const { journal } = buildJudgeLabelJournal({ decisions: [decision] });
+  journal.skipCommitteeJudgeDecisionOutcome = async (_uid: string, decisionId: string, reason: string) => {
+    skips.push({ decisionId, reason });
+    return { replayed: false, event: { eventType: 'COMMITTEE_JUDGE_OUTCOME_SKIPPED' } };
+  };
+
+  await withCommitteeServer({
+    marketData: createCommitteeTestMarketDataService({
+      // A 3:2 split re-bases the whole adjusted history, so the bar at the
+      // decision and the following series both sit at 2/3 of the entry price.
+      fetchYahooDataOverride: async () => buildJudgeLabelCandles([66.67, 66.67, 67.5, 68]),
+    }),
+    verifyToken: async () => ({ uid: 'committee_owner' }),
+    journal,
+    now: () => JUDGE_LABEL_OBSERVED_AT,
+  }, async (baseUrl) => {
+    const res = await fetch(`${baseUrl}/api/research/committee/decisions/outcomes/label-matured`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer valid-token' },
+      body: JSON.stringify({}),
+    });
+    const body = (await res.json()) as any;
+    assert.equal(res.status, 200, JSON.stringify(body));
+    assert.equal(body.labeled, 0);
+    assert.equal(body.stillOpen, 0);
+    assert.equal(body.skipped, 1);
+    assert.equal(body.skipFailures, 0);
+    assert.equal(body.errors.length, 1);
+    assert.equal(body.errors[0].code, 'PRICE_BASIS_MISMATCH');
+    assert.equal(body.errors[0].terminal, true);
+    assert.deepEqual(skips, [{ decisionId: decision.decisionId, reason: 'PRICE_BASIS_MISMATCH' }]);
+  });
+});
+
+test('judge outcome maturation reports a failed terminal skip separately', async () => {
+  const decision = buildPendingJudgeDecision('c3'.repeat(32), 'AAPL');
+  const { journal } = buildJudgeLabelJournal({ decisions: [decision] });
+  journal.skipCommitteeJudgeDecisionOutcome = async () => {
+    throw new FirestorePredictionJournalError(
+      'Prediction journal integrity verification failed; Committee/Judge decision skip is blocked.',
+      409,
+    );
+  };
+
+  await withCommitteeServer({
+    marketData: createCommitteeTestMarketDataService({
+      fetchYahooDataOverride: async () => buildJudgeLabelCandles([50, 51, 52]),
+    }),
+    verifyToken: async () => ({ uid: 'committee_owner' }),
+    journal,
+    now: () => JUDGE_LABEL_OBSERVED_AT,
+  }, async (baseUrl) => {
+    const res = await fetch(`${baseUrl}/api/research/committee/decisions/outcomes/label-matured`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer valid-token' },
+      body: JSON.stringify({}),
+    });
+    const body = (await res.json()) as any;
+    assert.equal(res.status, 200, JSON.stringify(body));
+    assert.equal(body.labeled, 0);
+    assert.equal(body.skipped, 0);
+    assert.equal(body.skipFailures, 1);
+    assert.equal(body.errors.length, 1);
     assert.equal(body.errors[0].code, 'PRICE_BASIS_MISMATCH');
     assert.equal(body.errors[0].terminal, false);
   });
