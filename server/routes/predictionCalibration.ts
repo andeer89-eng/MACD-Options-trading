@@ -172,7 +172,7 @@ export function createPredictionCalibrationRouter(options: {
       return;
     }
     const authorization = req.header('authorization') || '';
-    const match = /^Bearer\\s+([^\\s]+)$/i.exec(authorization);
+    const match = /^Bearer\s+([^\s]+)$/i.exec(authorization);
     if (!match) {
       res.status(401).json({ error: 'Firebase authentication required.' });
       return;
@@ -191,7 +191,7 @@ export function createPredictionCalibrationRouter(options: {
     }
     const parseInteger = (raw: unknown, fallback: number, max: number): number | null => {
       if (raw === undefined) return fallback;
-      if (typeof raw !== 'string' || !/^\\d{1,6}$/.test(raw)) return null;
+      if (typeof raw !== 'string' || !/^\d{1,6}$/.test(raw)) return null;
       const value = Number(raw);
       return Number.isSafeInteger(value) && value >= 0 && value <= max ? value : null;
     };
@@ -226,7 +226,7 @@ export function createPredictionCalibrationRouter(options: {
       return;
     }
     const authorization = req.header('authorization') || '';
-    const match = /^Bearer\\s+([^\\s]+)$/i.exec(authorization);
+    const match = /^Bearer\s+([^\s]+)$/i.exec(authorization);
     if (!match) {
       res.status(401).json({ error: 'Firebase authentication required.' });
       return;
@@ -245,7 +245,7 @@ export function createPredictionCalibrationRouter(options: {
     }
     const body = isRecord(req.body) ? req.body : {};
     if (!hasOnlyKeys(body, ['limit', 'offset'])) {
-      res.status(400).json({ error: 'Only a limit field is accepted.' });
+      res.status(400).json({ error: 'Only limit and offset fields are accepted.' });
       return;
     }
     const limit = body.limit === undefined ? 25 : body.limit;
