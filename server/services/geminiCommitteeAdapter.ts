@@ -4,7 +4,6 @@ import {
   digestGeminiRequest,
   GEMINI_COMMITTEE_RESPONSE_CACHE,
   GeminiCommitteeResponseCache,
-  type GeminiCommitteeResponseCacheStats,
 } from './geminiCommitteeResponseCache.ts';
 import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 import {
@@ -670,6 +669,5 @@ export function createGeminiCommitteeAdapters(options: GeminiCommitteeAdapterOpt
     judge,
     getLastUpstreamError: () => lastUpstreamError,
     getUsageSnapshot: (): GeminiRequestUsageRecord[] => requestGovernor.getUsageSnapshot(cycleId),
-    getResponseCacheStats: (): GeminiCommitteeResponseCacheStats | null => responseCache?.getStats() ?? null,
   };
 }
