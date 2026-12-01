@@ -106,13 +106,114 @@ export type BotDecisionSnapshot = BotDecisionSnapshotInput & {
   inputSha256: string;
   snapshotSha256: string;
 };
+
+export interface CommitteeJudgeOutcomeContext {
+  schemaVersion: '1.0.0';
+  assetClass: 'STOCK';
+  signalTimestamp: number;
+  signalDate: string;
+  direction: 'long' | 'short';
+  entryReferencePrice: number;
+  stopPrice: number;
+  atr: number;
+  policyVersion: 'X1_fixed_v1';
+}
+
+export interface CommitteeAgentAuditSnapshot {
+  role: 'STRATEGIST' | 'BULL' | 'BEAR' | 'RISK';
+  summary: string;
+  stance: 'BULLISH' | 'BEARISH' | 'NEUTRAL';
+  confidence: number;
+  sourceRefs: string[];
+  risks: string[];
+  riskControls?: {
+    vetoNewRisk: boolean;
+    maxRiskMultiplier: number;
+    reasons: string[];
+  };
+}
+
+export interface CommitteeJudgeAssessmentSnapshot {
+  generatedAt: number;
+  disposition: 'APPROVE' | 'REDUCE' | 'REJECT';
+  riskMultiplier: number;
+  confidence: number | null;
+  summary: string | null;
+  evidenceCompleteness: 'COMPLETE' | 'PARTIAL' | 'INSUFFICIENT' | null;
+  sourceRefs: string[];
+  reasons: string[];
+}
+
+export interface CommitteeJudgeDecisionSnapshotInput {
+  decisionId: string;
+  candidateId: string;
+  assetClass: 'STOCK' | 'OPTION';
+  symbol: string;
+  contractId?: string;
+  direction: 'BULLISH' | 'BEARISH';
+  createdAt: number;
+  packId: string;
+  packSha256: string;
+  asOf: number;
+  sourceCount: number;
+  committeeGeneratedAt: number;
+  committeeDecision: 'ADVANCE_TO_JUDGE' | 'VETO';
+  committeeRiskMultiplierCeiling: number;
+  committeeReasons: string[];
+  committeeAssessments: CommitteeAgentAuditSnapshot[];
+  judge: CommitteeJudgeAssessmentSnapshot | null;
+  model: string;
+  promptVersion: string;
+  outcomeContext?: CommitteeJudgeOutcomeContext;
+}
+
+export type CommitteeJudgeDecisionSnapshot = CommitteeJudgeDecisionSnapshotInput & {
+  schemaVersion: '1.0.0';
+  recordedAt: number;
+  inputSha256: string;
+  snapshotSha256: string;
+};
+
+export interface CommitteeJudgeDecisionOutcome {
+  schemaVersion: '1.0.0';
+  decisionId: string;
+  candidateId: string;
+  assetClass: 'STOCK';
+  symbol: string;
+  counterfactual: true;
+  committeeDecision: 'ADVANCE_TO_JUDGE' | 'VETO';
+  judgeDisposition: 'APPROVE' | 'REDUCE' | 'REJECT' | null;
+  effectiveDisposition: 'APPROVE' | 'REDUCE' | 'REJECT';
+  direction: 'long' | 'short';
+  status: 'CLOSED';
+  outcome: PredictionOutcomeClass;
+  signalTimestamp: number;
+  realizedAt: number;
+  observedAt: number;
+  entryFillPrice: number;
+  exitPrice: number;
+  exitReason: string;
+  barsHeld: number;
+  rGross: number;
+  costR: number;
+  rNet: number;
+  mfeR: number;
+  maeR: number;
+  policyVersion: 'X1_fixed_v1';
+  dataSource: 'YAHOO_FINANCE_DAILY';
+  dataSha256: string;
+  barsObserved: number;
+  labelSource: 'COMMITTEE_JUDGE_TRIPLE_BARRIER_COUNTERFACTUAL_V1';
+}
 export type PredictionEvent =
   | { sequence: number; eventType: 'PREDICTION_RECORDED'; prediction: PredictionSnapshot; prevHash: string; eventHash: string }
   | { sequence: number; eventType: 'OUTCOME_LABELED'; predictionId: string; outcome: PredictionOutcome; prevHash: string; eventHash: string }
   | { sequence: number; eventType: 'BOT_DECISION_RECORDED'; decision: BotDecisionSnapshot; prevHash: string; eventHash: string }
-  | { sequence: number; eventType: 'BOT_DECISION_OUTCOME_RECORDED'; outcome: StockBotDecisionOutcome; prevHash: string; eventHash: string };
+  | { sequence: number; eventType: 'BOT_DECISION_OUTCOME_RECORDED'; outcome: StockBotDecisionOutcome; prevHash: string; eventHash: string }
+  | { sequence: number; eventType: 'COMMITTEE_JUDGE_DECISION_RECORDED'; decision: CommitteeJudgeDecisionSnapshot; prevHash: string; eventHash: string }
+  | { sequence: number; eventType: 'COMMITTEE_JUDGE_OUTCOME_RECORDED'; outcome: CommitteeJudgeDecisionOutcome; prevHash: string; eventHash: string };
 type PredictionEventBody = PredictionEvent extends infer E ? E extends PredictionEvent ? Omit<E, 'sequence' | 'prevHash' | 'eventHash'> : never : never;
-export type JournalErrorCode = 'INVALID_PREDICTION' | 'PREDICTION_ID_COLLISION' | 'INVALID_BOT_DECISION' | 'BOT_DECISION_ID_COLLISION' | 'PREDICTION_NOT_FOUND' | 'OUTCOME_ASSET_CLASS_MISMATCH' | 'OUTCOME_BEFORE_TARGET' | 'OUTCOME_ALREADY_LABELED' | 'INVALID_OUTCOME' | 'BOT_DECISION_NOT_FOUND' | 'BOT_DECISION_OUTCOME_ALREADY_LABELED' | 'INVALID_BOT_DECISION_OUTCOME' | 'JOURNAL_CHAIN_INVALID';
+export type JournalErrorCode = 'INVALID_PREDICTION' | 'PREDICTION_ID_COLLISION' | 'INVALID_BOT_DECISION' | 'BOT_DECISION_ID_COLLISION' | 'PREDICTION_NOT_FOUND' | 'OUTCOME_ASSET_CLASS_MISMATCH' | 'OUTCOME_BEFORE_TARGET' | 'OUTCOME_ALREADY_LABELED' | 'INVALID_OUTCOME' | 'BOT_DECISION_NOT_FOUND' | 'BOT_DECISION_OUTCOME_ALREADY_LABELED' | 'INVALID_BOT_DECISION_OUTCOME' | 'COMMITTEE_JUDGE_DECISION_NOT_FOUND' | 'COMMITTEE_JUDGE_DECISION_ID_COLLISION' | 'INVALID_COMMITTEE_JUDGE_DECISION' | 'COMMITTEE_JUDGE_OUTCOME_ALREADY_LABELED' | 'INVALID_COMMITTEE_JUDGE_OUTCOME' | 'JOURNAL_CHAIN_INVALID';
 export class PredictionJournalError extends Error {
   constructor(readonly code: JournalErrorCode) { super(code); this.name = 'PredictionJournalError'; }
 }
@@ -243,6 +344,138 @@ function validateBotDecisionOutcome(
   }
 }
 
+function validEvidenceRefs(refs: unknown, sourceCount: number, allowEmpty = false): refs is string[] {
+  return Array.isArray(refs) && (allowEmpty || refs.length > 0) && refs.length <= 50 &&
+    refs.every(ref => typeof ref === 'string' && /^source:\d+$/.test(ref) &&
+      Number(ref.slice(7)) < sourceCount);
+}
+
+function validateCommitteeJudgeDecision(
+  input: CommitteeJudgeDecisionSnapshotInput,
+  now: number,
+): void {
+  const validTextList = (values: unknown, maxItems: number, maxLength: number, allowEmpty = false) =>
+    Array.isArray(values) && values.length <= maxItems && (allowEmpty || values.length > 0) &&
+      values.every(value => text(value) && value.length <= maxLength);
+  const digest = (value: unknown) => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
+  const roles = new Set<string>();
+  const context = input?.outcomeContext;
+  const judge = input?.judge;
+  const optionContract = input?.assetClass === 'OPTION' && typeof input.contractId === 'string'
+    ? input.contractId.match(/^([A-Z0-9]{1,6})\d{6}[CP]\d{8}$/)
+    : null;
+  const validContext = context === undefined || (
+    context.schemaVersion === '1.0.0' && context.assetClass === 'STOCK' &&
+    input.assetClass === 'STOCK' &&
+    Number.isSafeInteger(context.signalTimestamp) && context.signalTimestamp > 0 &&
+    context.signalTimestamp <= input.createdAt &&
+    /^\d{4}-\d{2}-\d{2}$/.test(context.signalDate) &&
+    ['long', 'short'].includes(context.direction) &&
+    finite(context.entryReferencePrice) && context.entryReferencePrice > 0 &&
+    finite(context.stopPrice) && context.stopPrice > 0 &&
+    (context.direction === 'long' ? context.stopPrice < context.entryReferencePrice :
+      context.stopPrice > context.entryReferencePrice) &&
+    finite(context.atr) && context.atr > 0 &&
+    context.policyVersion === 'X1_fixed_v1'
+  );
+  for (const assessment of Array.isArray(input?.committeeAssessments) ? input.committeeAssessments : []) {
+    if (!assessment || !['STRATEGIST', 'BULL', 'BEAR', 'RISK'].includes(assessment.role) ||
+        roles.has(assessment.role) || !text(assessment.summary) || assessment.summary.length > 4000 ||
+        !['BULLISH', 'BEARISH', 'NEUTRAL'].includes(assessment.stance) ||
+        !finite(assessment.confidence) || assessment.confidence < 0 || assessment.confidence > 1 ||
+        !validEvidenceRefs(assessment.sourceRefs, input.sourceCount) ||
+        !validTextList(assessment.risks, 30, 500)) {
+      throw new PredictionJournalError('INVALID_COMMITTEE_JUDGE_DECISION');
+    }
+    roles.add(assessment.role);
+    if (assessment.role === 'RISK') {
+      const controls = assessment.riskControls;
+      if (!controls || typeof controls.vetoNewRisk !== 'boolean' ||
+          !finite(controls.maxRiskMultiplier) || controls.maxRiskMultiplier < 0 ||
+          controls.maxRiskMultiplier > 1 || !validTextList(controls.reasons, 30, 500)) {
+        throw new PredictionJournalError('INVALID_COMMITTEE_JUDGE_DECISION');
+      }
+    } else if (assessment.riskControls !== undefined) {
+      throw new PredictionJournalError('INVALID_COMMITTEE_JUDGE_DECISION');
+    }
+  }
+  if (!input || !text(input.decisionId) || !/^[a-f0-9]{64}$/.test(input.decisionId) ||
+      !text(input.candidateId) || !/^[a-f0-9]{64}$/.test(input.candidateId) ||
+      !['STOCK', 'OPTION'].includes(input.assetClass) ||
+      !/^[A-Z0-9._-]{1,24}$/.test(input.symbol) ||
+      (input.assetClass === 'OPTION' && (!optionContract || !optionContract[1].startsWith(input.symbol))) ||
+      (input.assetClass === 'STOCK' && input.contractId !== undefined) ||
+      !['BULLISH', 'BEARISH'].includes(input.direction) ||
+      !finite(input.createdAt) || input.createdAt <= 0 || input.createdAt > now ||
+      !text(input.packId) || input.packId.length > 128 || !digest(input.packSha256) ||
+      !finite(input.asOf) || input.asOf <= 0 || input.asOf > input.createdAt ||
+      !Number.isSafeInteger(input.sourceCount) || input.sourceCount < 1 || input.sourceCount > 100 ||
+      !finite(input.committeeGeneratedAt) || input.committeeGeneratedAt < input.asOf ||
+      input.committeeGeneratedAt > input.createdAt ||
+      !['ADVANCE_TO_JUDGE', 'VETO'].includes(input.committeeDecision) ||
+      !finite(input.committeeRiskMultiplierCeiling) || input.committeeRiskMultiplierCeiling < 0 ||
+      input.committeeRiskMultiplierCeiling > 1 ||
+      !validTextList(input.committeeReasons, 50, 500, true) ||
+      !Array.isArray(input.committeeAssessments) || input.committeeAssessments.length > 4 ||
+      !text(input.model) || input.model.length > 128 || !text(input.promptVersion) || input.promptVersion.length > 128 ||
+      !validContext ||
+      (input.committeeDecision === 'ADVANCE_TO_JUDGE' && (!judge || roles.size !== 4)) ||
+      (input.committeeDecision === 'VETO' && judge !== null) ||
+      (judge !== null && (!judge || !finite(judge.generatedAt) ||
+        judge.generatedAt < input.committeeGeneratedAt || judge.generatedAt > input.createdAt ||
+        !['APPROVE', 'REDUCE', 'REJECT'].includes(judge.disposition) ||
+        !finite(judge.riskMultiplier) || judge.riskMultiplier < 0 || judge.riskMultiplier > 1 ||
+        (judge.disposition === 'REJECT' && judge.riskMultiplier !== 0) ||
+        (judge.disposition === 'REDUCE' && judge.riskMultiplier > input.committeeRiskMultiplierCeiling) ||
+        (judge.confidence !== null && (!finite(judge.confidence) || judge.confidence < 0 || judge.confidence > 1)) ||
+        (judge.summary !== null && (!text(judge.summary) || judge.summary.length > 4000)) ||
+        (judge.evidenceCompleteness !== null && !['COMPLETE', 'PARTIAL', 'INSUFFICIENT'].includes(judge.evidenceCompleteness)) ||
+        !validEvidenceRefs(judge.sourceRefs, input.sourceCount, true) ||
+        !validTextList(judge.reasons, 50, 500, true)))) {
+    throw new PredictionJournalError('INVALID_COMMITTEE_JUDGE_DECISION');
+  }
+  if (input.assetClass === 'OPTION' && context !== undefined) {
+    throw new PredictionJournalError('INVALID_COMMITTEE_JUDGE_DECISION');
+  }
+}
+
+function validateCommitteeJudgeOutcome(
+  outcome: CommitteeJudgeDecisionOutcome,
+  decision: CommitteeJudgeDecisionSnapshot,
+  now: number,
+): void {
+  const expectedDisposition = decision.committeeDecision === 'VETO'
+    ? 'REJECT'
+    : decision.judge?.disposition;
+  if (!outcome || !decision.outcomeContext || decision.assetClass !== 'STOCK' ||
+      outcome.schemaVersion !== '1.0.0' || outcome.decisionId !== decision.decisionId ||
+      outcome.candidateId !== decision.candidateId || outcome.assetClass !== 'STOCK' ||
+      outcome.symbol !== decision.symbol || outcome.counterfactual !== true ||
+      outcome.committeeDecision !== decision.committeeDecision ||
+      outcome.judgeDisposition !== (decision.judge?.disposition ?? null) ||
+      outcome.effectiveDisposition !== expectedDisposition ||
+      outcome.direction !== decision.outcomeContext.direction ||
+      outcome.status !== 'CLOSED' ||
+      !['POSITIVE', 'NEUTRAL', 'NEGATIVE'].includes(outcome.outcome) ||
+      !finite(outcome.signalTimestamp) || outcome.signalTimestamp !== decision.outcomeContext.signalTimestamp ||
+      !finite(outcome.realizedAt) || outcome.realizedAt <= decision.createdAt ||
+      !finite(outcome.observedAt) || outcome.observedAt < outcome.realizedAt || outcome.observedAt > now ||
+      !finite(outcome.entryFillPrice) || outcome.entryFillPrice <= 0 ||
+      !finite(outcome.exitPrice) || outcome.exitPrice <= 0 ||
+      !text(outcome.exitReason) || outcome.exitReason.length > 64 ||
+      !Number.isInteger(outcome.barsHeld) || outcome.barsHeld < 1 || outcome.barsHeld > 15 ||
+      ![outcome.rGross, outcome.costR, outcome.rNet, outcome.mfeR, outcome.maeR].every(finite) ||
+      Math.abs(outcome.rNet - (outcome.rGross - outcome.costR)) > 0.0002 ||
+      outcome.policyVersion !== 'X1_fixed_v1' ||
+      outcome.dataSource !== 'YAHOO_FINANCE_DAILY' ||
+      !/^[a-f0-9]{64}$/.test(outcome.dataSha256) ||
+      !Number.isSafeInteger(outcome.barsObserved) || outcome.barsObserved < outcome.barsHeld ||
+      outcome.barsObserved > 1000 ||
+      outcome.labelSource !== 'COMMITTEE_JUDGE_TRIPLE_BARRIER_COUNTERFACTUAL_V1') {
+    throw new PredictionJournalError('INVALID_COMMITTEE_JUDGE_OUTCOME');
+  }
+}
+
 function validateOutcome(o: PredictionOutcome, p: PredictionSnapshot, now: number): void {
   if (!o || o.assetClass !== p.assetClass) throw new PredictionJournalError('OUTCOME_ASSET_CLASS_MISMATCH');
   if (!finite(o.realizedAt) || !finite(o.observedAt) || o.realizedAt < p.targetAt) throw new PredictionJournalError('OUTCOME_BEFORE_TARGET');
@@ -273,6 +506,8 @@ export class InMemoryPredictionJournal {
   private outcomes = new Map<string, PredictionOutcome>();
   private botDecisions = new Map<string, BotDecisionSnapshot>();
   private botDecisionOutcomes = new Map<string, StockBotDecisionOutcome>();
+  private committeeJudgeDecisions = new Map<string, CommitteeJudgeDecisionSnapshot>();
+  private committeeJudgeOutcomes = new Map<string, CommitteeJudgeDecisionOutcome>();
   constructor(private readonly now: () => number = Date.now) {}
   listEvents(): PredictionEvent[] { return structuredClone(this.events); }
   getPrediction(id: string): PredictionSnapshot | null { const p = this.predictions.get(id); return p ? structuredClone(p) : null; }
@@ -287,6 +522,20 @@ export class InMemoryPredictionJournal {
     return outcome ? structuredClone(outcome) : null;
   }
   listBotDecisionOutcomes(): StockBotDecisionOutcome[] { return structuredClone([...this.botDecisionOutcomes.values()]); }
+  getCommitteeJudgeDecision(id: string): CommitteeJudgeDecisionSnapshot | null {
+    const decision = this.committeeJudgeDecisions.get(id);
+    return decision ? structuredClone(decision) : null;
+  }
+  listCommitteeJudgeDecisions(): CommitteeJudgeDecisionSnapshot[] {
+    return structuredClone([...this.committeeJudgeDecisions.values()]);
+  }
+  getCommitteeJudgeOutcome(id: string): CommitteeJudgeDecisionOutcome | null {
+    const outcome = this.committeeJudgeOutcomes.get(id);
+    return outcome ? structuredClone(outcome) : null;
+  }
+  listCommitteeJudgeOutcomes(): CommitteeJudgeDecisionOutcome[] {
+    return structuredClone([...this.committeeJudgeOutcomes.values()]);
+  }
   record(input: PredictionSnapshotInput): PredictionSnapshot {
     const now = this.now(); validatePrediction(input, now);
     const inputSha256 = hash(canonical(input));
@@ -319,6 +568,34 @@ export class InMemoryPredictionJournal {
     this.append({ eventType: 'BOT_DECISION_RECORDED', decision: snapshot });
     this.botDecisions.set(input.decisionId, snapshot);
     return structuredClone(snapshot);
+  }
+  recordCommitteeJudgeDecision(input: CommitteeJudgeDecisionSnapshotInput): CommitteeJudgeDecisionSnapshot {
+    validateCommitteeJudgeDecision(input, this.now());
+    const inputSha256 = hash(canonical(input));
+    const body = { ...structuredClone(input), schemaVersion: '1.0.0' as const, recordedAt: this.now(), inputSha256 };
+    const snapshot = { ...body, snapshotSha256: hash(canonical(body)) };
+    const old = this.committeeJudgeDecisions.get(input.decisionId);
+    if (old) {
+      if (old.inputSha256 === inputSha256) return structuredClone(old);
+      throw new PredictionJournalError('COMMITTEE_JUDGE_DECISION_ID_COLLISION');
+    }
+    this.append({ eventType: 'COMMITTEE_JUDGE_DECISION_RECORDED', decision: snapshot });
+    this.committeeJudgeDecisions.set(input.decisionId, snapshot);
+    return structuredClone(snapshot);
+  }
+  labelCommitteeJudgeOutcome(decisionId: string, outcome: CommitteeJudgeDecisionOutcome): CommitteeJudgeDecisionOutcome {
+    const decision = this.committeeJudgeDecisions.get(decisionId);
+    if (!decision) throw new PredictionJournalError('COMMITTEE_JUDGE_DECISION_NOT_FOUND');
+    validateCommitteeJudgeOutcome(outcome, decision, this.now());
+    const old = this.committeeJudgeOutcomes.get(decisionId);
+    if (old) {
+      if (canonical(old) === canonical(outcome)) return structuredClone(old);
+      throw new PredictionJournalError('COMMITTEE_JUDGE_OUTCOME_ALREADY_LABELED');
+    }
+    const value = structuredClone(outcome);
+    this.append({ eventType: 'COMMITTEE_JUDGE_OUTCOME_RECORDED', outcome: value });
+    this.committeeJudgeOutcomes.set(decisionId, value);
+    return structuredClone(value);
   }
   labelBotDecisionOutcome(decisionId: string, outcome: StockBotDecisionOutcome): StockBotDecisionOutcome {
     const decision = this.botDecisions.get(decisionId);

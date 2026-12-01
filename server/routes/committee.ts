@@ -20,13 +20,21 @@ import { selectClosedValidDailyCandles } from '../services/stockBotShadowStrateg
 import { evaluateCandidate360Confluence } from '../../src/utils/confluenceScoringEngine.ts';
 import { summarizeCboeOptionsChain } from '../../src/utils/cboeOptionsEngine.ts';
 import { SP500_UNIVERSE } from '../../src/data/sp500Universe.ts';
+import { buildCommitteeJudgeDecisionSnapshot } from '../services/committeeJudgeDecisionCapture.ts';
 import { buildCommitteeReviewInput } from '../services/committeeReviewSnapshot.ts';
 import {
   CommitteeReviewJournalError,
   type CommitteeReviewJournal,
   type CommitteeReviewAssetClass,
 } from '../services/committeeReviewJournal.ts';
-import { FirebaseAuthUnavailableError } from '../services/firebaseAuth.ts';
+import {
+  createFirebaseIdTokenVerifier,
+  FirebaseAuthUnavailableError,
+} from '../services/firebaseAuth.ts';
+import {
+  FirestorePredictionJournalError,
+  createFirestorePredictionJournal,
+} from '../services/predictionJournalFirestore.ts';
 
 const VALID_SYMBOL_REGEX = /^[A-Z][A-Z0-9.\-]{0,14}$/;
 const OCC_OPTION_REGEX = /^([A-Z]{1,6})(\d{6})([CP])(\d{8})$/;
@@ -79,7 +87,11 @@ export interface CommitteeAdapters {
   getUsageSnapshot?: () => GeminiRequestUsageRecord[];
 }
 
-type VerifyToken = (token: string) => Promise<{ uid: string }>;
+type VerifyCommitteeToken = (token: string) => Promise<{ uid: string }>;
+type CommitteeJournalAdapter = Pick<
+  ReturnType<typeof createFirestorePredictionJournal>,
+  'recordCommitteeJudgeDecision'
+>;
 
 export interface CommitteeRouterOptions {
   marketData: MarketDataService;
@@ -87,8 +99,10 @@ export interface CommitteeRouterOptions {
   apiKeyOverride?: string;
   modelOverride?: string;
   adaptersFactoryOverride?: () => CommitteeAdapters;
+  projectId?: string;
+  verifyToken?: VerifyCommitteeToken;
+  journal?: CommitteeJournalAdapter;
   reviewJournal?: Pick<CommitteeReviewJournal, 'recordCommitteeReview' | 'getCommitteeReviews'>;
-  verifyToken?: VerifyToken;
   now?: () => number;
 }
 
@@ -107,6 +121,9 @@ function extractOpraEntitlementReason(err: unknown): string | null {
 export function createCommitteeRouter(options: CommitteeRouterOptions): Router {
   const router = Router();
   const now = options.now ?? Date.now;
+  const verifyToken = options.verifyToken ?? (options.projectId
+    ? createFirebaseIdTokenVerifier({ projectId: options.projectId })
+    : undefined);
 
   router.get('/api/research/committee/reviews', async (req: Request, res: Response) => {
     res.setHeader('Cache-Control', 'no-store');
@@ -181,21 +198,22 @@ export function createCommitteeRouter(options: CommitteeRouterOptions): Router {
 
   router.post('/api/research/committee', async (req: Request, res: Response) => {
     res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('Vary', 'Authorization');
 
-    let authenticatedUid: string | null = null;
-    const authorization = req.header('authorization');
-    if (authorization !== undefined) {
+    let ownerId: string | null = null;
+    const authorization = req.header('authorization') || '';
+    if (authorization) {
       const match = /^Bearer\s+([^\s]+)$/i.exec(authorization);
       if (!match) {
-        res.status(401).json({ error: 'Invalid Firebase authorization header.' });
+        res.status(401).json({ error: 'Invalid Firebase bearer token.' });
         return;
       }
-      if (!options.verifyToken) {
+      if (!verifyToken) {
         res.status(503).json({ error: 'Firebase authentication is not configured for Committee journaling.' });
         return;
       }
       try {
-        authenticatedUid = (await options.verifyToken(match[1])).uid;
+        ownerId = (await verifyToken(match[1])).uid;
       } catch (error) {
         if (error instanceof FirebaseAuthUnavailableError) {
           res.status(503).json({ error: 'Authentication service temporarily unavailable.' });
@@ -204,8 +222,8 @@ export function createCommitteeRouter(options: CommitteeRouterOptions): Router {
         }
         return;
       }
-      if (!authenticatedUid || !/^[A-Za-z0-9_-]{1,128}$/.test(authenticatedUid)) {
-        res.status(403).json({ error: 'Authenticated account is not eligible for Committee journaling.' });
+      if (!ownerId || !/^[A-Za-z0-9_-]{1,128}$/.test(ownerId)) {
+        res.status(403).json({ error: 'Authenticated account is not eligible for Committee journal data.' });
         return;
       }
     }
@@ -693,24 +711,25 @@ export function createCommitteeRouter(options: CommitteeRouterOptions): Router {
       });
 
       const persistReview = async (judgeResult: JudgeResult | null) => {
+        const uid = ownerId;
         let status: 'JOURNALED' | 'NOT_JOURNALED' | 'FAILED' = 'NOT_JOURNALED';
         let reviewId: string | null = null;
-        let reason: string | null = !authenticatedUid
+        let reason: string | null = !uid
           ? 'FIREBASE_AUTH_REQUIRED'
           : !options.reviewJournal
             ? 'FIRESTORE_REVIEW_JOURNAL_NOT_CONFIGURED'
             : null;
         let replayed = false;
-        if (authenticatedUid && options.reviewJournal) {
+        if (uid && options.reviewJournal) {
           try {
             const reviewInput = buildCommitteeReviewInput({
-              ownerId: authenticatedUid,
+              ownerId: uid,
               pack: packResult.pack,
               committee,
               judge: judgeResult,
               capturedAt: now(),
             });
-            const saved = await options.reviewJournal.recordCommitteeReview(authenticatedUid, reviewInput);
+            const saved = await options.reviewJournal.recordCommitteeReview(uid, reviewInput);
             status = 'JOURNALED';
             reviewId = saved.event.review.reviewId;
             replayed = saved.replayed;
@@ -747,6 +766,52 @@ export function createCommitteeRouter(options: CommitteeRouterOptions): Router {
         judge = await runIndependentJudge(packResult.pack, committee, adapters.judge, {
           now: () => Math.max(committee.generatedAt, now()),
         });
+      }
+
+      let journalCapture: {
+        status: 'PERSISTED' | 'NOT_REQUESTED';
+        decisionId?: string;
+        candidateId?: string;
+        outcomeContextAvailable: boolean;
+        counterfactualOnly: true;
+      } = {
+        status: 'NOT_REQUESTED',
+        outcomeContextAvailable: false,
+        counterfactualOnly: true,
+      };
+      if (ownerId && options.journal) {
+        try {
+          const decisionInput = buildCommitteeJudgeDecisionSnapshot({
+            pack: packResult.pack,
+            committee,
+            judge,
+            direction,
+            model: committee.model || adapters.model,
+            promptVersion: committee.promptVersion || adapters.promptVersion || GEMINI_COMMITTEE_PROMPT_VERSION,
+            now,
+          });
+          const persisted = await options.journal.recordCommitteeJudgeDecision(ownerId, decisionInput);
+          if (persisted.event.eventType !== 'COMMITTEE_JUDGE_DECISION_RECORDED') {
+            throw new Error('Invalid Committee/Judge journal event type.');
+          }
+          journalCapture = {
+            status: 'PERSISTED',
+            decisionId: persisted.event.decision.decisionId,
+            candidateId: persisted.event.decision.candidateId,
+            outcomeContextAvailable: Boolean(persisted.event.decision.outcomeContext),
+            counterfactualOnly: true,
+          };
+        } catch (error) {
+          const status = error instanceof FirestorePredictionJournalError && error.status === 409
+            ? 409
+            : 503;
+          res.status(status).json({
+            error: 'Committee/Judge result could not be safely persisted to the authenticated research journal.',
+            code: 'COMMITTEE_JOURNAL_PERSISTENCE_FAILED',
+            executionEligible: false,
+          });
+          return;
+        }
       }
 
       const journal = await persistReview(judge);
@@ -793,6 +858,7 @@ export function createCommitteeRouter(options: CommitteeRouterOptions): Router {
           : null,
         committee,
         judge,
+        journalCapture,
         journal,
         aiRequestUsage: adapters.getUsageSnapshot?.() ?? [],
       });
