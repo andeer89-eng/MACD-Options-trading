@@ -49,8 +49,8 @@ jobs:
           distribution: temurin
           java-version: '21'
 
-      - name: Test Firestore rules in emulator
-        run: npx firebase emulators:exec --only firestore --project demo-macd-options-rules "bunx tsx --test tests/firestoreRules.emulator.mjs"
+      - name: Test Firestore in emulator
+        run: npx firebase emulators:exec --only firestore --project demo-macd-options-rules "bunx tsx --test tests/firestoreRules.emulator.mjs tests/committeeJudgeOutcome.emulator.mjs"
 
       - name: TypeScript validation
         run: bun run lint
