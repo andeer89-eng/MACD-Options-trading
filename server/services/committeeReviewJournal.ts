@@ -608,8 +608,18 @@ export function createFirestoreCommitteeReviewJournal(options: {
     } catch {
       throw new CommitteeReviewJournalError('Committee review semantic validation failed; listing is blocked.', 409);
     }
+    // Use the domain journal to validate filters/pagination, but return the
+    // exact persisted snapshots so recordedAt and snapshotSha256 stay immutable.
+    const page = domain.list(options);
+    const persistedReviews = events
+      .map((event) => event.review)
+      .filter((review) =>
+        (!options.assetClass || review.assetClass === options.assetClass) &&
+        (!options.symbol || review.symbol === options.symbol))
+      .sort((a, b) => b.createdAt - a.createdAt || b.reviewId.localeCompare(a.reviewId));
     return {
-      ...domain.list(options),
+      ...page,
+      reviews: persistedReviews.slice(page.offset, page.offset + page.limit).map((review) => structuredClone(review)),
       integrity,
       readOnly: true,
     };
