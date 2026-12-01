@@ -148,6 +148,34 @@ test('cycle-wide deadline takes precedence over a longer per-request timeout', a
   assert.equal(governor.getUsageSnapshot('cycle-deadline')[0].status, 'TIMEOUT');
 });
 
+
+test('enforces a sliding-window request rate in addition to concurrent request limits', async () => {
+  const governor = new GeminiRequestGovernor({
+    maxConcurrent: 2,
+    maxQueue: 2,
+    maxRequestsPerMinute: 1,
+    rateLimitWindowMs: 100,
+    requestTimeoutMs: 500,
+  });
+  const starts: number[] = [];
+
+  const first = governor.run(context('rate-first'), async () => {
+    starts.push(Date.now());
+    await wait(10);
+    return 'first';
+  });
+  const second = governor.run(context('rate-second'), async () => {
+    starts.push(Date.now());
+    return 'second';
+  });
+
+  assert.deepEqual(await Promise.all([first, second]), ['first', 'second']);
+  assert.equal(starts.length, 2);
+  assert.ok(starts[1] - starts[0] >= 75, 'second provider request must respect the configured sliding window');
+  assert.equal(governor.activeRequests, 0);
+  assert.equal(governor.queuedRequests, 0);
+});
+
 test('provider failures are recorded without retaining prompt or response bodies', async () => {
   const governor = new GeminiRequestGovernor({ maxConcurrent: 1, maxQueue: 0, requestTimeoutMs: 500 });
   await assert.rejects(
