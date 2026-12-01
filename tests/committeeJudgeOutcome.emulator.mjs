@@ -199,4 +199,40 @@ describe('Committee/Judge counterfactual journal in the Firestore emulator', () 
     );
     assert.equal((await journal.verify(owner)).length, 2);
   });
+
+  it('records a terminal skip so a permanently unlabelable decision leaves the pending window', async () => {
+    const journal = createJournal();
+    const owner = `emulator-skip-${runId}`;
+    const decision = buildDecision(decisionIdFor('skip'), 'INTC');
+    await journal.recordCommitteeJudgeDecision(owner, decision);
+
+    const skipped = await journal.skipCommitteeJudgeDecisionOutcome(owner, decision.decisionId, 'PRICE_BASIS_MISMATCH');
+    assert.equal(skipped.replayed, false);
+    assert.equal(skipped.event.eventType, 'COMMITTEE_JUDGE_OUTCOME_SKIPPED');
+    assert.equal(skipped.event.skip.reason, 'PRICE_BASIS_MISMATCH');
+    assert.equal((await journal.getPendingCommitteeJudgeOutcomes(owner)).total, 0);
+    assert.equal((await journal.verify(owner)).length, 2);
+
+    const replay = await journal.skipCommitteeJudgeDecisionOutcome(owner, decision.decisionId, 'PRICE_BASIS_MISMATCH');
+    assert.equal(replay.replayed, true);
+    assert.equal((await journal.verify(owner)).length, 2);
+
+    await assert.rejects(
+      journal.labelCommitteeJudgeOutcome(owner, decision.decisionId, buildOutcome(decision)),
+      (error) => {
+        assert.ok(error instanceof FirestorePredictionJournalError);
+        assert.equal(error.status, 409);
+        assert.match(error.message, /COMMITTEE_JUDGE_DECISION_SKIPPED/);
+        return true;
+      },
+    );
+    assert.equal((await journal.getCommitteeJudgeOutcomes(owner)).total, 0);
+
+    const skips = await journal.getCommitteeJudgeOutcomeSkips(owner, { limit: 10 });
+    assert.equal(skips.total, 1);
+    assert.equal(skips.skips[0].decisionId, decision.decisionId);
+    assert.equal(skips.skips[0].reason, 'PRICE_BASIS_MISMATCH');
+    const isolated = await journal.getCommitteeJudgeOutcomeSkips(`emulator-skip-other-${runId}`, { limit: 10 });
+    assert.equal(isolated.total, 0);
+  });
 });

@@ -4,7 +4,21 @@ import type { CommitteeJudgeDecisionSnapshot, CommitteeJudgeDecisionOutcome } fr
 import { labelStockCandidateTripleBarrier } from './tripleBarrierLabeller.ts';
 
 const DAY_MS = 86_400_000;
-const PRICE_BASIS_TOLERANCE = 0.35;
+/**
+ * Price ratios produced by corporate actions, in both directions: a 3-for-2
+ * split divides the price by 1.5, a 1-for-2 reverse split multiplies it by 2.
+ * Ratios between 0.5 and 2 are where ordinary sessions also live, so those
+ * factors are only accepted with corroboration (see below).
+ */
+const SPLIT_PRICE_RATIOS = [4 / 3, 1.25, 1.5, 2, 2.5, 3, 4, 5, 10, 20, 50, 100]
+  .flatMap((factor) => [factor, 1 / factor]);
+/** A split re-bases the whole series exactly, so the ratio has to match closely. */
+const SPLIT_RATIO_TOLERANCE = 0.025;
+
+function matchedSplitRatio(ratio: number): number | null {
+  return SPLIT_PRICE_RATIOS.find((splitRatio) =>
+    Math.abs(ratio / splitRatio - 1) <= SPLIT_RATIO_TOLERANCE) ?? null;
+}
 
 function digest(value: unknown): string {
   return createHash('sha256').update(JSON.stringify(value), 'utf8').digest('hex');
@@ -20,7 +34,12 @@ function positive(value: unknown): value is number {
  * split-adjusted to the current basis while `entryReferencePrice`/`stopPrice`
  * were captured at decision time, so a split would otherwise compare the
  * barriers and the bars on two different price scales and fabricate an exit.
- * `UNKNOWN` means there is no basis to compare (no context price or no bar yet).
+ * The ratio is matched against recognized split factors instead of a band, and a
+ * factor in the range an ordinary session can reach (3:2, 4:3, 5:4 and their
+ * reverses) is only accepted when the pre-decision bars are re-based the same
+ * way: a split re-bases the whole adjusted history, while a normal -20% or -33%
+ * session leaves the bars before the decision at the old level. `UNKNOWN` means
+ * there is no basis to compare (no context price or no bar yet).
  */
 export function counterfactualPriceBasis(params: {
   decision: CommitteeJudgeDecisionSnapshot;
@@ -28,16 +47,26 @@ export function counterfactualPriceBasis(params: {
 }): 'MATCHES' | 'MISMATCH' | 'UNKNOWN' {
   const entry = params.decision.outcomeContext?.entryReferencePrice;
   if (!positive(entry)) return 'UNKNOWN';
-  const firstClose = (Array.isArray(params.candles) ? params.candles : [])
-    .filter((candle) => {
-      const timestamp = Number(candle?.timestamp);
-      const close = Number(candle?.close);
-      return Number.isSafeInteger(timestamp) && timestamp > params.decision.createdAt && positive(close);
-    })
-    .sort((a, b) => Number(a.timestamp) - Number(b.timestamp))
-    .map((candle) => Number(candle.close))[0];
+  const usable = (Array.isArray(params.candles) ? params.candles : [])
+    .map((candle) => ({ timestamp: Number(candle?.timestamp), close: Number(candle?.close) }))
+    .filter((candle) => Number.isSafeInteger(candle.timestamp) && positive(candle.close));
+  const firstClose = usable
+    .filter((candle) => candle.timestamp > params.decision.createdAt)
+    .sort((a, b) => a.timestamp - b.timestamp)[0]?.close;
   if (firstClose === undefined) return 'UNKNOWN';
-  return Math.abs(firstClose / entry - 1) <= PRICE_BASIS_TOLERANCE ? 'MATCHES' : 'MISMATCH';
+  const splitRatio = matchedSplitRatio(firstClose / entry);
+  if (splitRatio === null) return 'MATCHES';
+  // A 2:1-or-larger re-basing (or its reverse) is beyond any plausible single
+  // session, so the ratio alone is conclusive.
+  if (splitRatio <= 0.5 || splitRatio >= 2) return 'MISMATCH';
+  // Ambiguous factor: require the pre-decision bars to sit on the same basis.
+  // Without such a bar there is nothing to corroborate, so the decision stays
+  // labelable rather than being skipped on a guess.
+  const previousClose = usable
+    .filter((candle) => candle.timestamp <= params.decision.createdAt)
+    .sort((a, b) => b.timestamp - a.timestamp)[0]?.close;
+  if (previousClose === undefined) return 'MATCHES';
+  return Math.abs((previousClose / entry) / splitRatio - 1) <= SPLIT_RATIO_TOLERANCE ? 'MISMATCH' : 'MATCHES';
 }
 
 /**

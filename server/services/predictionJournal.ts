@@ -205,15 +205,35 @@ export interface CommitteeJudgeDecisionOutcome {
   barsObserved: number;
   labelSource: 'COMMITTEE_JUDGE_TRIPLE_BARRIER_COUNTERFACTUAL_V1';
 }
+/**
+ * Terminal, append-only record for a decision that can never be labeled under the
+ * current policy. Only deterministic causes belong here: a decision whose price
+ * basis is permanently different (a split between the decision and the daily
+ * series) cannot produce an honest counterfactual exit, so re-reading it on every
+ * pass would only keep it in the pending window forever. Transient causes (missing
+ * or delayed market data) must stay pending and be retried.
+ */
+export type CommitteeJudgeOutcomeSkipReason = 'PRICE_BASIS_MISMATCH';
+export interface CommitteeJudgeOutcomeSkip {
+  schemaVersion: '1.0.0';
+  decisionId: string;
+  candidateId: string;
+  symbol: string;
+  assetClass: 'STOCK';
+  reason: CommitteeJudgeOutcomeSkipReason;
+  policyVersion: 'X1_fixed_v1';
+  skippedAt: number;
+}
 export type PredictionEvent =
   | { sequence: number; eventType: 'PREDICTION_RECORDED'; prediction: PredictionSnapshot; prevHash: string; eventHash: string }
   | { sequence: number; eventType: 'OUTCOME_LABELED'; predictionId: string; outcome: PredictionOutcome; prevHash: string; eventHash: string }
   | { sequence: number; eventType: 'BOT_DECISION_RECORDED'; decision: BotDecisionSnapshot; prevHash: string; eventHash: string }
   | { sequence: number; eventType: 'BOT_DECISION_OUTCOME_RECORDED'; outcome: StockBotDecisionOutcome; prevHash: string; eventHash: string }
   | { sequence: number; eventType: 'COMMITTEE_JUDGE_DECISION_RECORDED'; decision: CommitteeJudgeDecisionSnapshot; prevHash: string; eventHash: string }
-  | { sequence: number; eventType: 'COMMITTEE_JUDGE_OUTCOME_RECORDED'; outcome: CommitteeJudgeDecisionOutcome; prevHash: string; eventHash: string };
+  | { sequence: number; eventType: 'COMMITTEE_JUDGE_OUTCOME_RECORDED'; outcome: CommitteeJudgeDecisionOutcome; prevHash: string; eventHash: string }
+  | { sequence: number; eventType: 'COMMITTEE_JUDGE_OUTCOME_SKIPPED'; skip: CommitteeJudgeOutcomeSkip; prevHash: string; eventHash: string };
 type PredictionEventBody = PredictionEvent extends infer E ? E extends PredictionEvent ? Omit<E, 'sequence' | 'prevHash' | 'eventHash'> : never : never;
-export type JournalErrorCode = 'INVALID_PREDICTION' | 'PREDICTION_ID_COLLISION' | 'INVALID_BOT_DECISION' | 'BOT_DECISION_ID_COLLISION' | 'PREDICTION_NOT_FOUND' | 'OUTCOME_ASSET_CLASS_MISMATCH' | 'OUTCOME_BEFORE_TARGET' | 'OUTCOME_ALREADY_LABELED' | 'INVALID_OUTCOME' | 'BOT_DECISION_NOT_FOUND' | 'BOT_DECISION_OUTCOME_ALREADY_LABELED' | 'INVALID_BOT_DECISION_OUTCOME' | 'COMMITTEE_JUDGE_DECISION_NOT_FOUND' | 'COMMITTEE_JUDGE_DECISION_ID_COLLISION' | 'INVALID_COMMITTEE_JUDGE_DECISION' | 'COMMITTEE_JUDGE_OUTCOME_ALREADY_LABELED' | 'INVALID_COMMITTEE_JUDGE_OUTCOME' | 'JOURNAL_CHAIN_INVALID';
+export type JournalErrorCode = 'INVALID_PREDICTION' | 'PREDICTION_ID_COLLISION' | 'INVALID_BOT_DECISION' | 'BOT_DECISION_ID_COLLISION' | 'PREDICTION_NOT_FOUND' | 'OUTCOME_ASSET_CLASS_MISMATCH' | 'OUTCOME_BEFORE_TARGET' | 'OUTCOME_ALREADY_LABELED' | 'INVALID_OUTCOME' | 'BOT_DECISION_NOT_FOUND' | 'BOT_DECISION_OUTCOME_ALREADY_LABELED' | 'INVALID_BOT_DECISION_OUTCOME' | 'COMMITTEE_JUDGE_DECISION_NOT_FOUND' | 'COMMITTEE_JUDGE_DECISION_ID_COLLISION' | 'INVALID_COMMITTEE_JUDGE_DECISION' | 'COMMITTEE_JUDGE_OUTCOME_ALREADY_LABELED' | 'INVALID_COMMITTEE_JUDGE_OUTCOME' | 'COMMITTEE_JUDGE_DECISION_SKIPPED' | 'COMMITTEE_JUDGE_SKIP_CONFLICT' | 'INVALID_COMMITTEE_JUDGE_SKIP' | 'JOURNAL_CHAIN_INVALID';
 export class PredictionJournalError extends Error {
   constructor(readonly code: JournalErrorCode) { super(code); this.name = 'PredictionJournalError'; }
 }
@@ -476,6 +496,22 @@ function validateCommitteeJudgeOutcome(
   }
 }
 
+function validateCommitteeJudgeSkip(
+  skip: CommitteeJudgeOutcomeSkip,
+  decision: CommitteeJudgeDecisionSnapshot,
+  now: number,
+): void {
+  if (!skip || decision.assetClass !== 'STOCK' || !decision.outcomeContext ||
+      skip.schemaVersion !== '1.0.0' || skip.decisionId !== decision.decisionId ||
+      skip.candidateId !== decision.candidateId || skip.symbol !== decision.symbol ||
+      skip.assetClass !== 'STOCK' ||
+      !['PRICE_BASIS_MISMATCH'].includes(skip.reason) ||
+      skip.policyVersion !== 'X1_fixed_v1' ||
+      !finite(skip.skippedAt) || skip.skippedAt <= decision.createdAt || skip.skippedAt > now) {
+    throw new PredictionJournalError('INVALID_COMMITTEE_JUDGE_SKIP');
+  }
+}
+
 function validateOutcome(o: PredictionOutcome, p: PredictionSnapshot, now: number): void {
   if (!o || o.assetClass !== p.assetClass) throw new PredictionJournalError('OUTCOME_ASSET_CLASS_MISMATCH');
   if (!finite(o.realizedAt) || !finite(o.observedAt) || o.realizedAt < p.targetAt) throw new PredictionJournalError('OUTCOME_BEFORE_TARGET');
@@ -508,6 +544,7 @@ export class InMemoryPredictionJournal {
   private botDecisionOutcomes = new Map<string, StockBotDecisionOutcome>();
   private committeeJudgeDecisions = new Map<string, CommitteeJudgeDecisionSnapshot>();
   private committeeJudgeOutcomes = new Map<string, CommitteeJudgeDecisionOutcome>();
+  private committeeJudgeSkips = new Map<string, CommitteeJudgeOutcomeSkip>();
   constructor(private readonly now: () => number = Date.now) {}
   listEvents(): PredictionEvent[] { return structuredClone(this.events); }
   getPrediction(id: string): PredictionSnapshot | null { const p = this.predictions.get(id); return p ? structuredClone(p) : null; }
@@ -535,6 +572,13 @@ export class InMemoryPredictionJournal {
   }
   listCommitteeJudgeOutcomes(): CommitteeJudgeDecisionOutcome[] {
     return structuredClone([...this.committeeJudgeOutcomes.values()]);
+  }
+  getCommitteeJudgeSkip(id: string): CommitteeJudgeOutcomeSkip | null {
+    const skip = this.committeeJudgeSkips.get(id);
+    return skip ? structuredClone(skip) : null;
+  }
+  listCommitteeJudgeSkips(): CommitteeJudgeOutcomeSkip[] {
+    return structuredClone([...this.committeeJudgeSkips.values()]);
   }
   record(input: PredictionSnapshotInput): PredictionSnapshot {
     const now = this.now(); validatePrediction(input, now);
@@ -586,6 +630,8 @@ export class InMemoryPredictionJournal {
   labelCommitteeJudgeOutcome(decisionId: string, outcome: CommitteeJudgeDecisionOutcome): CommitteeJudgeDecisionOutcome {
     const decision = this.committeeJudgeDecisions.get(decisionId);
     if (!decision) throw new PredictionJournalError('COMMITTEE_JUDGE_DECISION_NOT_FOUND');
+    // A terminal skip is final: labeling it later would contradict the recorded reasoning.
+    if (this.committeeJudgeSkips.has(decisionId)) throw new PredictionJournalError('COMMITTEE_JUDGE_DECISION_SKIPPED');
     validateCommitteeJudgeOutcome(outcome, decision, this.now());
     const old = this.committeeJudgeOutcomes.get(decisionId);
     if (old) {
@@ -596,6 +642,34 @@ export class InMemoryPredictionJournal {
     this.append({ eventType: 'COMMITTEE_JUDGE_OUTCOME_RECORDED', outcome: value });
     this.committeeJudgeOutcomes.set(decisionId, value);
     return structuredClone(value);
+  }
+  skipCommitteeJudgeOutcome(
+    decisionId: string,
+    reason: CommitteeJudgeOutcomeSkipReason,
+    skippedAt: number = this.now(),
+  ): CommitteeJudgeOutcomeSkip {
+    const decision = this.committeeJudgeDecisions.get(decisionId);
+    if (!decision) throw new PredictionJournalError('COMMITTEE_JUDGE_DECISION_NOT_FOUND');
+    if (this.committeeJudgeOutcomes.has(decisionId)) throw new PredictionJournalError('COMMITTEE_JUDGE_OUTCOME_ALREADY_LABELED');
+    const skip: CommitteeJudgeOutcomeSkip = {
+      schemaVersion: '1.0.0',
+      decisionId,
+      candidateId: decision.candidateId,
+      symbol: decision.symbol,
+      assetClass: 'STOCK',
+      reason,
+      policyVersion: 'X1_fixed_v1',
+      skippedAt,
+    };
+    validateCommitteeJudgeSkip(skip, decision, this.now());
+    const old = this.committeeJudgeSkips.get(decisionId);
+    if (old) {
+      if (canonical(old) === canonical(skip)) return structuredClone(old);
+      throw new PredictionJournalError('COMMITTEE_JUDGE_SKIP_CONFLICT');
+    }
+    this.append({ eventType: 'COMMITTEE_JUDGE_OUTCOME_SKIPPED', skip });
+    this.committeeJudgeSkips.set(decisionId, skip);
+    return structuredClone(skip);
   }
   labelBotDecisionOutcome(decisionId: string, outcome: StockBotDecisionOutcome): StockBotDecisionOutcome {
     const decision = this.botDecisions.get(decisionId);

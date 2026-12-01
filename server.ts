@@ -44,7 +44,8 @@ type PredictionJournalAdapter = Pick<ReturnType<typeof createFirestorePrediction
   'recordCommitteeJudgeDecision'> &
   Partial<Pick<ReturnType<typeof createFirestorePredictionJournal>,
     'getBotDecisionOutcomes' | 'getPendingBotDecisionOutcomes' | 'labelBotDecisionOutcome' |
-    'getPendingCommitteeJudgeOutcomes' | 'labelCommitteeJudgeOutcome'>>;
+    'getPendingCommitteeJudgeOutcomes' | 'labelCommitteeJudgeOutcome' | 'skipCommitteeJudgeDecisionOutcome' |
+    'getCommitteeJudgeOutcomeSkips'>>;
 
 export interface CreateAppOptions extends MarketDataServiceOptions {
   attachFrontend?: boolean;

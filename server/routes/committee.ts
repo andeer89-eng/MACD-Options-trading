@@ -95,8 +95,29 @@ type CommitteeJournalAdapter = Pick<
   'recordCommitteeJudgeDecision'
 > & Partial<Pick<
   ReturnType<typeof createFirestorePredictionJournal>,
-  'getPendingCommitteeJudgeOutcomes' | 'labelCommitteeJudgeOutcome'
+  'getPendingCommitteeJudgeOutcomes' | 'labelCommitteeJudgeOutcome' | 'skipCommitteeJudgeDecisionOutcome' |
+  'getCommitteeJudgeOutcomeSkips'
 >>;
+
+/**
+ * Records the terminal skip of a decision that can never be labeled. Returns true
+ * only when the record was written, so the response can tell whether the decision
+ * will leave the pending window or keep occupying it.
+ */
+async function recordTerminalCommitteeJudgeSkip(
+  journal: CommitteeJournalAdapter,
+  uid: string,
+  decisionId: string,
+): Promise<boolean> {
+  const skip = journal.skipCommitteeJudgeDecisionOutcome;
+  if (typeof skip !== 'function') return false;
+  try {
+    await skip.call(journal, uid, decisionId, 'PRICE_BASIS_MISMATCH');
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 export interface CommitteeRouterOptions {
   marketData: MarketDataService;
@@ -882,6 +903,69 @@ export function createCommitteeRouter(options: CommitteeRouterOptions): Router {
     }
   });
 
+  router.get('/api/research/committee/decisions/outcome-skips', async (req: Request, res: Response) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('Vary', 'Authorization');
+    const journal = options.journal;
+    if (!journal || typeof journal.getCommitteeJudgeOutcomeSkips !== 'function') {
+      res.status(503).json({ error: 'Committee/Judge decision skip listing is not configured.' });
+      return;
+    }
+    if (!verifyToken) {
+      res.status(503).json({ error: 'Firebase authentication is not configured.' });
+      return;
+    }
+    const authorization = req.header('authorization') || '';
+    const match = /^Bearer\s+([^\s]+)$/i.exec(authorization);
+    if (!match) {
+      res.status(401).json({ error: 'Firebase authentication required.' });
+      return;
+    }
+    let uid: string;
+    try {
+      uid = (await verifyToken(match[1])).uid;
+    } catch (error) {
+      if (error instanceof FirebaseAuthUnavailableError) {
+        res.status(503).json({ error: 'Authentication service temporarily unavailable.' });
+      } else {
+        res.status(401).json({ error: 'Invalid or expired Firebase ID token.' });
+      }
+      return;
+    }
+    if (typeof uid !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(uid)) {
+      res.status(403).json({ error: 'Authenticated account is not eligible for Committee/Judge counterfactual outcomes.' });
+      return;
+    }
+    const parseInteger = (raw: unknown, fallback: number, max: number): number | null => {
+      if (raw === undefined) return fallback;
+      if (typeof raw !== 'string' || !/^\d{1,6}$/.test(raw)) return null;
+      const value = Number(raw);
+      return Number.isSafeInteger(value) && value >= 0 && value <= max ? value : null;
+    };
+    const limit = parseInteger(req.query.limit, 50, 100);
+    const offset = parseInteger(req.query.offset, 0, 100_000);
+    if (limit === null || limit < 1 || offset === null) {
+      res.status(400).json({ error: 'limit must be 1-100 and offset must be 0-100000.' });
+      return;
+    }
+    try {
+      const skips = await journal.getCommitteeJudgeOutcomeSkips(uid, { limit, offset });
+      res.status(200).json({
+        ...skips,
+        readOnly: true,
+        counterfactualOnly: true,
+        brokerSideEffects: false,
+        syntheticFillsCreated: false,
+      });
+    } catch (error) {
+      if (error instanceof FirestorePredictionJournalError) {
+        res.status(error.status).json({ error: error.message });
+        return;
+      }
+      res.status(503).json({ error: 'Committee/Judge decision skips are temporarily unavailable.' });
+    }
+  });
+
   router.post('/api/research/committee/decisions/outcomes/label-matured', async (req: Request, res: Response) => {
     res.setHeader('Cache-Control', 'no-store');
     res.setHeader('Vary', 'Authorization');
@@ -945,9 +1029,10 @@ export function createCommitteeRouter(options: CommitteeRouterOptions): Router {
       const pending = await journal.getPendingCommitteeJudgeOutcomes(uid, { limit: 100, offset: pageOffset });
       const candlesBySymbol = new Map<string, Candle[]>();
       const labeled: Array<{ decisionId: string; symbol: string; outcome: unknown; replayed: boolean }> = [];
-      const errors: Array<{ decisionId: string; symbol: string; code: string }> = [];
+      const errors: Array<{ decisionId: string; symbol: string; code: string; terminal?: boolean }> = [];
       let stillOpen = 0;
       let unavailable = 0;
+      let skipped = 0;
       let scanned = 0;
 
       for (const decision of pending.decisions) {
@@ -977,8 +1062,12 @@ export function createCommitteeRouter(options: CommitteeRouterOptions): Router {
         if (counterfactualPriceBasis({ decision, candles }) === 'MISMATCH') {
           // The barriers come from the decision snapshot; if the daily series is
           // on another price basis (a split, a relisting, a different symbol) any
-          // exit it produces would be fabricated, so refuse to label.
-          errors.push({ decisionId: decision.decisionId, symbol: decision.symbol, code: 'PRICE_BASIS_MISMATCH' });
+          // exit it produces would be fabricated, so refuse to label. The cause
+          // is permanent, so the refusal is recorded as terminal: otherwise the
+          // decision would hold the oldest-first pending window on every pass.
+          const terminal = await recordTerminalCommitteeJudgeSkip(journal, uid, decision.decisionId);
+          if (terminal) skipped++;
+          errors.push({ decisionId: decision.decisionId, symbol: decision.symbol, code: 'PRICE_BASIS_MISMATCH', terminal });
           continue;
         }
         const outcome = labelCommitteeJudgeCounterfactual({ decision, candles, observedAt: now() });
@@ -1018,17 +1107,18 @@ export function createCommitteeRouter(options: CommitteeRouterOptions): Router {
         scanned,
         hasMore: pending.hasMore,
         pageOffset: pending.offset,
-        // A labeled decision leaves the pending list, so advancing by a full
-        // window would skip the rows that shifted left. Keep the caller offset
-        // while this pass wrote outcomes; only skip ahead when it wrote none.
-        // With nothing left there is no next page, so the client stops here
-        // instead of spending an empty call.
+        // Labeled and terminal-skipped decisions both leave the pending list, so
+        // advancing by a full window would skip the rows that shifted left. Keep
+        // the caller offset while this pass resolved anything; only skip ahead
+        // when it resolved nothing. With nothing left there is no next page, so
+        // the client stops here instead of spending an empty call.
         nextOffset: !pending.hasMore
           ? null
-          : labeled.length > 0 ? pending.offset : pending.offset + pending.limit,
+          : labeled.length > 0 || skipped > 0 ? pending.offset : pending.offset + pending.limit,
         labeled: labeled.length,
         stillOpen,
         unavailable,
+        skipped,
         labeledDecisions: labeled,
         errors,
         dataProvider: 'YAHOO_FINANCE_DAILY',
