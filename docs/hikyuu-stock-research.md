@@ -107,8 +107,56 @@ marked non-comparable because Hikyuu uses SMA(True Range), while Stock Bot uses
 Wilder smoothing. The report carries the Hikyuu dataset digest so downstream
 research records can identify the exact input dataset.
 
+
+## Native Hikyuu rolling walk-forward
+
+Use `tools.hikyuu.run_walkforward` for Hikyuu's built-in `SYS_WalkForward`
+with Hikyuu's native `SE_PerformanceOptimal` selector on a bounded grid of EMA crossover candidates.
+The runner accepts the same complete Alpaca Paper/IEX/adjustment=all JSON
+response as the indicator runner:
+
+```bash
+python -m tools.hikyuu.run_walkforward input.json walkforward.json
+```
+
+The default is 252 training bars and 63 OOS bars per rolling selection window,
+with three EMA crossover candidates (5/20, 8/26 and 12/40). A window ranks
+candidate systems using only its trailing training period; the selected system
+then trades the following test period. `SE_PerformanceOptimal` ranks candidates
+by account average annual return over the training window. The selection never
+sees the subsequent OOS test bars. Hikyuu's window starts advance by the
+test length, and only test-window NAV/trades are reported as OOS. The report
+includes each selected candidate, date span, OOS equity curve, annualized return,
+Sharpe, maximum drawdown, and the trade records.
+
+The default simulated cost assumptions are a 5 bp commission rate, no minimum
+commission, and 5 bp fixed-percentage slippage. Slippage is applied by Hikyuu's
+native `SP_FixedPercent`. For parallel native selector stability, the Hikyuu
+account uses native `TC_Zero`; the runner estimates commission on each realized
+fill (rate plus per-trade minimum) and deducts cumulative fees from the OOS NAV
+on the fill date. This is a post-trade NAV adjustment and does not change native
+order-feasibility checks. The output preserves gross NAV and gross metrics
+alongside commission-adjusted NAV/metrics. Configure these assumptions in the
+optional `walkForward` object in the input JSON. US regulatory/exchange fees,
+stamp taxes, borrow costs, dividends and tax are not modelled. The runner is long-only and uses a fixed share count per entry;
+it is not a portfolio risk or position-sizing replacement for the Stock Bot.
+
+Hikyuu's selector requires a registered market record even when all bars are
+external. The runner creates a temporary SQLite metadata store with a minimal
+SH bootstrap record (no SH securities or bars) and a US MarketInfo record whose
+calendar index code is the imported external symbol (for example `USSPY`).
+The selector is bound to the US market; its calendar therefore resolves from
+the same imported US daily bars used by the candidates. The temporary metadata
+database is removed when the process exits.
+
+The first OOS observation starts after the initial training window. With the
+default 252/63 settings, at least 315 daily bars are needed for the first full
+test window. Incomplete Alpaca datasets are rejected. The output digest matches
+the indicator runner's canonical digest over the same source provenance and
+OHLCV bars.
+
 ## Validation status
 
-The runner targets the published Hikyuu 3.0.0 core package (3.0.2 is the separate optional plugin package). A dedicated native integration workflow installs Hikyuu on Ubuntu 24.04 / Python 3.12 and exercises the external-Stock API against synthetic daily bars. This verifies the actual native API path, not historical Alpaca data entitlements or indicator parity with the TypeScript Stock Bot. A separate data-parity run is still required before research results are treated as validated. No Hikyuu result is eligible
+The runner targets the published Hikyuu 3.0.2 core package. A dedicated native integration workflow installs Hikyuu on Ubuntu 24.04 / Python 3.12 and exercises the external-Stock API, indicators, and native `SYS_WalkForward` selector against synthetic daily bars. This verifies the actual native API path, not historical Alpaca data entitlements or indicator parity with the TypeScript Stock Bot. A separate data-parity run is still required before research results are treated as validated. No Hikyuu result is eligible
 for live or Paper execution before parity testing and a separate human-reviewed
 release.
