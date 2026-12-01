@@ -28,6 +28,7 @@ const review: CommitteeReviewInput = {
   signalTimestamp: nowMs - 86_400_000,
   signalDate: '2026-11-30',
   committeeDecision: 'ADVANCE_TO_JUDGE',
+  committeeAssessmentsReceived: 4,
   committeeReasons: [],
   governanceDisposition: 'REDUCE',
   judgeDisposition: 'REDUCE',
@@ -272,4 +273,25 @@ test('blocks listing after a tampered review event or missing persisted head', a
     () => missingHead.journal.recordCommitteeReview('owner_1', { ...review, reviewId: 'b'.repeat(64) }),
     (error: unknown) => error instanceof CommitteeReviewJournalError && error.status === 409,
   );
+});
+
+
+test('classifies a Committee veto with missing agent assessments as INCOMPLETE, not a rejected thesis', async () => {
+  const { journal } = createJournal();
+  const incomplete = {
+    ...review,
+    reviewId: '9'.repeat(64),
+    committeeDecision: 'VETO' as const,
+    committeeAssessmentsReceived: 3,
+    committeeReasons: ['INVALID_OR_MISSING_BEAR_ASSESSMENT'],
+    governanceDisposition: 'INCOMPLETE' as const,
+    judgeDisposition: null,
+    judgeSummary: null,
+    judgeConfidence: null,
+    riskMultiplier: 0,
+  };
+  const saved = await journal.recordCommitteeReview('owner_1', incomplete);
+  assert.equal(saved.event.review.committeeDecision, 'VETO');
+  assert.equal(saved.event.review.committeeAssessmentsReceived, 3);
+  assert.equal(saved.event.review.governanceDisposition, 'INCOMPLETE');
 });
