@@ -28,6 +28,49 @@ function buildValidCandles(count = 75) {
   });
 }
 
+function createCommitteeTestMarketDataService(
+  options: Parameters<typeof createMarketDataService>[0] = {},
+) {
+  return createMarketDataService({
+    ...options,
+    fetchSECCompanyFactsOverride: options.fetchSECCompanyFactsOverride ?? (async (symbol, asOfMs) => {
+      const filingDate = new Date(asOfMs - 86_400_000).toISOString().slice(0, 10);
+      const acceptedAt = new Date(asOfMs - 86_400_000 + 60_000).toISOString();
+      const sourceUri = 'https://www.sec.gov/Archives/edgar/data/320193/000032019326000101/';
+      return {
+        schemaVersion: '1.0.0',
+        symbol,
+        cik: '0000320193',
+        entityName: 'Apple Inc.',
+        asOf: new Date(asOfMs).toISOString(),
+        asOfTimestamp: asOfMs,
+        retrievedAt: new Date(asOfMs).toISOString(),
+        available: true,
+        status: 'PARTIAL' as const,
+        facts: [
+          {
+            metric: 'revenue' as const, value: 42500000000, unit: 'USD' as const,
+            periodStart: '2026-07-01', periodEnd: '2026-09-30', periodType: 'QUARTER' as const,
+            filingDate, acceptedAt, form: '10-Q', accession: '0000320193-26-000101',
+            taxonomy: 'us-gaap' as const, tag: 'RevenueFromContractWithCustomerExcludingAssessedTax',
+            sourceUri,
+          },
+          {
+            metric: 'cashAndCashEquivalents' as const, value: 65000000000, unit: 'USD' as const,
+            periodEnd: '2026-09-30', periodType: 'INSTANT' as const,
+            filingDate, acceptedAt, form: '10-Q', accession: '0000320193-26-000101',
+            taxonomy: 'us-gaap' as const, tag: 'CashAndCashEquivalentsAtCarryingValue',
+            sourceUri,
+          },
+        ],
+        missingMetrics: ['grossProfit', 'operatingIncome', 'netIncome', 'operatingCashFlow', 'capitalExpenditures', 'currentDebt', 'longTermDebt', 'sharesOutstanding'],
+        latestAcceptedAt: acceptedAt,
+        notes: ['Deterministic committee test fixture.'],
+      };
+    }),
+  });
+}
+
 function buildMockAlpaca(overrides: {
   configured?: boolean;
   quoteTimestamp?: string;
@@ -103,7 +146,7 @@ async function withCommitteeServer(
 }
 
 test('POST /api/research/committee rejects invalid inputs with HTTP 400', async () => {
-  const marketData = createMarketDataService({
+  const marketData = createCommitteeTestMarketDataService({
     fetchYahooDataOverride: async () => buildValidCandles(),
   });
   await withCommitteeServer({ marketData, apiKeyOverride: 'test-key' }, async (baseUrl) => {
@@ -142,7 +185,7 @@ test('POST /api/research/committee rejects invalid inputs with HTTP 400', async 
 });
 
 test('POST /api/research/committee fails closed with 503 when OPTION requested without Alpaca credentials', async () => {
-  const marketData = createMarketDataService({
+  const marketData = createCommitteeTestMarketDataService({
     fetchYahooDataOverride: async () => buildValidCandles(),
   });
   await withCommitteeServer(
@@ -172,7 +215,7 @@ test('POST /api/research/committee fails closed with 503 when GEMINI_API_KEY is 
   const prevKey = process.env.GEMINI_API_KEY;
   delete process.env.GEMINI_API_KEY;
   try {
-    const marketData = createMarketDataService({
+    const marketData = createCommitteeTestMarketDataService({
       fetchYahooDataOverride: async () => buildValidCandles(),
     });
     await withCommitteeServer({ marketData, apiKeyOverride: '' }, async (baseUrl) => {
@@ -191,7 +234,7 @@ test('POST /api/research/committee fails closed with 503 when GEMINI_API_KEY is 
 });
 
 test('POST /api/research/committee returns 422 when historical OHLCV bars are insufficient', async () => {
-  const marketData = createMarketDataService({
+  const marketData = createCommitteeTestMarketDataService({
     fetchYahooDataOverride: async () => buildValidCandles(12),
   });
   await withCommitteeServer(
@@ -221,7 +264,7 @@ test('POST /api/research/committee returns 422 when historical OHLCV bars are in
 
 test('POST /api/research/committee builds verified Evidence Pack and runs 4-agent Committee + Independent Judge', async () => {
   const fixedNow = Date.parse('2026-11-30T10:00:00.000Z');
-  const marketData = createMarketDataService({
+  const marketData = createCommitteeTestMarketDataService({
     fetchYahooDataOverride: async (sym) => {
       if (sym === '^VIX' || sym === '^VIX3M') {
         return buildValidCandles(75).map((c) => ({ ...c, open: 16, high: 17, low: 15.5, close: 16.2 }));
@@ -328,7 +371,10 @@ test('POST /api/research/committee builds verified Evidence Pack and runs 4-agen
       assert.equal(Array.isArray(body.limitations) && body.limitations.length >= 3, true);
       assert.equal(body.executionEligible, false);
       assert.equal(/^[a-f0-9]{64}$/.test(body.evidencePack.canonicalSha256), true);
-      assert.equal(body.evidencePack.sourcesCount >= 3, true);
+      assert.equal(body.evidencePack.sourcesCount >= 4, true);
+      assert.equal(body.fundamentalsSummary.status, 'PARTIAL');
+      assert.equal(body.fundamentalsSummary.factCount, 2);
+      assert.equal(body.evidencePack.sources.some((source: any) => source.kind === 'SEC_XBRL_COMPANY_FACTS'), true);
       assert.equal(body.confluenceSummary.ml4tTotalEvaluated, 8);
       assert.equal(body.committee.decision, 'ADVANCE_TO_JUDGE');
       assert.equal(body.committee.model, 'gemini-4-hydrogen');
@@ -345,7 +391,7 @@ test('POST /api/research/committee builds verified Evidence Pack and runs 4-agen
 
 test('POST /api/research/committee evaluates OPTION evidence pack with verified optionReview', async () => {
   const fixedNow = Date.parse('2026-11-30T10:00:00.000Z');
-  const marketData = createMarketDataService({
+  const marketData = createCommitteeTestMarketDataService({
     fetchYahooDataOverride: async (sym) => {
       if (sym === '^VIX' || sym === '^VIX3M') {
         return buildValidCandles(75).map((c) => ({ ...c, open: 16, high: 17, low: 15.5, close: 16.2 }));
@@ -455,7 +501,7 @@ test('POST /api/research/committee evaluates OPTION evidence pack with verified 
 
 test('POST /api/research/committee deterministically rejects stale OPTION quote in Independent Judge', async () => {
   const fixedNow = Date.parse('2026-11-30T10:00:00.000Z');
-  const marketData = createMarketDataService({
+  const marketData = createCommitteeTestMarketDataService({
     fetchYahooDataOverride: async (sym) => {
       if (sym === '^VIX' || sym === '^VIX3M') {
         return buildValidCandles(75).map((c) => ({ ...c, open: 16, high: 17, low: 15.5, close: 16.2 }));
@@ -528,7 +574,7 @@ test('POST /api/research/committee deterministically rejects stale OPTION quote 
 });
 
 test('POST /api/research/committee returns 502 with clean formatted error on Gemini upstream failure', async () => {
-  const marketData = createMarketDataService({
+  const marketData = createCommitteeTestMarketDataService({
     fetchYahooDataOverride: async () => buildValidCandles(75),
   });
   const adapter = createGeminiCommitteeAdapters({
@@ -566,7 +612,7 @@ test('POST /api/research/committee returns 502 with clean formatted error on Gem
 
 test('POST /api/research/committee falls back to indicative for OPTION when OPRA agreement is not signed, tagging CAUTION risk, and fails closed if feed=opra is explicit', async () => {
   const fixedNow = Date.parse('2026-11-30T10:00:00.000Z');
-  const marketData = createMarketDataService({
+  const marketData = createCommitteeTestMarketDataService({
     fetchYahooDataOverride: async (sym) => {
       if (sym === '^VIX' || sym === '^VIX3M') {
         return buildValidCandles(75).map((c) => ({ ...c, open: 16, high: 17, low: 15.5, close: 16.2 }));

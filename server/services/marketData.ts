@@ -27,6 +27,7 @@ import { HeatmapItem } from '../../src/utils/heatmapEngine.ts';
 import { UniverseStageItem } from '../../src/utils/trendSpiderUniverse.ts';
 import { fetchPublicBreadthSnapshot } from '../../src/utils/publicBreadthFeed.ts';
 import { buildWatchlistSignalMarketData } from './watchlistMarketData.ts';
+import { createSecCompanyFactsFetcher, type SecCompanyFactsReport } from './secCompanyFacts.ts';
 
 export const USER_AGENT =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36';
@@ -100,6 +101,7 @@ export interface MarketDataServiceOptions {
     minCandles?: number
   ) => Promise<Candle[]>;
   fetchSECFilingsOverride?: (symbol: string) => Promise<any>;
+  fetchSECCompanyFactsOverride?: (symbol: string, asOfMs: number) => Promise<SecCompanyFactsReport>;
 }
 
 export function createMarketDataService(options: MarketDataServiceOptions = {}) {
@@ -120,6 +122,7 @@ export function createMarketDataService(options: MarketDataServiceOptions = {}) 
     ttlMs: 120_000,
   });
   const secCache = new BoundedTtlCache<string, any>({ maxEntries: 300, ttlMs: 300_000 });
+  const fetchSecCompanyFacts = createSecCompanyFactsFetcher();
   const cboeChainCache = new BoundedTtlCache<
     string,
     {
@@ -704,6 +707,18 @@ export function createMarketDataService(options: MarketDataServiceOptions = {}) 
     }
   }
 
+  async function fetchSECCompanyFacts(symbol: string, asOfMs: number = Date.now()): Promise<SecCompanyFactsReport> {
+    const cleanSym = symbol.replace('-USD', '').replace('=X', '').replace('=F', '').toUpperCase();
+    if (options.fetchSECCompanyFactsOverride) {
+      return options.fetchSECCompanyFactsOverride(cleanSym, asOfMs);
+    }
+    return fetchSecCompanyFacts({
+      symbol: cleanSym,
+      cik: SEC_CIK_MAP[cleanSym] ?? null,
+      asOfMs,
+    });
+  }
+
   async function fetchLiveCboeData(forceRefresh: boolean = false): Promise<CboeMarketOverview> {
     const now = Date.now();
     if (!forceRefresh && cachedCboeData && now - cachedCboeData.timestamp < CBOE_CACHE_TTL_MS) {
@@ -985,6 +1000,7 @@ export function createMarketDataService(options: MarketDataServiceOptions = {}) 
     fetchYahooMeta,
     fetchCboeRawChain,
     fetchSECFilings,
+    fetchSECCompanyFacts,
     fetchLiveCboeData,
     fetchMarketHealthReport,
   };

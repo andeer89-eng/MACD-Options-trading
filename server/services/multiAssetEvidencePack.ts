@@ -6,7 +6,31 @@ export type StockEvidenceInput = {
   symbol: string;
   market: { provider: string; retrievedAt: number; timeframe: string; candles: Array<Record<string, unknown>>; payloadSha256: string };
   technical?: Record<string, unknown>;
-  fundamentals?: { asOfDate: string; facts: Array<{ metric: string; value: number|null; unit: string; periodEnd: string; filingDate: string; accession: string; sourceUri: string }> };
+  fundamentals?: {
+    asOfDate: string;
+    asOfTimestamp?: number;
+    retrievedAt?: number;
+    cik?: string | null;
+    entityName?: string;
+    status?: 'COMPLETE' | 'PARTIAL' | 'UNAVAILABLE';
+    missingMetrics?: string[];
+    facts: Array<{
+      metric: string;
+      value: number | null;
+      unit: string;
+      periodEnd: string;
+      periodStart?: string;
+      periodType?: 'QUARTER' | 'ANNUAL' | 'INSTANT';
+      filingDate: string;
+      acceptedAt?: string;
+      form?: string;
+      accession: string;
+      taxonomy?: string;
+      tag?: string;
+      frame?: string;
+      sourceUri: string;
+    }>;
+  };
 };
 export type OptionEvidenceInput = {
   contract: { occSymbol: string; underlyingSymbol: string; optionType: 'CALL'|'PUT'; expirationDate: string; strike: number; multiplier: number };
@@ -65,10 +89,39 @@ export function buildMultiAssetEvidencePack(input: MultiAssetEvidencePackInput):
       !Array.isArray(s.market.candles)||s.market.candles.length===0||!digestOk(s.market.payloadSha256))
       return {ok:false,reason:'INVALID_STOCK_EVIDENCE'};
     if (s.fundamentals) {
-      if (!isoDate(s.fundamentals.asOfDate)||s.fundamentals.asOfDate>new Date(input.asOf).toISOString().slice(0,10)||!Array.isArray(s.fundamentals.facts)) return {ok:false,reason:'INVALID_STOCK_FUNDAMENTALS'};
-      for (const f of s.fundamentals.facts) if (!f||!nonEmpty(f.metric)||(f.value!==null&&!Number.isFinite(f.value))||
-        !nonEmpty(f.unit)||!isoDate(f.periodEnd)||!isoDate(f.filingDate)||f.filingDate>s.fundamentals.asOfDate||
-        !nonEmpty(f.accession)||!nonEmpty(f.sourceUri)||!/^https:\/\//.test(f.sourceUri)) return {ok:false,reason:'INVALID_STOCK_FUNDAMENTAL_FACT'};
+      const fundamentals = s.fundamentals;
+      if (!isoDate(fundamentals.asOfDate) ||
+          fundamentals.asOfDate > new Date(input.asOf).toISOString().slice(0, 10) ||
+          !Array.isArray(fundamentals.facts) ||
+          (fundamentals.asOfTimestamp !== undefined &&
+            (!timestampOk(fundamentals.asOfTimestamp, input.asOf) ||
+             new Date(fundamentals.asOfTimestamp).toISOString().slice(0, 10) !== fundamentals.asOfDate)) ||
+          (fundamentals.retrievedAt !== undefined && !timestampOk(fundamentals.retrievedAt, input.generatedAt)) ||
+          (fundamentals.cik !== undefined && fundamentals.cik !== null && !/^\d{10}$/.test(fundamentals.cik)) ||
+          (fundamentals.entityName !== undefined && !nonEmpty(fundamentals.entityName)) ||
+          (fundamentals.status !== undefined && !['COMPLETE', 'PARTIAL', 'UNAVAILABLE'].includes(fundamentals.status)) ||
+          (fundamentals.missingMetrics !== undefined &&
+            (!Array.isArray(fundamentals.missingMetrics) || !fundamentals.missingMetrics.every(nonEmpty)))) {
+        return {ok:false,reason:'INVALID_STOCK_FUNDAMENTALS'};
+      }
+      for (const f of fundamentals.facts) {
+        if (!f || !nonEmpty(f.metric) || (f.value !== null && !Number.isFinite(f.value)) ||
+            !nonEmpty(f.unit) || !isoDate(f.periodEnd) || !isoDate(f.filingDate) ||
+            f.filingDate > fundamentals.asOfDate || !nonEmpty(f.accession) ||
+            !nonEmpty(f.sourceUri) || !/^https:\/\//.test(f.sourceUri) ||
+            (f.periodStart !== undefined && (!isoDate(f.periodStart) || f.periodStart > f.periodEnd)) ||
+            (f.periodType !== undefined && !['QUARTER', 'ANNUAL', 'INSTANT'].includes(f.periodType)) ||
+            (f.acceptedAt !== undefined &&
+              (!Number.isFinite(Date.parse(f.acceptedAt)) ||
+               Date.parse(f.acceptedAt) > (fundamentals.asOfTimestamp ?? input.asOf))) ||
+            (fundamentals.asOfTimestamp !== undefined &&
+              f.filingDate === fundamentals.asOfDate && f.acceptedAt === undefined) ||
+            (f.form !== undefined && !nonEmpty(f.form)) ||
+            (f.taxonomy !== undefined && !nonEmpty(f.taxonomy)) ||
+            (f.tag !== undefined && !nonEmpty(f.tag))) {
+          return {ok:false,reason:'INVALID_STOCK_FUNDAMENTAL_FACT'};
+        }
+      }
     }
     evidence=s;
   } else {

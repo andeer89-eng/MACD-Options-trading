@@ -230,10 +230,10 @@ export function createCommitteeRouter(options: CommitteeRouterOptions): Router {
         }
       };
 
-      const [rawCandles, marketHealth, secFilings, cboeChain, optionSnapshotsResp, optionContracts] = await Promise.all([
+      const [rawCandles, marketHealth, secFactsReport, cboeChain, optionSnapshotsResp, optionContracts] = await Promise.all([
         options.marketData.fetchYahooData(targetSymbol, '1d', '6mo', 30),
         options.marketData.fetchMarketHealthReport(false).catch(() => null),
-        assetClass === 'STOCK' ? options.marketData.fetchSECFilings(targetSymbol).catch(() => null) : Promise.resolve(null),
+        assetClass === 'STOCK' ? options.marketData.fetchSECCompanyFacts(targetSymbol, requestStartedMs).catch(() => null) : Promise.resolve(null),
         assetClass === 'STOCK' ? options.marketData.fetchCboeRawChain(targetSymbol, false).catch(() => null) : Promise.resolve(null),
         fetchOptionSnapshotsForResearch(),
         assetClass === 'OPTION' && parsedOcc
@@ -473,45 +473,45 @@ export function createCommitteeRouter(options: CommitteeRouterOptions): Router {
         }
 
         let fundamentals: StockEvidenceInput['fundamentals'] | undefined;
-        if (secFilings?.available && Array.isArray(secFilings.filings)) {
-          const validFacts = secFilings.filings
-            .filter(
-              (f: any) =>
-                f &&
-                typeof f.form === 'string' &&
-                f.form.trim().length > 0 &&
-                isValidIsoDate(f.filingDate) &&
-                f.filingDate <= asOfDate &&
-                isValidIsoDate(f.reportDate) &&
-                typeof f.accessionNumber === 'string' &&
-                f.accessionNumber.trim().length > 0 &&
-                typeof f.url === 'string' &&
-                /^https:\/\//.test(f.url),
-            )
-            .slice(0, 6)
-            .map((f: any) => ({
-              metric: `SEC Form ${String(f.form).trim()}`,
-              value: null,
-              unit: String(f.description || `Form ${f.form}`).slice(0, 80),
-              periodEnd: String(f.reportDate),
-              filingDate: String(f.filingDate),
-              accession: String(f.accessionNumber).trim(),
-              sourceUri: String(f.url).trim(),
-            }));
-
-          if (validFacts.length > 0) {
-            fundamentals = {
-              asOfDate,
-              facts: validFacts,
-            };
-            sources.push({
-              kind: 'SEC_EDGAR_FILINGS',
-              provider: 'SEC EDGAR Submissions',
-              retrievedAt: dataRetrievedMs,
-              uri: validFacts[0].sourceUri,
-              sha256: sha256Hex(validFacts),
-            });
-          }
+        if (secFactsReport) {
+          const asOfTimestamp = secFactsReport.asOfTimestamp;
+          const sourceUri = secFactsReport.facts[0]?.sourceUri;
+          fundamentals = {
+            asOfDate: new Date(asOfTimestamp).toISOString().slice(0, 10),
+            asOfTimestamp,
+            retrievedAt: Date.parse(secFactsReport.retrievedAt),
+            cik: secFactsReport.cik,
+            entityName: secFactsReport.entityName,
+            status: secFactsReport.status,
+            missingMetrics: secFactsReport.missingMetrics,
+            facts: secFactsReport.facts.map((fact) => ({
+              metric: fact.metric,
+              value: fact.value,
+              unit: fact.unit,
+              periodEnd: fact.periodEnd,
+              ...(fact.periodStart ? { periodStart: fact.periodStart } : {}),
+              periodType: fact.periodType,
+              filingDate: fact.filingDate,
+              ...(fact.acceptedAt ? { acceptedAt: fact.acceptedAt } : {}),
+              form: fact.form,
+              accession: fact.accession,
+              taxonomy: fact.taxonomy,
+              tag: fact.tag,
+              ...(fact.frame ? { frame: fact.frame } : {}),
+              sourceUri: fact.sourceUri,
+            })),
+          };
+          const acceptedAtMs = secFactsReport.latestAcceptedAt
+            ? Date.parse(secFactsReport.latestAcceptedAt)
+            : undefined;
+          sources.push({
+            kind: 'SEC_XBRL_COMPANY_FACTS',
+            provider: 'SEC EDGAR Company Facts (standard us-gaap)',
+            retrievedAt: Date.parse(secFactsReport.retrievedAt),
+            ...(acceptedAtMs !== undefined ? { publishedAt: acceptedAtMs } : {}),
+            ...(sourceUri ? { uri: sourceUri } : {}),
+            sha256: sha256Hex(secFactsReport),
+          });
         }
 
         const spMeta = SP500_UNIVERSE.find((item) => item.symbol === targetSymbol);
@@ -616,6 +616,16 @@ export function createCommitteeRouter(options: CommitteeRouterOptions): Router {
           sources: packResult.pack.sources,
           risk: packResult.pack.risk,
         },
+        fundamentalsSummary: assetClass === 'STOCK' && secFactsReport
+          ? {
+              status: secFactsReport.status,
+              available: secFactsReport.available,
+              factCount: secFactsReport.facts.length,
+              missingMetrics: secFactsReport.missingMetrics,
+              asOf: secFactsReport.asOf,
+              errorCode: secFactsReport.errorCode ?? null,
+            }
+          : null,
         confluenceSummary: confluence
           ? {
               overallScore: confluence.overallScore,
