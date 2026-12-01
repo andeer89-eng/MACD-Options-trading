@@ -45,6 +45,7 @@ export interface StockBotDecisionOutcome {
   assetClass: 'STOCK';
   symbol: string;
   counterfactual: true;
+  disposition: 'APPROVE' | 'REJECT';
   status: 'CLOSED';
   outcome: PredictionOutcomeClass;
   signalTimestamp: number;
@@ -218,7 +219,7 @@ function validateBotDecisionOutcome(
       outcome.decisionId !== decision.decisionId || outcome.candidateId !== decision.candidateId ||
       outcome.assetClass !== 'STOCK' || decision.assetClass !== 'STOCK' ||
       outcome.symbol !== decision.symbol || outcome.counterfactual !== true ||
-      outcome.status !== 'CLOSED' ||
+      outcome.disposition !== decision.disposition || outcome.status !== 'CLOSED' ||
       !['POSITIVE', 'NEUTRAL', 'NEGATIVE'].includes(outcome.outcome) ||
       !finite(outcome.signalTimestamp) || outcome.signalTimestamp !== decision.outcomeContext?.signalTimestamp ||
       !finite(outcome.realizedAt) || outcome.realizedAt <= decision.createdAt ||
