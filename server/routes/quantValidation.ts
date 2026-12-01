@@ -23,6 +23,7 @@ import {
 import { runCrossBotPortfolioStressSuite } from '../../src/utils/crossBotStressSuite.ts';
 import type { PortfolioRiskPosition } from '../../src/utils/portfolioRiskEngine.ts';
 import type { Candle } from '../../src/utils/trullasStrategy.ts';
+import { FirebaseAuthUnavailableError } from '../services/firebaseAuth.ts';
 import {
   CommitteeReviewJournalError,
   type CommitteeReviewJournal,
@@ -233,8 +234,12 @@ export function createQuantValidationRouter(options: QuantValidationRouterOption
       let uid: string;
       try {
         uid = (await options.verifyToken(match[1])).uid;
-      } catch {
-        res.status(401).json({ error: 'Invalid or expired Firebase ID token.' });
+      } catch (error) {
+        if (error instanceof FirebaseAuthUnavailableError) {
+          res.status(503).json({ error: 'Authentication service temporarily unavailable.' });
+        } else {
+          res.status(401).json({ error: 'Invalid or expired Firebase ID token.' });
+        }
         return;
       }
       if (typeof uid !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(uid)) {
@@ -312,9 +317,11 @@ export function createQuantValidationRouter(options: QuantValidationRouterOption
           sourceLabel: 'PERSISTED_COMMITTEE_REVIEW_JOURNAL',
         }));
 
-        const uniqueSymbols = [...new Set(candidates.map((candidate) => candidate.symbol))].slice(0, 12);
+        const uniqueSymbols = [...new Set(candidates.map((candidate) => candidate.symbol))];
+        const fetchedSymbols = uniqueSymbols.slice(0, 12);
+        const symbolsSkippedByFetchLimit = uniqueSymbols.slice(12);
         const candlesBySymbol: Record<string, Candle[]> = {};
-        await Promise.all(uniqueSymbols.map(async (ticker) => {
+        await Promise.all(fetchedSymbols.map(async (ticker) => {
           try {
             const fetched = await options.marketData.fetchYahooData(ticker, '1d', '1y', 60);
             candlesBySymbol[ticker] = selectClosedCandles(fetched, now());
@@ -323,8 +330,15 @@ export function createQuantValidationRouter(options: QuantValidationRouterOption
           }
         }));
 
+        const symbolsWithoutClosedDailyData = fetchedSymbols.filter((ticker) =>
+          !Array.isArray(candlesBySymbol[ticker]) || candlesBySymbol[ticker].length === 0);
+        const evaluableSymbols = new Set(fetchedSymbols.filter((ticker) =>
+          Array.isArray(candlesBySymbol[ticker]) && candlesBySymbol[ticker].length > 0));
+        const evaluableCandidates = candidates.filter((candidate) => evaluableSymbols.has(candidate.symbol));
+        const candidatesExcludedForMarketData = candidates.length - evaluableCandidates.length;
+
         const report = evaluateStockCommitteeAblation({
-          candidates,
+          candidates: evaluableCandidates,
           candlesBySymbol,
           evaluationMode: 'LIVE_JOURNAL_RECORDS',
           nowMs: now(),
@@ -340,7 +354,10 @@ export function createQuantValidationRouter(options: QuantValidationRouterOption
           totalReviews: reviews.total,
           page: { limit: reviews.limit, offset: reviews.offset, hasMore: reviews.hasMore },
           scannedReviews: reviews.reviews.length,
-          labeledStockCandidates: candidates.length,
+          labeledStockCandidates: evaluableCandidates.length,
+          candidatesExcludedForMarketData,
+          symbolsWithoutClosedDailyData,
+          symbolsSkippedByFetchLimit,
           incompleteReviewsExcluded: incompleteCount,
           stockReviewsWithoutCandidateExcluded: missingCandidateCount,
           optionReviewCount,
