@@ -52,6 +52,7 @@ export interface CommitteeReviewInput {
   signalTimestamp: number;
   signalDate: string;
   committeeDecision: CommitteeDecision;
+  committeeAssessmentsReceived: number;
   committeeReasons: string[];
   governanceDisposition: CommitteeReviewDisposition;
   judgeDisposition: CommitteeJudgeDisposition | null;
@@ -157,6 +158,9 @@ export function validateCommitteeReviewInput(input: CommitteeReviewInput, now = 
       !finite(input.signalTimestamp) || input.signalTimestamp <= 0 || input.signalTimestamp > input.createdAt ||
       !validDate(input.signalDate) ||
       !['ADVANCE_TO_JUDGE', 'VETO'].includes(input.committeeDecision) ||
+      !Number.isSafeInteger(input.committeeAssessmentsReceived) ||
+      input.committeeAssessmentsReceived < 0 || input.committeeAssessmentsReceived > 4 ||
+      (input.committeeDecision === 'ADVANCE_TO_JUDGE' && input.committeeAssessmentsReceived !== 4) ||
       !Array.isArray(input.committeeReasons) || input.committeeReasons.length > 30 ||
       !input.committeeReasons.every(reason => text(reason) && reason.length <= 500) ||
       !['APPROVE', 'REDUCE', 'REJECT', 'INCOMPLETE'].includes(input.governanceDisposition) ||
@@ -174,8 +178,15 @@ export function validateCommitteeReviewInput(input: CommitteeReviewInput, now = 
         !input.contractId.startsWith(input.symbol) ||
         (input.candidate !== null && (input.candidate.assetClass !== 'OPTION' || !validateOptionCandidate(input.candidate.data, input))))) ||
       (input.judgeDisposition !== null && input.governanceDisposition !== input.judgeDisposition) ||
-      (input.committeeDecision === 'VETO' && (input.judgeDisposition !== null || input.governanceDisposition !== 'REJECT')) ||
-      (input.committeeDecision === 'ADVANCE_TO_JUDGE' && input.judgeDisposition === null && input.governanceDisposition !== 'INCOMPLETE')) {
+      (input.judgeDisposition === null && (input.judgeSummary !== null || input.judgeConfidence !== null)) ||
+      (input.judgeDisposition !== null && (!text(input.judgeSummary) || input.judgeConfidence === null)) ||
+      (input.committeeDecision === 'VETO' && input.judgeDisposition !== null) ||
+      (input.committeeDecision === 'VETO' && input.committeeAssessmentsReceived === 4 &&
+        (input.governanceDisposition !== 'REJECT' || input.riskMultiplier !== 0)) ||
+      (input.committeeDecision === 'VETO' && input.committeeAssessmentsReceived < 4 &&
+        (input.governanceDisposition !== 'INCOMPLETE' || input.riskMultiplier !== 0)) ||
+      (input.committeeDecision === 'ADVANCE_TO_JUDGE' && input.judgeDisposition === null &&
+        (input.governanceDisposition !== 'INCOMPLETE' || input.riskMultiplier !== 0))) {
     throw new CommitteeReviewJournalError('Invalid Committee review payload.', 400);
   }
 }
