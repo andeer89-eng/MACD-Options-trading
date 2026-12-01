@@ -251,9 +251,9 @@ export function createPredictionCalibrationRouter(options: {
     }
     const limit = body.limit === undefined ? 25 : body.limit;
     const offset = body.offset === undefined ? 0 : body.offset;
-    if (!Number.isSafeInteger(limit) || Number(limit) < 1 || Number(limit) > 100 ||
-        !Number.isSafeInteger(offset) || Number(offset) < 0 || Number(offset) > 100_000) {
-      res.status(400).json({ error: 'limit must be an integer from 1 to 100 and offset from 0 to 100000.' });
+    if (typeof limit !== 'number' || !Number.isSafeInteger(limit) || limit < 1 || limit > 25 ||
+        typeof offset !== 'number' || !Number.isSafeInteger(offset) || offset < 0 || offset > 100_000) {
+      res.status(400).json({ error: 'limit must be an integer from 1 to 25 and offset from 0 to 100000.' });
       return;
     }
 
