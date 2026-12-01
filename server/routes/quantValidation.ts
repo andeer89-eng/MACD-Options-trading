@@ -290,6 +290,7 @@ export function createQuantValidationRouter(options: QuantValidationRouterOption
           review.governanceDisposition === 'INCOMPLETE').length;
         const missingCandidateCount = reviews.reviews.filter((review) =>
           review.assetClass === 'STOCK' &&
+          review.governanceDisposition !== 'INCOMPLETE' &&
           (review.candidate === null || review.candidate?.assetClass !== 'STOCK')).length;
         const optionReviewCount = reviews.reviews.filter((review) => review.assetClass === 'OPTION').length;
         const eligibleReviews = reviews.reviews.filter((review) =>
