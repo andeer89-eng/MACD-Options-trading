@@ -57,6 +57,7 @@ export interface TripleBarrierLabeledOutcome {
   contractId?: string;
   signalTimestamp: number;
   signalDate: string;
+  exitTimestamp?: number | null;
   direction?: Direction;
   disposition: JudgeDisposition;
   counterfactual: boolean;
@@ -167,7 +168,7 @@ function classifyRNet(rNet: number): 'POSITIVE' | 'NEUTRAL' | 'NEGATIVE' {
   return 'NEUTRAL';
 }
 
-function toOutcomeBars(candles: Candle[], afterTimestamp: number): Bar[] {
+function toOutcomeCandles(candles: Candle[], afterTimestamp: number): Candle[] {
   return candles
     .filter(
       (c) =>
@@ -181,13 +182,16 @@ function toOutcomeBars(candles: Candle[], afterTimestamp: number): Bar[] {
         Number(c.open) > 0 &&
         Number(c.close) > 0,
     )
-    .sort((a, b) => Number(a.timestamp) - Number(b.timestamp))
-    .map((c) => ({
-      o: Number(c.open),
-      h: Number(c.high),
-      l: Number(c.low),
-      c: Number(c.close),
-    }));
+    .sort((a, b) => Number(a.timestamp) - Number(b.timestamp));
+}
+
+function toOutcomeBars(candles: Candle[], afterTimestamp: number): Bar[] {
+  return toOutcomeCandles(candles, afterTimestamp).map((c) => ({
+    o: Number(c.open),
+    h: Number(c.high),
+    l: Number(c.low),
+    c: Number(c.close),
+  }));
 }
 
 export function labelStockCandidateTripleBarrier(
@@ -196,7 +200,8 @@ export function labelStockCandidateTripleBarrier(
   policy: ExitPolicy = POLICIES.X1_fixed_v1,
 ): TripleBarrierLabeledOutcome {
   const counterfactual = candidate.disposition === 'REJECT';
-  const forwardBars = toOutcomeBars(candles, candidate.signalTimestamp);
+  const forwardCandles = toOutcomeCandles(candles, candidate.signalTimestamp);
+  const forwardBars = forwardCandles.map((c) => ({ o: Number(c.open), h: Number(c.high), l: Number(c.low), c: Number(c.close) }));
   const res = simulateExit(
     {
       id: candidate.candidateId,
@@ -273,6 +278,9 @@ export function labelStockCandidateTripleBarrier(
     symbol: candidate.symbol,
     signalTimestamp: candidate.signalTimestamp,
     signalDate: candidate.signalDate,
+    exitTimestamp: res.exitIdx !== undefined && forwardCandles[res.exitIdx]
+      ? Number(forwardCandles[res.exitIdx].timestamp)
+      : null,
     direction: candidate.direction,
     disposition: candidate.disposition,
     counterfactual,
