@@ -1066,7 +1066,7 @@ Următoarele work packages sunt ordonate după dependențe și riscul pe care î
 
 ### P1.3 — Outcome attribution matur
 
-<badge>Parțial implementat în PR #155 — STOCK Shadow</badge>
+**Status: parțial implementat în PR #155 — STOCK Shadow.**
 
 1. **Implementat pentru deciziile Shadow STOCK:** jurnalul păstrează `outcomeContext` point-in-time (bară, preț de referință, ATR și stop), inclusiv pentru candidații long respinși de risk gates; endpoint-ul autentificat `POST /api/research/bot-decisions/outcomes/label-matured` folosește bare Yahoo daily închise și politica `X1_fixed_v1`, apoi persistă un eveniment separat `BOT_DECISION_OUTCOME_RECORDED`, legat de decizia originală prin jurnalul hash-chained. Rezultatul este marcat explicit `counterfactual`; nu creează fills Alpaca și nu intră în execuția reală sau în forecast calibration.
 2. **Încă neimplementat:** conectarea outcome labeller-ului la deciziile specifice Committee/Independent Judge (inclusiv `REDUCE` și `REJECT`) și extinderea acoperirii pentru toate strategiile Shadow.
