@@ -621,6 +621,71 @@ export function createFirestorePredictionJournal(options: {
     };
   }
 
+  async function getPendingBotDecisionOutcomes(
+    ownerId: string,
+    options: { limit?: number; offset?: number } = {},
+  ) {
+    const limit = options.limit ?? 25;
+    const offset = options.offset ?? 0;
+    if (!/^[A-Za-z0-9_-]{1,128}$/.test(ownerId) ||
+        !Number.isSafeInteger(limit) || limit < 1 || limit > 100 ||
+        !Number.isSafeInteger(offset) || offset < 0 || offset > 100_000) {
+      throw new FirestorePredictionJournalError('Invalid pending bot decision outcome query.', 400);
+    }
+    const events = await readEvents(ownerId);
+    const integrity = await verifyEventsForOwner(ownerId, events);
+    if (!integrity.valid || !integrity.headMatches) {
+      throw new FirestorePredictionJournalError('Prediction journal integrity verification failed; pending counterfactual outcomes are blocked.', 409);
+    }
+
+    const domain = new InMemoryPredictionJournal(() => Number.MAX_SAFE_INTEGER);
+    const decisions = new Map<string, BotDecisionSnapshot>();
+    const labeled = new Set<string>();
+    try {
+      for (const event of events) {
+        if (event.eventType === 'PREDICTION_RECORDED') {
+          const { schemaVersion: _schemaVersion, recordedAt: _recordedAt, inputSha256: _inputSha256,
+            snapshotSha256: _snapshotSha256, ...input } = event.prediction;
+          domain.record(input as PredictionSnapshotInput);
+        } else if (event.eventType === 'OUTCOME_LABELED') {
+          domain.label(event.predictionId, event.outcome);
+        } else if (event.eventType === 'BOT_DECISION_RECORDED') {
+          const { schemaVersion: _schemaVersion, recordedAt: _recordedAt, inputSha256: _inputSha256,
+            snapshotSha256: _snapshotSha256, ...input } = event.decision;
+          domain.recordBotDecision(input as BotDecisionSnapshotInput);
+          decisions.set(event.decision.decisionId, event.decision);
+        } else {
+          domain.labelBotDecisionOutcome(event.outcome.decisionId, event.outcome);
+          labeled.add(event.outcome.decisionId);
+        }
+      }
+    } catch {
+      throw new FirestorePredictionJournalError('Prediction journal semantic validation failed; pending counterfactual outcome query is blocked.', 409);
+    }
+
+    // Oldest eligible decisions are processed first so recent OPEN decisions do
+    // not starve older candidates that have enough forward daily bars to mature.
+    const pending = [...decisions.values()]
+      .filter((decision) => decision.botId === 'STOCK_BOT' &&
+        decision.assetClass === 'STOCK' &&
+        decision.outcomeContext?.assetClass === 'STOCK' &&
+        !labeled.has(decision.decisionId))
+      .sort((a, b) => a.createdAt - b.createdAt || a.decisionId.localeCompare(b.decisionId));
+    return {
+      integrity: {
+        valid: true as const,
+        headMatches: true as const,
+        length: integrity.length,
+        headHash: integrity.headHash,
+      },
+      total: pending.length,
+      limit,
+      offset,
+      hasMore: offset + limit < pending.length,
+      decisions: pending.slice(offset, offset + limit),
+    };
+  }
+
   async function getBotDecisionOutcomes(ownerId: string, options: { limit?: number; offset?: number } = {}) {
     const limit = options.limit ?? 50;
     const offset = options.offset ?? 0;
@@ -758,6 +823,6 @@ export function createFirestorePredictionJournal(options: {
     };
   }
 
-  return { append, recordPrediction, recordBotPrediction, recordBotDecision, labelOutcome, labelBotDecisionOutcome, readEvents, verify, getPendingPredictions, getBotDecisions, getBotDecisionOutcomes, getCalibrationReport, getWalkForwardCalibrationReport, getCalibrationSnapshot };
+  return { append, recordPrediction, recordBotPrediction, recordBotDecision, labelOutcome, labelBotDecisionOutcome, readEvents, verify, getPendingPredictions, getBotDecisions, getBotDecisionOutcomes, getPendingBotDecisionOutcomes, getCalibrationReport, getWalkForwardCalibrationReport, getCalibrationSnapshot };
 
 }
