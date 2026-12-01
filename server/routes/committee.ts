@@ -10,6 +10,7 @@ import {
 } from '../services/multiAssetEvidencePack.ts';
 import { runMultiAgentCommittee, type CommitteeAgent } from '../services/multiAgentCommittee.ts';
 import { runIndependentJudge, type IndependentJudge, type JudgeResult } from '../services/independentJudge.ts';
+import type { GeminiRequestUsageRecord } from '../services/geminiRequestGovernor.ts';
 import {
   createGeminiCommitteeAdapters,
   GEMINI_COMMITTEE_PROMPT_VERSION,
@@ -68,6 +69,7 @@ export interface CommitteeAdapters {
   runAgent: CommitteeAgent;
   judge: IndependentJudge;
   getLastUpstreamError: () => Error | null;
+  getUsageSnapshot?: () => GeminiRequestUsageRecord[];
 }
 
 export interface CommitteeRouterOptions {
@@ -582,9 +584,16 @@ export function createCommitteeRouter(options: CommitteeRouterOptions): Router {
 
       const upstreamError = adapters.getLastUpstreamError();
       if (committee.assessments.length === 0 && upstreamError) {
-        res.status(502).json({
+        const statusCode = upstreamError instanceof GeminiCommitteeUnavailableError
+          ? upstreamError.statusCode
+          : 502;
+        res.status(statusCode).json({
           error: `Gemini AI Committee upstream failure: ${upstreamError.message}`,
-          code: 'GEMINI_UPSTREAM_ERROR',
+          code: upstreamError instanceof GeminiCommitteeUnavailableError
+            ? upstreamError.code
+            : 'GEMINI_UPSTREAM_ERROR',
+          aiRequestUsage: adapters.getUsageSnapshot?.() ?? [],
+          executionEligible: false,
         });
         return;
       }
@@ -639,6 +648,7 @@ export function createCommitteeRouter(options: CommitteeRouterOptions): Router {
           : null,
         committee,
         judge,
+        aiRequestUsage: adapters.getUsageSnapshot?.() ?? [],
       });
     } catch (err) {
       if (err instanceof AlpacaApiError) {

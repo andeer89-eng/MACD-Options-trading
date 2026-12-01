@@ -1,4 +1,11 @@
+import { randomUUID } from 'node:crypto';
 import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
+import {
+  GEMINI_COMMITTEE_REQUEST_GOVERNOR,
+  GeminiRequestGovernor,
+  GeminiRequestGovernorError,
+  type GeminiRequestUsageRecord,
+} from './geminiRequestGovernor.ts';
 import type { MultiAssetEvidencePack, OptionEvidenceInput, StockEvidenceInput } from './multiAssetEvidencePack.ts';
 import { COMMITTEE_PROMPT_VERSION, type CommitteeAgent, type CommitteeRole } from './multiAgentCommittee.ts';
 import type { IndependentJudge } from './independentJudge.ts';
@@ -24,7 +31,14 @@ export interface GenAiGenerateContentClient {
       model: string;
       contents: string;
       config?: Record<string, unknown>;
-    }): Promise<{ text?: string }>;
+    }): Promise<{
+      text?: string;
+      usageMetadata?: {
+        promptTokenCount?: number;
+        candidatesTokenCount?: number;
+        totalTokenCount?: number;
+      };
+    }>;
   };
 }
 
@@ -32,6 +46,9 @@ export interface GeminiCommitteeAdapterOptions {
   apiKey?: string;
   model?: string;
   clientOverride?: GenAiGenerateContentClient;
+  requestGovernor?: GeminiRequestGovernor;
+  totalTimeoutMs?: number;
+  now?: () => number;
 }
 
 const ROLE_DIRECTIVES: Record<CommitteeRole, string> = {
@@ -259,6 +276,49 @@ export function createGeminiCommitteeAdapters(options: GeminiCommitteeAdapterOpt
   }
 
   let lastUpstreamError: Error | null = null;
+  const requestGovernor = options.requestGovernor ?? GEMINI_COMMITTEE_REQUEST_GOVERNOR;
+  const requestNow = options.now ?? Date.now;
+  const cycleId = randomUUID();
+  const configuredCycleTimeout = Number.isSafeInteger(options.totalTimeoutMs) &&
+    Number(options.totalTimeoutMs) >= 10_000 && Number(options.totalTimeoutMs) <= 180_000
+    ? Number(options.totalTimeoutMs)
+    : (() => {
+        const envValue = Number(process.env.GEMINI_COMMITTEE_TOTAL_TIMEOUT_MS);
+        return Number.isSafeInteger(envValue) && envValue >= 10_000 && envValue <= 180_000
+          ? envValue
+          : 90_000;
+      })();
+  let cycleDeadlineAt: number | null = null;
+  const getCycleDeadlineAt = () => {
+    if (cycleDeadlineAt === null) cycleDeadlineAt = requestNow() + configuredCycleTimeout;
+    return cycleDeadlineAt;
+  };
+  const governedGenerateContent = (
+    role: string,
+    kind: 'AGENT' | 'JUDGE',
+    payload: Parameters<GenAiGenerateContentClient['models']['generateContent']>[0],
+  ) => requestGovernor.run(
+    {
+      cycleId,
+      model,
+      promptVersion: GEMINI_COMMITTEE_PROMPT_VERSION,
+      role,
+      kind,
+      deadlineAt: getCycleDeadlineAt(),
+    },
+    () => client!.models.generateContent(payload),
+  );
+  const normalizeAndRememberError = (error: unknown): Error => {
+    const normalized = error instanceof GeminiRequestGovernorError
+      ? new GeminiCommitteeUnavailableError(
+          error.message,
+          error.code === 'GEMINI_REQUEST_QUEUE_FULL' ? 429 : 504,
+          error.code,
+        )
+      : formatGeminiUpstreamError(error);
+    lastUpstreamError = normalized;
+    return normalized;
+  };
 
   const runAgent: CommitteeAgent = async (role, pack, context) => {
     const summaryPack = summarizeEvidencePackForPrompt(pack);
@@ -278,7 +338,7 @@ export function createGeminiCommitteeAdapters(options: GeminiCommitteeAdapterOpt
     ].join('\n\n');
 
     try {
-      const response = await client!.models.generateContent({
+      const response = await governedGenerateContent(role, 'AGENT', {
         model,
         contents: prompt,
         config: {
@@ -314,9 +374,7 @@ export function createGeminiCommitteeAdapters(options: GeminiCommitteeAdapterOpt
           : {}),
       };
     } catch (err) {
-      const normalized = formatGeminiUpstreamError(err);
-      lastUpstreamError = normalized;
-      throw normalized;
+      throw normalizeAndRememberError(err);
     }
   };
 
@@ -358,7 +416,7 @@ export function createGeminiCommitteeAdapters(options: GeminiCommitteeAdapterOpt
     ].join('\n\n');
 
     try {
-      const response = await client!.models.generateContent({
+      const response = await governedGenerateContent('INDEPENDENT_JUDGE', 'JUDGE', {
         model,
         contents: prompt,
         config: {
@@ -411,9 +469,7 @@ export function createGeminiCommitteeAdapters(options: GeminiCommitteeAdapterOpt
         },
       };
     } catch (err) {
-      const normalized = formatGeminiUpstreamError(err);
-      lastUpstreamError = normalized;
-      throw normalized;
+      throw normalizeAndRememberError(err);
     }
   };
 
@@ -423,5 +479,6 @@ export function createGeminiCommitteeAdapters(options: GeminiCommitteeAdapterOpt
     runAgent,
     judge,
     getLastUpstreamError: () => lastUpstreamError,
+    getUsageSnapshot: (): GeminiRequestUsageRecord[] => requestGovernor.getUsageSnapshot(cycleId),
   };
 }
