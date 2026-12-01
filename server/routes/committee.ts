@@ -954,10 +954,9 @@ export function createCommitteeRouter(options: CommitteeRouterOptions): Router {
         if (labeled.length >= resultLimit) break;
         scanned++;
         if (decision.assetClass !== 'STOCK') {
-          // Only STOCK decisions carry a point-in-time barrier context here. An
-          // OPTION outcome needs OCC lifecycle evidence, so counting these as
-          // still-open would both mislead and let them hold the pending window
-          // forever.
+          // The Firestore journal already excludes non-STOCK rows; this guard
+          // keeps a non-conforming journal from turning an OPTION into permanent
+          // stillOpen, which would also hold the pending window forever.
           errors.push({ decisionId: decision.decisionId, symbol: decision.symbol, code: 'UNSUPPORTED_ASSET_CLASS' });
           continue;
         }
