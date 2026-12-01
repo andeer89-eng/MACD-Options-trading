@@ -341,10 +341,12 @@ export function createFirestorePredictionJournal(options: {
           domain.record(savedInput as PredictionSnapshotInput);
         } else if (event.eventType === 'OUTCOME_LABELED') {
           domain.label(event.predictionId, event.outcome);
-        } else {
+        } else if (event.eventType === 'BOT_DECISION_RECORDED') {
           const { schemaVersion: _schemaVersion, recordedAt: _recordedAt, inputSha256: _inputSha256,
             snapshotSha256: _snapshotSha256, ...savedInput } = event.decision;
           domain.recordBotDecision(savedInput as BotDecisionSnapshotInput);
+        } else {
+          domain.labelBotDecisionOutcome(event.outcome.decisionId, event.outcome);
         }
       }
       domain.recordBotDecision(input);
@@ -691,10 +693,12 @@ export function createFirestorePredictionJournal(options: {
           const savedPrediction = predictions.get(event.predictionId);
           if (!savedPrediction) throw new Error('Outcome references a missing prediction.');
           records.push({ prediction: savedPrediction, outcome: event.outcome });
-        } else {
+        } else if (event.eventType === 'BOT_DECISION_RECORDED') {
           const { schemaVersion: _schemaVersion, recordedAt: _recordedAt, inputSha256: _inputSha256,
             snapshotSha256: _snapshotSha256, ...input } = event.decision;
           domain.recordBotDecision(input as BotDecisionSnapshotInput);
+        } else {
+          domain.labelBotDecisionOutcome(event.outcome.decisionId, event.outcome);
         }
       }
     } catch {
