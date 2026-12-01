@@ -1007,9 +1007,11 @@ export function createCommitteeRouter(options: CommitteeRouterOptions): Router {
         // A labeled decision leaves the pending list, so advancing by a full
         // window would skip the rows that shifted left. Keep the caller offset
         // while this pass wrote outcomes; only skip ahead when it wrote none.
-        nextOffset: labeled.length > 0
-          ? pending.offset
-          : pending.hasMore ? pending.offset + pending.limit : null,
+        // With nothing left there is no next page, so the client stops here
+        // instead of spending an empty call.
+        nextOffset: !pending.hasMore
+          ? null
+          : labeled.length > 0 ? pending.offset : pending.offset + pending.limit,
         labeled: labeled.length,
         stillOpen,
         unavailable,

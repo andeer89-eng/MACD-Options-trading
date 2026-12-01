@@ -1306,3 +1306,31 @@ test('judge outcome maturation keeps the offset stable while it writes outcomes'
     assert.deepEqual(queries, [{ limit: 100, offset: 50 }]);
   });
 });
+
+test('judge outcome maturation reports no next page once nothing is pending', async () => {
+  const decisions = [buildPendingJudgeDecision('8'.repeat(64), 'AAPL')];
+  const { journal } = buildJudgeLabelJournal({ decisions });
+
+  await withCommitteeServer({
+    marketData: createCommitteeTestMarketDataService({
+      fetchYahooDataOverride: async () => buildJudgeLabelCandles([100, 101, 103, 106]),
+    }),
+    verifyToken: async () => ({ uid: 'committee_owner' }),
+    journal,
+    now: () => JUDGE_LABEL_OBSERVED_AT,
+  }, async (baseUrl) => {
+    const res = await fetch(`${baseUrl}/api/research/committee/decisions/outcomes/label-matured`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer valid-token' },
+      body: JSON.stringify({ offset: 50 }),
+    });
+    const body = (await res.json()) as any;
+    assert.equal(res.status, 200, JSON.stringify(body));
+    assert.equal(body.labeled, 1);
+    assert.equal(body.pageOffset, 50);
+    assert.equal(body.hasMore, false);
+    // Outcomes were written, but the queue is empty: following nextOffset must
+    // not cost an empty round trip.
+    assert.equal(body.nextOffset, null);
+  });
+});
