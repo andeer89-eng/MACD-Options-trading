@@ -20,6 +20,8 @@ export interface StockTripleBarrierCandidateInput {
   symbol: string;
   signalTimestamp: number;
   signalDate: string;
+  /** Optional decision time; bars before the actual review are excluded to avoid look-ahead. */
+  decisionTimestamp?: number;
   direction: Direction;
   entryReferencePrice: number;
   stopPrice: number;
@@ -200,7 +202,11 @@ export function labelStockCandidateTripleBarrier(
   policy: ExitPolicy = POLICIES.X1_fixed_v1,
 ): TripleBarrierLabeledOutcome {
   const counterfactual = candidate.disposition === 'REJECT';
-  const forwardCandles = toOutcomeCandles(candles, candidate.signalTimestamp);
+  const afterTimestamp = Math.max(
+    candidate.signalTimestamp,
+    Number.isFinite(candidate.decisionTimestamp) ? Number(candidate.decisionTimestamp) : candidate.signalTimestamp,
+  );
+  const forwardCandles = toOutcomeCandles(candles, afterTimestamp);
   const forwardBars = forwardCandles.map((c) => ({ o: Number(c.open), h: Number(c.high), l: Number(c.low), c: Number(c.close) }));
   const res = simulateExit(
     {
