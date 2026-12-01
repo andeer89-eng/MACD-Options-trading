@@ -147,6 +147,45 @@ function extractOpraEntitlementReason(err: unknown): string | null {
   return null;
 }
 
+type CommitteeAuthFailure = { status: number; error: string };
+
+/**
+ * Resolves the Firebase UID for a route that requires authentication. Each
+ * failure carries the exact status and message the routes already returned, so
+ * extracting it keeps their response contracts unchanged.
+ */
+async function authenticateCommitteeRequest(
+  req: Request,
+  verifyToken: VerifyCommitteeToken | undefined,
+  messages: { ineligible: string; notConfigured?: string },
+): Promise<{ ok: true; uid: string } | { ok: false; failure: CommitteeAuthFailure }> {
+  if (!verifyToken) {
+    return {
+      ok: false,
+      failure: { status: 503, error: messages.notConfigured ?? 'Firebase authentication is not configured.' },
+    };
+  }
+  const match = /^Bearer\s+([^\s]+)$/i.exec(req.header('authorization') || '');
+  if (!match) {
+    return { ok: false, failure: { status: 401, error: 'Firebase authentication required.' } };
+  }
+  let uid: string;
+  try {
+    uid = (await verifyToken(match[1])).uid;
+  } catch (error) {
+    return {
+      ok: false,
+      failure: error instanceof FirebaseAuthUnavailableError
+        ? { status: 503, error: 'Authentication service temporarily unavailable.' }
+        : { status: 401, error: 'Invalid or expired Firebase ID token.' },
+    };
+  }
+  if (typeof uid !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(uid)) {
+    return { ok: false, failure: { status: 403, error: messages.ineligible } };
+  }
+  return { ok: true, uid };
+}
+
 export function createCommitteeRouter(options: CommitteeRouterOptions): Router {
   const router = Router();
   const now = options.now ?? Date.now;
@@ -161,27 +200,15 @@ export function createCommitteeRouter(options: CommitteeRouterOptions): Router {
       res.status(503).json({ error: 'Authenticated Committee review journal is not configured.' });
       return;
     }
-    const authorization = req.header('authorization') || '';
-    const match = /^Bearer\s+([^\s]+)$/i.exec(authorization);
-    if (!match) {
-      res.status(401).json({ error: 'Firebase authentication required.' });
+    const auth = await authenticateCommitteeRequest(req, options.verifyToken, {
+      ineligible: 'Authenticated account is not eligible for Committee review data.',
+      notConfigured: 'Authenticated Committee review journal is not configured.',
+    });
+    if (!auth.ok) {
+      res.status(auth.failure.status).json({ error: auth.failure.error });
       return;
     }
-    let uid: string;
-    try {
-      uid = (await options.verifyToken(match[1])).uid;
-    } catch (error) {
-      if (error instanceof FirebaseAuthUnavailableError) {
-        res.status(503).json({ error: 'Authentication service temporarily unavailable.' });
-      } else {
-        res.status(401).json({ error: 'Invalid or expired Firebase ID token.' });
-      }
-      return;
-    }
-    if (typeof uid !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(uid)) {
-      res.status(403).json({ error: 'Authenticated account is not eligible for Committee review data.' });
-      return;
-    }
+    const uid = auth.uid;
 
     const rawAssetClass = req.query.assetClass;
     if (rawAssetClass !== undefined && rawAssetClass !== 'STOCK' && rawAssetClass !== 'OPTION') {
@@ -914,31 +941,14 @@ export function createCommitteeRouter(options: CommitteeRouterOptions): Router {
       res.status(503).json({ error: 'Committee/Judge decision skip listing is not configured.' });
       return;
     }
-    if (!verifyToken) {
-      res.status(503).json({ error: 'Firebase authentication is not configured.' });
+    const auth = await authenticateCommitteeRequest(req, verifyToken, {
+      ineligible: 'Authenticated account is not eligible for Committee/Judge counterfactual outcomes.',
+    });
+    if (!auth.ok) {
+      res.status(auth.failure.status).json({ error: auth.failure.error });
       return;
     }
-    const authorization = req.header('authorization') || '';
-    const match = /^Bearer\s+([^\s]+)$/i.exec(authorization);
-    if (!match) {
-      res.status(401).json({ error: 'Firebase authentication required.' });
-      return;
-    }
-    let uid: string;
-    try {
-      uid = (await verifyToken(match[1])).uid;
-    } catch (error) {
-      if (error instanceof FirebaseAuthUnavailableError) {
-        res.status(503).json({ error: 'Authentication service temporarily unavailable.' });
-      } else {
-        res.status(401).json({ error: 'Invalid or expired Firebase ID token.' });
-      }
-      return;
-    }
-    if (typeof uid !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(uid)) {
-      res.status(403).json({ error: 'Authenticated account is not eligible for Committee/Judge counterfactual outcomes.' });
-      return;
-    }
+    const uid = auth.uid;
     const parseInteger = (raw: unknown, fallback: number, max: number): number | null => {
       if (raw === undefined) return fallback;
       if (typeof raw !== 'string' || !/^\d{1,6}$/.test(raw)) return null;
@@ -978,31 +988,14 @@ export function createCommitteeRouter(options: CommitteeRouterOptions): Router {
       res.status(503).json({ error: 'Committee/Judge counterfactual outcome journal is not configured.' });
       return;
     }
-    if (!verifyToken) {
-      res.status(503).json({ error: 'Firebase authentication is not configured.' });
+    const auth = await authenticateCommitteeRequest(req, verifyToken, {
+      ineligible: 'Authenticated account is not eligible for Committee/Judge counterfactual outcomes.',
+    });
+    if (!auth.ok) {
+      res.status(auth.failure.status).json({ error: auth.failure.error });
       return;
     }
-    const authorization = req.header('authorization') || '';
-    const match = /^Bearer\s+([^\s]+)$/i.exec(authorization);
-    if (!match) {
-      res.status(401).json({ error: 'Firebase authentication required.' });
-      return;
-    }
-    let uid: string;
-    try {
-      uid = (await verifyToken(match[1])).uid;
-    } catch (error) {
-      if (error instanceof FirebaseAuthUnavailableError) {
-        res.status(503).json({ error: 'Authentication service temporarily unavailable.' });
-      } else {
-        res.status(401).json({ error: 'Invalid or expired Firebase ID token.' });
-      }
-      return;
-    }
-    if (typeof uid !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(uid)) {
-      res.status(403).json({ error: 'Authenticated account is not eligible for Committee/Judge counterfactual outcomes.' });
-      return;
-    }
+    const uid = auth.uid;
 
     const body = req.body && typeof req.body === 'object' && !Array.isArray(req.body)
       ? req.body as Record<string, unknown>
