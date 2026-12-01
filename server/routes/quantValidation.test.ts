@@ -31,6 +31,10 @@ function generateSeries(count: number, startMs: number, basePrice: number): Cand
 async function withServer(
   run: (baseUrl: string) => Promise<void>,
   orders: any[] = [],
+  research: {
+    committeeReviewJournal?: any;
+    verifyToken?: (token: string) => Promise<{ uid: string }>;
+  } = {},
 ) {
   const app = express();
   app.use(express.json());
@@ -53,6 +57,8 @@ async function withServer(
           orders,
         }),
       },
+      committeeReviewJournal: research.committeeReviewJournal,
+      verifyToken: research.verifyToken,
     }),
   );
 
@@ -154,3 +160,168 @@ test('quantValidation router serves summary, parity audit, stress suite, triple 
     ],
   );
 });
+
+
+test('Committee-review Triple-Barrier endpoint derives owner-scoped STOCK cohorts and leaves OPTION unresolved', async () => {
+  const nowMs = Date.parse('2026-06-15T15:00:00.000Z');
+  const startMs = nowMs - 180 * 86_400_000;
+  const candles = generateSeries(175, startMs, 200);
+  const approvedBar = candles[80];
+  const rejectedBar = candles[90];
+  const toCandidate = (bar: Candle, disposition: 'APPROVE' | 'REJECT') => ({
+    direction: 'long' as const,
+    signalTimestamp: bar.timestamp,
+    signalDate: bar.dateStr,
+    entryReferencePrice: bar.close,
+    stopPrice: bar.close - 2,
+    atr: 2,
+    tp1Price: bar.close + 1,
+    tp2Price: bar.close + 2,
+    confluenceScore: 82,
+    ml4tScore: 74,
+    macroSafety: 'CAUTIOUS',
+  });
+  const sha = 'a'.repeat(64);
+  const makeReview = (
+    id: string,
+    disposition: 'APPROVE' | 'REJECT' | 'INCOMPLETE',
+    candidate: any,
+    assetClass: 'STOCK' | 'OPTION' = 'STOCK',
+  ) => ({
+    schemaVersion: '1.0.0',
+    reviewId: id,
+    assetClass,
+    symbol: 'AAPL',
+    ...(assetClass === 'OPTION' ? { contractId: 'AAPL261218C00250000' } : {}),
+    createdAt: nowMs - 10 * 86_400_000,
+    recordedAt: nowMs - 9 * 86_400_000,
+    evidencePackId: sha,
+    evidencePackSha256: sha,
+    signalTimestamp: candidate?.data?.signalTimestamp ?? nowMs - 20 * 86_400_000,
+    signalDate: candidate?.data?.signalDate ?? '2026-05-26',
+    committeeDecision: 'ADVANCE_TO_JUDGE',
+    committeeAssessmentsReceived: 4,
+    committeeReasons: [],
+    governanceDisposition: disposition,
+    judgeDisposition: disposition === 'INCOMPLETE' ? null : disposition,
+    judgeSummary: disposition === 'INCOMPLETE' ? null : 'Fixture Judge summary',
+    judgeConfidence: disposition === 'INCOMPLETE' ? null : 0.7,
+    riskMultiplier: disposition === 'INCOMPLETE' || disposition === 'REJECT' ? 0 : 0.5,
+    model: 'gemini-test',
+    promptVersion: 'committee-v3',
+    sourceRefs: ['source:0'],
+    candidate,
+  });
+
+  const reviews = [
+    makeReview('1'.repeat(64), 'APPROVE', { assetClass: 'STOCK', data: toCandidate(approvedBar, 'APPROVE') }),
+    makeReview('2'.repeat(64), 'REJECT', { assetClass: 'STOCK', data: toCandidate(rejectedBar, 'REJECT') }),
+    makeReview('3'.repeat(64), 'INCOMPLETE', null),
+    makeReview('4'.repeat(64), 'APPROVE', {
+      assetClass: 'OPTION',
+      data: {
+        contractId: 'AAPL261218C00250000',
+        signalTimestamp: nowMs - 60_000,
+        signalDate: '2026-06-14',
+        entryPremium: 5.1,
+        underlyingPrice: 200,
+        bid: 5,
+        ask: 5.2,
+        feed: 'opra',
+        quoteAt: nowMs - 60_000,
+        delta: 0.5,
+        gamma: 0.02,
+        theta: -0.05,
+        vega: 0.1,
+        impliedVolatility: 0.3,
+      },
+    }, 'OPTION'),
+  ];
+
+  const calls: Array<{ ownerId: string; options: any }> = [];
+  const journal = {
+    getCommitteeReviews: async (ownerId: string, options: any) => {
+      calls.push({ ownerId, options });
+      return {
+        integrity: {
+          valid: true,
+          headMatches: true,
+          length: reviews.length,
+          headHash: sha,
+          brokenAtSequence: null,
+        },
+        total: reviews.length,
+        limit: options.limit,
+        offset: options.offset,
+        hasMore: false,
+        reviews,
+        readOnly: true,
+      };
+    },
+  };
+  const marketCalls: string[] = [];
+
+  await withServer(async (baseUrl) => {
+    const unauthenticated = await fetch(
+      `${baseUrl}/api/research/quant-validation/triple-barrier/committee-reviews`,
+      { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' },
+    );
+    assert.equal(unauthenticated.status, 401);
+
+    const response = await fetch(
+      `${baseUrl}/api/research/quant-validation/triple-barrier/committee-reviews`,
+      {
+        method: 'POST',
+        headers: {
+          Authorization: 'Bearer valid-token',
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ assetClass: 'STOCK', limit: 20, offset: 0, ownerId: 'attacker' }),
+      },
+    );
+    assert.equal(response.status, 400);
+
+    const evaluated = await fetch(
+      `${baseUrl}/api/research/quant-validation/triple-barrier/committee-reviews`,
+      {
+        method: 'POST',
+        headers: {
+          Authorization: 'Bearer valid-token',
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ assetClass: 'STOCK', symbol: 'AAPL', limit: 20, offset: 0 }),
+      },
+    );
+    assert.equal(evaluated.status, 200);
+    assert.equal(evaluated.headers.get('cache-control'), 'no-store');
+    assert.equal(evaluated.headers.get('vary'), 'Authorization');
+    const body = await evaluated.json() as any;
+    assert.equal(body.readOnly, true);
+    assert.equal(body.executionEligible, false);
+    assert.equal(body.outcomePersistence, 'NOT_STORED');
+    assert.equal(body.totalReviews, 4);
+    assert.equal(body.scannedReviews, 4);
+    assert.equal(body.labeledStockCandidates, 2);
+    assert.equal(body.incompleteReviewsExcluded, 1);
+    assert.equal(body.stockReviewsWithoutCandidateExcluded, 1);
+    assert.equal(body.optionReviewCount, 1);
+    assert.equal(body.optionOutcomes.status, 'NOT_COMPUTED');
+    assert.equal(body.optionOutcomes.count, 1);
+    assert.equal(body.report.committeeAccepted.totalCandidates, 1);
+    assert.equal(body.report.committeeRejectedCounterfactual.totalCandidates, 1);
+    assert.equal(body.report.evaluationMode, 'LIVE_JOURNAL_RECORDS');
+
+    assert.deepEqual(calls, [{
+      ownerId: 'committee_owner_1',
+      options: { assetClass: 'STOCK', symbol: 'AAPL', limit: 20, offset: 0 },
+    }]);
+    assert.deepEqual(marketCalls, []);
+  }, [], {
+    committeeReviewJournal: journal,
+    verifyToken: async (token) => {
+      assert.equal(token, 'valid-token');
+      return { uid: 'committee_owner_1' };
+    },
+  });
+});
+
