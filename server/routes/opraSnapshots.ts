@@ -25,6 +25,12 @@ export interface OpraSnapshotsRouterOptions {
       symbols: string[];
       feed?: 'opra' | 'indicative';
     }) => Promise<{ feed: 'opra' | 'indicative'; fetchedAt: string; snapshots: any[] }>;
+    getHistoricalEquityBars: (params: {
+      symbol: string;
+      start: string;
+      end: string;
+      limit?: number;
+    }) => Promise<{ bars: Array<{ timestampMs: number; close: number }>; feed: 'iex' }>;
   };
   marketData: MarketDataService;
   store: OpraSnapshotStore;
@@ -53,17 +59,29 @@ export function createOpraSnapshotsRouter(options: OpraSnapshotsRouterOptions): 
     getOptionContracts: (params) => options.alpaca.getOptionContracts(params),
     getOptionSnapshots: (params) => options.alpaca.getOptionSnapshots(params),
     getUnderlyingSpot: async (symbol) => {
-      const candles = await options.marketData.fetchYahooData(symbol, '1d', '1mo', 5);
-      const latest = candles[candles.length - 1];
-      const price = Number(latest?.close);
-      if (!Number.isFinite(price) || price <= 0) {
-        throw new Error(`Unable to determine spot price for ${symbol}.`);
+      // Keep the underlying reference on the same authenticated Alpaca market-data
+      // boundary as the option snapshots. Yahoo fallback would silently mix feeds
+      // and could distort moneyness, DTE calibration and Greeks.
+      const endMs = now();
+      const start = new Date(endMs - 10 * 86_400_000).toISOString();
+      const end = new Date(endMs + 60_000).toISOString();
+      const result = await options.alpaca.getHistoricalEquityBars({
+        symbol,
+        start,
+        end,
+        limit: 20,
+      });
+      const latest = [...(result.bars || [])]
+        .filter((bar) => Number.isFinite(bar.timestampMs) && Number.isFinite(bar.close) && bar.close > 0)
+        .sort((a, b) => b.timestampMs - a.timestampMs)[0];
+      if (!latest) {
+        throw new Error(`Alpaca IEX returned no valid underlying reference price for ${symbol}.`);
       }
       return {
         symbol,
-        price,
-        source: 'YAHOO_FINANCE_1D_CLOSE',
-        timestamp: new Date(Number(latest.timestamp) || now()).toISOString(),
+        price: latest.close,
+        source: 'ALPACA_IEX_1D_CLOSE',
+        timestamp: new Date(latest.timestampMs).toISOString(),
       };
     },
   });
