@@ -2092,3 +2092,63 @@ describe('Alpaca broker order history snapshot', () => {
     assert.equal(snapshot.complete, false);
   });
 });
+
+
+describe('Alpaca Paper IEX latest equity trade', () => {
+  const env = {
+    APCA_API_KEY_ID: 'PKTEST_PAPER_KEY',
+    APCA_API_SECRET_KEY: 'TEST_PAPER_SECRET',
+    APCA_API_BASE_URL: 'https://paper-api.alpaca.markets',
+  };
+
+  it('fetches an authenticated IEX latest trade and returns its source timestamp', async () => {
+    const nowMs = Date.parse('2026-12-02T20:00:00.000Z');
+    let requestUrl = '';
+    let requestHeaders: HeadersInit | undefined;
+    const service = createAlpacaService({
+      env,
+      now: () => nowMs,
+      fetchImpl: async (input, init) => {
+        requestUrl = String(input);
+        requestHeaders = init?.headers;
+        return new Response(JSON.stringify({
+          trade: { p: 202.35, t: new Date(nowMs - 30_000).toISOString() },
+        }), { status: 200 });
+      },
+    });
+    const result = await service.getLatestEquityTrade('aapl');
+    assert.equal(requestUrl, 'https://data.alpaca.markets/v2/stocks/AAPL/trades/latest?feed=iex');
+    assert.equal(new Headers(requestHeaders).get('APCA-API-KEY-ID'), 'PKTEST_PAPER_KEY');
+    assert.equal(new Headers(requestHeaders).get('APCA-API-SECRET-KEY'), 'TEST_PAPER_SECRET');
+    assert.deepEqual(result, {
+      symbol: 'AAPL',
+      price: 202.35,
+      timestamp: new Date(nowMs - 30_000).toISOString(),
+      feed: 'iex',
+    });
+  });
+
+  it('fails closed for stale, future and non-equity market-data requests', async () => {
+    const nowMs = Date.parse('2026-12-02T20:00:00.000Z');
+    for (const trade of [
+      { p: 202, t: new Date(nowMs - 91_000).toISOString() },
+      { p: 202, t: new Date(nowMs + 6_000).toISOString() },
+    ]) {
+      const service = createAlpacaService({
+        env,
+        now: () => nowMs,
+        fetchImpl: async () => new Response(JSON.stringify({ trade }), { status: 200 }),
+      });
+      await assert.rejects(service.getLatestEquityTrade('AAPL'), /fresh Alpaca IEX underlying trade/);
+    }
+
+    const invalidSymbolService = createAlpacaService({
+      env,
+      fetchImpl: async () => { throw new Error('Network must not be called for an option contract.'); },
+    });
+    await assert.rejects(
+      invalidSymbolService.getLatestEquityTrade('AAPL261218C00200000'),
+      /US equity\/ETF symbols only/,
+    );
+  });
+});
