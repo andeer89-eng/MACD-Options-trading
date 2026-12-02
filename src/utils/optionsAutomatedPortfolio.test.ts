@@ -557,6 +557,91 @@ test('an autonomous expiry exit charges the account commission rate', () => {
   assert.match(closed.whyOpenedThesis, /commissions 1\.25/i);
 });
 
+test('an opened position snapshots the account commission rate', () => {
+  const account = { ...initDefaultOptionsPortfolio(2000), commissionPerContract: 1.25 };
+  const testCandles = [
+    { open: 585, high: 589, low: 582, close: 588 },
+    { open: 588, high: 591, low: 584, close: 589.5 },
+    { open: 589.5, high: 594.5, low: 587.5, close: 592 },
+    { open: 592, high: 593.5, low: 589, close: 591.5 },
+    { open: 591.5, high: 593, low: 590, close: 592 },
+  ];
+
+  const { updatedAccount } = runOptionsCycle(
+    account,
+    [{ symbol: 'SPY', currentPrice: 592.0, candles: testCandles }],
+    true
+  );
+
+  assert.ok(updatedAccount.positions.length >= 1, 'Expected a position to open');
+  for (const position of updatedAccount.positions) {
+    assert.equal(position.entryCommissionPerContract, 1.25);
+  }
+});
+
+test('a parked position keeps its entry commission rate when the account rate changes', () => {
+  const base = initDefaultOptionsPortfolio(2000);
+  const parked = {
+    id: 'rate-snapshotted-at-entry',
+    ticker: 'SPY',
+    contract: 'SPY261127P00100000',
+    boughtSold: 'Sold' as const,
+    optionType: 'PUT' as const,
+    strike: 100,
+    entryDate: '2026-11-20',
+    expirationDateStr: '2026-11-27',
+    expirationLabel: 'Friday, November 27, 2026',
+    dteDaysRemaining: 1,
+    contractsCount: 1,
+    entryPremiumPerContract: 2.5,
+    currentPremiumPerContract: 1,
+    totalPremiumCollected: 250,
+    entryCommissionPerContract: 1.25,
+    underlyingPriceAtEntry: 105,
+    underlyingCurrentPrice: 105,
+    strikeDistancePercent: 4.76,
+    delta: -0.12,
+    gamma: 0.001,
+    dailyTheta: 1.5,
+    vega: -0.5,
+    ivRankPercent: 18,
+    unrealizedPnL: 150,
+    unrealizedPnLPercent: 60,
+    profitTargetPercent: 75,
+    status: 'Open' as const,
+    tradingWarzPattern: 'Inside Bar',
+    goldenZoneSupportLevel: 102,
+    setupGrade: 'A+' as const,
+    whyOpenedThesis: 'Entry-rate snapshot fixture',
+  };
+
+  // The account rate is now lower than the one the position was opened at.
+  const { updatedAccount } = runOptionsCycle(
+    { ...base, positions: [parked], maxOpenPositions: 0, commissionPerContract: 0 },
+    [{ symbol: 'SPY', currentPrice: 90 }],
+    true
+  );
+
+  const [closed] = updatedAccount.tradeHistory;
+  assert.ok(closed);
+  // Same expiry math as the account-rate test: the $1.25 entry leg still applies.
+  assert.equal(closed.profitDollars, -751.25);
+  assert.equal(updatedAccount.cash, 1248.75);
+  assert.match(closed.whyOpenedThesis, /commissions 1\.25/i);
+
+  const manuallyClosed = manualCloseOptionsPosition(
+    { ...base, positions: [parked], commissionPerContract: 0 },
+    parked.id,
+    0.1,
+    'Rate changed after entry'
+  );
+  const [manualTrade] = manuallyClosed.tradeHistory;
+  assert.ok(manualTrade);
+  // $250 credit - $10 buy-back - (1 contract x 2 legs x $1.25) = $237.50.
+  assert.equal(manualTrade.profitDollars, 237.5);
+  assert.equal(manualTrade.profitPercent, 95);
+});
+
 test('early take-profit pays both option legs while an expiry pays only the entry leg', () => {
   const base = initDefaultOptionsPortfolio(2000);
   const position = {

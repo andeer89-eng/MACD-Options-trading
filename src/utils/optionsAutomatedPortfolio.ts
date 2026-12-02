@@ -68,6 +68,12 @@ export interface OptionsPosition {
   entryPremiumPerContract: number; // Credit collected per share/unit
   currentPremiumPerContract: number; // Current mark-to-market cost to buy back
   totalPremiumCollected: number; // Total cash credit banked at entry
+  /**
+   * Commission rate snapshotted at entry. A later change of the account rate
+   * prices new positions only; it must not re-tax legs already executed.
+   * Optional because positions synced from the broker carry no local entry.
+   */
+  entryCommissionPerContract?: number;
   underlyingPriceAtEntry: number;
   underlyingCurrentPrice: number;
   strikeDistancePercent: number; // % Out-of-the-money
@@ -666,9 +672,11 @@ export function processOptionsAutonomousCycle(
       // An expiry has a single commissioned leg (the entry); an early take-profit
       // pays the entry leg plus the buy-to-close leg.
       const commissionLegs = isExpired ? 1 : 2;
+      // The entry leg was executed at the rate snapshotted when the position
+      // opened, so a later settings change must not re-price it.
       const commissions = optionsLegCommission(
         pos.contractsCount * commissionLegs,
-        account.commissionPerContract,
+        pos.entryCommissionPerContract ?? account.commissionPerContract,
       );
       const grossPnL = isExpired
         ? Number(expiryPnL.toFixed(2))
@@ -846,6 +854,7 @@ export function processOptionsAutonomousCycle(
           entryPremiumPerContract: entryPrem,
           currentPremiumPerContract: entryPrem,
           totalPremiumCollected: totalCredit,
+          entryCommissionPerContract: resolveOptionsCommissionPerContract(account.commissionPerContract),
           underlyingPriceAtEntry: item.currentPrice,
           underlyingCurrentPrice: item.currentPrice,
           strikeDistancePercent: twAnalysis.strikeDistancePercent,
@@ -919,8 +928,12 @@ export function manualCloseOptionsPosition(
 
   const multiplier = 100;
   const costToClose = buyBackPremium * target.contractsCount * multiplier;
-  // A manual close is a round trip: the entry leg and this buy-to-close leg.
-  const commissions = optionsLegCommission(target.contractsCount * 2, account.commissionPerContract);
+  // A manual close is a round trip: the entry leg and this buy-to-close leg,
+  // both at the rate snapshotted when the position opened.
+  const commissions = optionsLegCommission(
+    target.contractsCount * 2,
+    target.entryCommissionPerContract ?? account.commissionPerContract,
+  );
   const pnl = Number((target.totalPremiumCollected - costToClose - commissions).toFixed(2));
   // Percentages must describe the same money as profitDollars: net of
   // commissions against the premium at risk, exactly as the autonomous exit
