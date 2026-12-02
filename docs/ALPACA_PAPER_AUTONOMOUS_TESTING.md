@@ -59,6 +59,14 @@ Stock and Options share the account-level risk reservations and unified portfoli
 - **Paper Production Release Gate** is a separate nine-domain certification assessment. It may remain PARTIAL/BLOCKED/NOT_CERTIFIED while Paper testing is active because actual rehearsal evidence, data entitlements, lifecycle accounting and independent review may still be outstanding. It must not be used as a reason to avoid running controlled Paper integration tests.
 - A merged PR or passing CI proves deterministic code/fixture behavior. Only actual broker Paper order/fill/reconciliation records prove an operational rehearsal.
 
+## Options market-data provenance
+
+- Option contract metadata and option snapshots are requested through Alpaca's authenticated market-data API. The collector requests the OPRA feed explicitly; an indicative response is retained as indicative and excluded from OPRA calibration.
+- The underlying reference used to compute option moneyness and persist an OPRA session now comes from Alpaca IEX daily bars, not Yahoo Finance. The exact latest valid bar timestamp and source identifier are stored with the session record. This is a daily-close reference, not a synchronized real-time underlying quote; do not use it as an execution price.
+- CBOE's public delayed-quotes chain is a delayed research/analytics source. Yahoo Finance is a fallback only and must be identified as such. Neither source is a substitute for an entitled OPRA NBBO when validating an order or calibrating quote-sensitive execution.
+- OPRA calibration requires fresh, valid OPRA quotes with usable bid/ask sizes and verified snapshot integrity. Indicative-only, stale, incomplete, crossed, or zero-size quotes are not promoted into the calibration set.
+- A CBOE/Yahoo dashboard snapshot is not an exchange-authoritative consolidated feed. It is not evidence of real-time quote entitlement, complete historical OPRA coverage, or executable liquidity.
+
 ## Data and research provenance
 
 Stock daily backtests and optimizations use Alpaca Paper IEX history when the Paper broker is configured. If the Paper account is not configured, the backtest may use Yahoo chart data for exploratory research, but its manifest explicitly marks the source as unverified and the dataset as ineligible for strategy promotion. Incomplete Alpaca history is a hard failure and is not silently replaced with Yahoo.
