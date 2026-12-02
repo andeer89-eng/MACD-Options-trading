@@ -129,7 +129,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<{
   const streamStats = createStreamStats();
 
   app.use(createMarketRouter(marketData));
-  app.use(createOptimizerRouter(marketData));
+  app.use(createOptimizerRouter(marketData, alpaca));
   app.use(createHealthRouter(marketData, { streamStats }));
   app.use(createPythonRouter());
   const streamRouter = createStreamRouter(marketData, {
