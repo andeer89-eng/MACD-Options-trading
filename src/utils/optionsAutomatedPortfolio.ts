@@ -191,6 +191,23 @@ export interface OptionsPortfolioStats {
 
 const STORAGE_KEY = 'rich_sp500_options_portfolio_v1';
 
+/**
+ * Broker commission charged per contract on each execution leg.
+ *
+ * A round trip pays it twice (open + close); a contract held to expiration pays
+ * it once, because exercise/assignment is not a commissioned trade. Without it
+ * the premium-harvesting edge is overstated on exactly the short-DTE trades the
+ * strategy favours, where the credit is small. Commissions are settled against
+ * realized P&L when the position closes.
+ */
+export const OPTIONS_COMMISSION_PER_CONTRACT = 0.65;
+
+export function optionsLegCommission(contracts: number): number {
+  const count = Math.abs(Number(contracts));
+  if (!Number.isFinite(count) || count <= 0) return 0;
+  return Number((count * OPTIONS_COMMISSION_PER_CONTRACT).toFixed(2));
+}
+
 let optionsIdSeq = 0;
 
 function makeUniquePortfolioId(prefix: string): string {
@@ -619,9 +636,14 @@ export function processOptionsAutonomousCycle(
       const expiryPnL = pos.boughtSold === 'Sold'
         ? premiumAtRisk - intrinsicSettlement
         : intrinsicSettlement - premiumAtRisk;
-      const finalPnL = isExpired
+      // An expiry has a single commissioned leg (the entry); an early take-profit
+      // pays the entry leg plus the buy-to-close leg.
+      const commissionLegs = isExpired ? 1 : 2;
+      const commissions = optionsLegCommission(pos.contractsCount * commissionLegs);
+      const grossPnL = isExpired
         ? Number(expiryPnL.toFixed(2))
         : Number(unrealizedPnL.toFixed(2));
+      const finalPnL = Number((grossPnL - commissions).toFixed(2));
       const finalProfitPct = Number(
         ((finalPnL / Math.max(0.01, premiumAtRisk)) * 100).toFixed(1)
       );
@@ -661,8 +683,8 @@ export function processOptionsAutonomousCycle(
         tradingWarzPattern: pos.tradingWarzPattern as any,
         goldenZoneSupportLevel: pos.goldenZoneSupportLevel,
         whyOpenedThesis: isExpired && intrinsicValue > 0
-          ? `${outcomeReason}: ${pos.whyOpenedThesis} Intrinsic settlement $ ${intrinsicSettlement.toFixed(2)}; net P&L ${finalPnL.toFixed(2)} (${finalProfitPct}% of premium at risk). The simulator records the economic settlement but does not create underlying share inventory.`
-          : `${outcomeReason}: ${pos.whyOpenedThesis} Net P&L ${finalPnL.toFixed(2)} (${finalProfitPct}% of premium at risk).`,
+          ? `${outcomeReason}: ${pos.whyOpenedThesis} Intrinsic settlement $ ${intrinsicSettlement.toFixed(2)}; commissions ${commissions.toFixed(2)}; net P&L ${finalPnL.toFixed(2)} (${finalProfitPct}% of premium at risk). The simulator records the economic settlement but does not create underlying share inventory.`
+          : `${outcomeReason}: ${pos.whyOpenedThesis} Commissions ${commissions.toFixed(2)}; net P&L ${finalPnL.toFixed(2)} (${finalProfitPct}% of premium at risk).`,
         session: exitRegime,
       };
 
@@ -686,8 +708,8 @@ export function processOptionsAutonomousCycle(
         realizedPnLPercent: finalProfitPct,
         session: exitRegime,
         reason: isExpired && intrinsicValue > 0
-          ? `${outcomeReason} [${exitRegime}] ${pos.contract}: Intrinsic value $ ${intrinsicValue.toFixed(2)} per share; aggregate intrinsic settlement $ ${intrinsicSettlement.toFixed(2)}. Net expiry P&L $ ${finalPnL.toFixed(2)} (${finalProfitPct}% of premium at risk). Underlying assignment/exercise inventory is not represented by this options-only simulator.`
-          : `${outcomeReason} [${exitRegime}] ${pos.contract}: Net P&L $ ${finalPnL.toFixed(2)} (${finalProfitPct}% of premium at risk).`,
+          ? `${outcomeReason} [${exitRegime}] ${pos.contract}: Intrinsic value $ ${intrinsicValue.toFixed(2)} per share; aggregate intrinsic settlement $ ${intrinsicSettlement.toFixed(2)}. Commissions $ ${commissions.toFixed(2)}. Net expiry P&L $ ${finalPnL.toFixed(2)} (${finalProfitPct}% of premium at risk). Underlying assignment/exercise inventory is not represented by this options-only simulator.`
+          : `${outcomeReason} [${exitRegime}] ${pos.contract}: Commissions $ ${commissions.toFixed(2)}. Net P&L $ ${finalPnL.toFixed(2)} (${finalProfitPct}% of premium at risk).`,
       });
 
       // Ingest into Active Memory
@@ -867,7 +889,9 @@ export function manualCloseOptionsPosition(
 
   const multiplier = 100;
   const costToClose = buyBackPremium * target.contractsCount * multiplier;
-  const pnl = target.totalPremiumCollected - costToClose;
+  // A manual close is a round trip: the entry leg and this buy-to-close leg.
+  const commissions = optionsLegCommission(target.contractsCount * 2);
+  const pnl = Number((target.totalPremiumCollected - costToClose - commissions).toFixed(2));
   const pnlPct = ((target.entryPremiumPerContract - buyBackPremium) / target.entryPremiumPerContract) * 100;
 
   const now = new Date();
@@ -884,7 +908,7 @@ export function manualCloseOptionsPosition(
     premium: buyBackPremium,
     realizedPnL: Number(pnl.toFixed(2)),
     realizedPnLPercent: Number(pnlPct.toFixed(2)),
-    reason: `MANUAL BUY TO CLOSE ${target.contractsCount}x ${target.contract} @ $${buyBackPremium.toFixed(2)}: Banked $${pnl >= 0 ? '+' : ''}$${pnl.toFixed(2)} (${pnlPct.toFixed(1)}%). Reason: ${reason}`,
+    reason: `MANUAL BUY TO CLOSE ${target.contractsCount}x ${target.contract} @ $${buyBackPremium.toFixed(2)}: Banked ${pnl >= 0 ? '+' : '-'}$${Math.abs(pnl).toFixed(2)} after $${commissions.toFixed(2)} commissions (${pnlPct.toFixed(1)}%). Reason: ${reason}`,
   };
 
   const closedRecord: OptionsTradeRecord = {
@@ -907,7 +931,7 @@ export function manualCloseOptionsPosition(
     thetaPerDay: target.dailyTheta,
     tradingWarzPattern: target.tradingWarzPattern as any,
     goldenZoneSupportLevel: target.goldenZoneSupportLevel,
-    whyOpenedThesis: `Manual Exit: ${target.whyOpenedThesis} P&L: $${pnl.toFixed(2)}.`,
+    whyOpenedThesis: `Manual Exit: ${target.whyOpenedThesis} P&L: $${pnl.toFixed(2)} net of $${commissions.toFixed(2)} commissions.`,
   };
 
   const remainingPositions = account.positions.filter((p) => p.id !== positionId);

@@ -9,6 +9,8 @@ import {
   relearnOptionsMemoryFromHistory,
   loadOptionsPortfolio,
   synthesizeOptionsEpisodesFromHistory,
+  optionsLegCommission,
+  OPTIONS_COMMISSION_PER_CONTRACT,
 } from './optionsAutomatedPortfolio.ts';
 
 function runOptionsCycle(
@@ -215,12 +217,13 @@ test('short put expiration realizes premium less intrinsic liability instead of 
   const closed = updatedAccount.tradeHistory[0];
   assert.ok(closed, 'Expected the expired option to be closed');
   assert.equal(closed.outcomeReason, 'Expired ITM / Assigned');
-  assert.equal(closed.profitDollars, -750, '($2.50 credit - $10 intrinsic) * 100 = -$750');
-  assert.equal(closed.profitPercent, -300);
+  assert.equal(closed.profitDollars, -750.65, '($2.50 credit - $10 intrinsic) * 100 = -$750.65 net of the single entry-leg commission');
+  assert.equal(closed.profitPercent, -300.3);
+  assert.match(closed.whyOpenedThesis, /commissions 0\.65/i);
   assert.equal(closed.boughtSold, 'Sold');
   assert.equal(closed.optionType, 'PUT');
-  assert.equal(updatedAccount.totalRealizedIncome, -750);
-  assert.equal(updatedAccount.cash, 1250);
+  assert.equal(updatedAccount.totalRealizedIncome, -750.65);
+  assert.equal(updatedAccount.cash, 1249.35);
   assert.equal(updatedAccount.positions.length, 0);
   assert.equal(updatedAccount.sessionLogs[0].action, 'EXPIRED_ITM_ASSIGNED');
   assert.match(updatedAccount.sessionLogs[0].reason, /underlying assignment\/exercise inventory is not represented/i);
@@ -274,8 +277,8 @@ test('short put expiration OTM retains the premium and is the only expiry classi
   const closed = updatedAccount.tradeHistory[0];
   assert.ok(closed);
   assert.equal(closed.outcomeReason, 'Expired Worthless');
-  assert.equal(closed.profitDollars, 250);
-  assert.equal(closed.profitPercent, 100);
+  assert.equal(closed.profitDollars, 249.35, 'Full $250 credit minus the $0.65 entry-leg commission');
+  assert.equal(closed.profitPercent, 99.7);
   assert.equal(updatedAccount.sessionLogs[0].action, 'EXPIRED_WORTHLESS');
   assert.equal(updatedAccount.activeMemory.episodes[0].outcome, 'WIN');
 });
@@ -324,11 +327,80 @@ test('long put expiration ITM realizes intrinsic value less premium debit', () =
   const closed = updatedAccount.tradeHistory[0];
   assert.ok(closed);
   assert.equal(closed.outcomeReason, 'Expired ITM / Exercised');
-  assert.equal(closed.profitDollars, 750, '($10 intrinsic - $2.50 debit) * 100 = +$750');
-  assert.equal(closed.profitPercent, 300);
+  assert.equal(closed.profitDollars, 749.35, '($10 intrinsic - $2.50 debit) * 100 = +$749.35 after the entry-leg commission');
+  assert.equal(closed.profitPercent, 299.7);
   assert.equal(closed.boughtSold, 'Bought');
   assert.equal(updatedAccount.sessionLogs[0].action, 'EXPIRED_ITM_EXERCISED');
   assert.equal(updatedAccount.activeMemory.episodes[0].outcome, 'WIN');
+});
+
+test('optionsLegCommission charges per contract and tolerates empty or invalid sizing', () => {
+  assert.equal(OPTIONS_COMMISSION_PER_CONTRACT, 0.65);
+  assert.equal(optionsLegCommission(0), 0);
+  assert.equal(optionsLegCommission(1), 0.65);
+  assert.equal(optionsLegCommission(3), 1.95);
+  assert.equal(optionsLegCommission(-2), 1.3, 'Sizing is an absolute count');
+  assert.equal(optionsLegCommission(Number.NaN), 0);
+});
+
+test('early take-profit pays both option legs while an expiry pays only the entry leg', () => {
+  const base = initDefaultOptionsPortfolio(2000);
+  const position = {
+    id: 'early-take-profit-commission',
+    ticker: 'SPY',
+    contract: 'SPY261204P00100000',
+    boughtSold: 'Sold' as const,
+    optionType: 'PUT' as const,
+    strike: 100,
+    entryDate: '2026-11-30',
+    expirationDateStr: '2026-12-04',
+    expirationLabel: 'Friday, December 4, 2026',
+    dteDaysRemaining: 5,
+    contractsCount: 1,
+    entryPremiumPerContract: 2.5,
+    currentPremiumPerContract: 1,
+    totalPremiumCollected: 250,
+    underlyingPriceAtEntry: 105,
+    underlyingCurrentPrice: 105,
+    strikeDistancePercent: 4.76,
+    delta: -0.12,
+    gamma: 0.001,
+    dailyTheta: 1.5,
+    vega: -0.5,
+    ivRankPercent: 18,
+    unrealizedPnL: 150,
+    unrealizedPnLPercent: 60,
+    profitTargetPercent: 75,
+    status: 'Open' as const,
+    tradingWarzPattern: 'Inside Bar',
+    goldenZoneSupportLevel: 102,
+    setupGrade: 'A+' as const,
+    whyOpenedThesis: 'Early take-profit commission fixture',
+  };
+
+  const { updatedAccount } = runOptionsCycle(
+    { ...base, positions: [position], maxOpenPositions: 0 },
+    [{ symbol: 'SPY', currentPrice: 130 }],
+    true
+  );
+
+  const [closed] = updatedAccount.tradeHistory;
+  const [log] = updatedAccount.sessionLogs;
+  assert.ok(closed && log);
+  assert.equal(closed.outcomeReason, 'Early Take-Profit');
+  assert.equal(log.action, 'BUY_TO_CLOSE');
+
+  const roundTripCommission = Number((optionsLegCommission(position.contractsCount) * 2).toFixed(2));
+  assert.equal(roundTripCommission, 1.3);
+
+  // Gross P&L is derived from the fill the simulator actually logged, so the
+  // assertion stays honest even if the pricing model changes.
+  const grossPnL = Number(((position.entryPremiumPerContract - log.premium) * 100).toFixed(2));
+  assert.equal(closed.profitDollars, Number((grossPnL - roundTripCommission).toFixed(2)));
+  assert.equal(closed.profitDollars, 243.7, '$245 gross credit minus $1.30 for the open and close legs');
+  assert.equal(updatedAccount.cash, base.cash + 243.7);
+  assert.equal(updatedAccount.totalRealizedIncome, 243.7);
+  assert.match(log.reason, /Commissions \$ 1\.30/);
 });
 
 test('loadOptionsPortfolio repairs persisted duplicate IDs in localStorage and filters legacy futures records', () => {
