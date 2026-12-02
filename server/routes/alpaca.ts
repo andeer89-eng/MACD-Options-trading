@@ -17,6 +17,7 @@ import { replayStockShadowRun } from '../services/stockBotShadowReplay.ts';
 import { buildBotDecisionCaptureInputs } from '../services/botDecisionCapture.ts';
 import { buildOperationalIncidentSummary } from '../services/operationalIncidentSummary.ts';
 import { evaluatePaperProductionReleaseGate } from '../services/paperProductionReleaseGate.ts';
+import { evaluatePaperRuntimeStatus } from '../services/paperRuntimeStatus.ts';
 import { evaluatePortfolioRisk } from '../../src/utils/portfolioRiskEngine.ts';
 import { compareHikyuuIndicators } from '../services/hikyuuIndicatorParity.ts';
 import type { createFirestorePredictionJournal } from '../services/predictionJournalFirestore.ts';
@@ -784,6 +785,40 @@ export function createAlpacaRouter(
         return;
       }
       handleAlpacaError(res, err);
+    }
+  });
+
+  router.get('/api/alpaca/paper-runtime', async (req: Request, res: Response) => {
+    const ownerId = (req as Request & { alpacaUid?: string }).alpacaUid || '';
+    if (!ownerId) {
+      res.status(401).json({ error: 'Verified Alpaca owner identity is missing.', mode: 'PAPER' });
+      return;
+    }
+    try {
+      const [status, ownerControl] = await Promise.all([
+        alpaca.getStatus(),
+        executionLedger ? executionLedger.getTradingControl(ownerId) : Promise.resolve(null),
+      ]);
+      const runtime = evaluatePaperRuntimeStatus({
+        brokerConfigured: status.configured === true,
+        brokerMode: String(status.mode || 'UNKNOWN'),
+        paperEndpoint: String(status.paperEndpoint || ''),
+        paperViolation: status.paperViolation === true,
+        executionMasterEnabled: botExecutionEnabled,
+        globalKillSwitchEnabled: botKillSwitchEnabled,
+        ownerControl,
+      });
+      res.setHeader('Cache-Control', 'no-store');
+      res.json({
+        ...runtime,
+        assessedAt: new Date().toISOString(),
+        brokerMessage: status.message,
+        ledgerConfigured: Boolean(executionLedger),
+        readOnly: true,
+        brokerSideEffects: false,
+      });
+    } catch (error) {
+      handleAlpacaError(res, error);
     }
   });
 
