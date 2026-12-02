@@ -232,7 +232,7 @@ test('OPRA snapshots router fails closed when Alpaca Paper is unconfigured and l
     createOpraSnapshotsRouter({
       alpaca: {
         getConfig: () => ({ configured: false, message: 'Alpaca credentials missing' }),
-        getHistoricalEquityBars: async () => ({ feed: 'iex' as const, bars: [] }),
+        getLatestEquityTrade: async (symbol: string) => ({ symbol, price: 100, timestamp: new Date().toISOString(), feed: 'iex' as const }),
         getOptionContracts: async () => [],
         getOptionSnapshots: async () => ({ feed: 'opra', fetchedAt: '', snapshots: [] }),
       },
