@@ -276,16 +276,11 @@ test('OPRA snapshots router falls back to indicative when feed omitted and OPRA 
       now: () => nowMs,
       alpaca: {
         getConfig: () => ({ configured: true, message: 'Paper OK' }),
-        getHistoricalEquityBars: async ({ symbol }) => ({
+        getLatestEquityTrade: async (symbol) => ({
+          symbol,
+          price: 200,
+          timestamp: new Date(nowMs - 30_000).toISOString(),
           feed: 'iex' as const,
-          bars: [{
-            timestampMs: Date.parse('2026-11-30T05:00:00.000Z'),
-            open: 199,
-            high: 201,
-            low: 198,
-            close: 200,
-            volume: 1_000_000,
-          }],
         }),
         getOptionContracts: async ({ underlying, type }) =>
           type === 'put'
