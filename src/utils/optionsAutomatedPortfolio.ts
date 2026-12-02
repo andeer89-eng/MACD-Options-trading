@@ -149,6 +149,8 @@ export interface OptionsActiveMemoryState {
   lastUpdated: string;
 }
 
+export type OptionsBotStrategyMode = 'SELL_PUT' | 'BUY_LONG' | 'BOTH';
+
 export interface OptionsPortfolioAccount {
   startingBalance: number;
   cash: number;
@@ -166,6 +168,8 @@ export interface OptionsPortfolioAccount {
   profitTakePercent: number; // 60% to 90%
   minDte: number; // 4 to 14 days
   maxOpenPositions: number; // default 2
+  /** Strategy mode: Short Put income ('SELL_PUT'), Long Call/Put trend ('BUY_LONG'), or both ('BOTH'). */
+  optionStrategyMode?: OptionsBotStrategyMode;
   /** Broker commission per contract per execution leg; defaults to 0.65. */
   commissionPerContract?: number;
   tradingWarzStrictFilter: boolean;
@@ -406,6 +410,7 @@ export function initDefaultOptionsPortfolio(startingCapital: number = 2000): Opt
     profitTakePercent: 75.0,
     minDte: 5,
     maxOpenPositions: 2,
+    optionStrategyMode: 'BOTH',
     commissionPerContract: OPTIONS_COMMISSION_PER_CONTRACT,
     tradingWarzStrictFilter: true,
     lastUpdated: new Date().toISOString(),

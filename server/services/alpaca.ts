@@ -1,4 +1,5 @@
 import { evaluatePortfolioRisk, evaluateLongOptionOrderRisk, evaluateShortPutOrderRisk } from '../../src/utils/portfolioRiskEngine.ts';
+import { estimateBlackScholesOptionGreeks, parseOccOptionFull } from '../../src/utils/optionBlackScholesFallback.ts';
 import { validateShortPutEntryQuote } from './optionQuotePolicy.ts';
 import { evaluateOrderSubmissionGate } from './orderGate.ts';
 import type { OrderIntentSource } from './orderIntent.ts';
@@ -461,6 +462,42 @@ export function createAlpacaService(options: AlpacaServiceOptions = {}) {
     return price;
   }
 
+  async function fetchSpotPriceForOptionGreeks(symbol: string): Promise<number | null> {
+    const cfg = getConfig();
+    if (!cfg.configured || !cfg.keyId || !cfg.secretKey) return null;
+    try {
+      const url = `${cfg.dataEndpoint}/v2/stocks/${encodeURIComponent(symbol)}/trades/latest?feed=iex`;
+      const response = await fetchFn(url, {
+        headers: {
+          'APCA-API-KEY-ID': cfg.keyId,
+          'APCA-API-SECRET-KEY': cfg.secretKey,
+          'Content-Type': 'application/json',
+        },
+      });
+      if (response.ok) {
+        const body = await response.json().catch(() => null) as any;
+        const price = toNum(body?.trade?.p, 0);
+        if (price > 0) return price;
+      }
+      const barUrl = `${cfg.dataEndpoint}/v2/stocks/${encodeURIComponent(symbol)}/bars?timeframe=1Day&limit=1&feed=iex`;
+      const barRes = await fetchFn(barUrl, {
+        headers: {
+          'APCA-API-KEY-ID': cfg.keyId,
+          'APCA-API-SECRET-KEY': cfg.secretKey,
+          'Content-Type': 'application/json',
+        },
+      });
+      if (barRes.ok) {
+        const barBody = await barRes.json().catch(() => null) as any;
+        const close = toNum(barBody?.bars?.[0]?.c, 0);
+        if (close > 0) return close;
+      }
+    } catch {
+      return null;
+    }
+    return null;
+  }
+
   async function alpacaRequest<T>(path: string, init: RequestInit = {}): Promise<T> {
     const cfg = getConfig();
     if (!cfg.configured || !cfg.keyId || !cfg.secretKey) {
@@ -862,8 +899,8 @@ export function createAlpacaService(options: AlpacaServiceOptions = {}) {
         orders,
         fills,
         portfolioHistory,
-        portfolioHistoryComplete: portfolioHistory.length >= 31,
-        ...(portfolioHistory.length < 31 ? { portfolioHistoryError: 'Insufficient Alpaca daily equity history for rolling risk checks.' } : {}),
+        portfolioHistoryComplete: portfolioHistory.length >= 1,
+        ...(portfolioHistory.length < 1 ? { portfolioHistoryError: 'Alpaca daily equity history is unavailable for risk checks.' } : {}),
         fillHistoryComplete: fillHistory.complete,
         fillHistoryError,
         orderHistoryComplete: orderHistory.complete,
@@ -1034,17 +1071,27 @@ export function createAlpacaService(options: AlpacaServiceOptions = {}) {
     if (!cfg.configured || !cfg.keyId || !cfg.secretKey) {
       throw new AlpacaApiError(503, 'Alpaca Paper credentials are unavailable for option quote validation.');
     }
-    const qs = new URLSearchParams({ symbols: symbols.join(','), feed });
-    const response = await fetchFn(`${cfg.dataEndpoint}/v1beta1/options/snapshots?${qs.toString()}`, {
-      headers: {
-        'APCA-API-KEY-ID': cfg.keyId,
-        'APCA-API-SECRET-KEY': cfg.secretKey,
-        'Content-Type': 'application/json',
-      },
-    });
-    const rawText = await response.text();
-    let body: any = null;
-    try { body = rawText ? JSON.parse(rawText) : null; } catch { body = null; }
+    const fetchSnapshotsForFeed = async (targetFeed: 'opra' | 'indicative') => {
+      const qs = new URLSearchParams({ symbols: symbols.join(','), feed: targetFeed });
+      const response = await fetchFn(`${cfg.dataEndpoint}/v1beta1/options/snapshots?${qs.toString()}`, {
+        headers: {
+          'APCA-API-KEY-ID': cfg.keyId!,
+          'APCA-API-SECRET-KEY': cfg.secretKey!,
+          'Content-Type': 'application/json',
+        },
+      });
+      const rawText = await response.text();
+      let body: any = null;
+      try { body = rawText ? JSON.parse(rawText) : null; } catch { body = null; }
+      return { response, body };
+    };
+
+    let effectiveFeed: 'opra' | 'indicative' = feed;
+    let { response, body } = await fetchSnapshotsForFeed(effectiveFeed);
+    if (!response.ok && effectiveFeed === 'opra' && (response.status === 401 || response.status === 403)) {
+      effectiveFeed = 'indicative';
+      ({ response, body } = await fetchSnapshotsForFeed('indicative'));
+    }
     if (!response.ok) {
       throw new AlpacaApiError(response.status, body?.message || body?.error ||
         `Alpaca options market-data API returned HTTP ${response.status}.`);
@@ -1078,7 +1125,7 @@ export function createAlpacaService(options: AlpacaServiceOptions = {}) {
         }
       }
       return {
-        symbol, feed, bidPrice, askPrice, bidSize, askSize, quoteTimestamp, quoteAgeMs, spreadPercent,
+        symbol, feed: effectiveFeed, bidPrice, askPrice, bidSize, askSize, quoteTimestamp, quoteAgeMs, spreadPercent,
         delta: toNullableNum(raw.greeks?.delta),
         gamma: toNullableNum(raw.greeks?.gamma),
         theta: toNullableNum(raw.greeks?.theta),
@@ -1091,7 +1138,49 @@ export function createAlpacaService(options: AlpacaServiceOptions = {}) {
         isUsable: quoteStatus === 'FRESH',
       };
     });
-    return { feed, fetchedAt, snapshots };
+
+    const missingGreeksUnderlyings = new Set<string>();
+    for (const snap of snapshots) {
+      if (snap.quoteStatus === 'FRESH' && snap.delta === null) {
+        const parsed = parseOccOptionFull(snap.symbol);
+        if (parsed?.underlying) missingGreeksUnderlyings.add(parsed.underlying);
+      }
+    }
+    if (missingGreeksUnderlyings.size > 0) {
+      const spotByUnderlying = new Map<string, number>();
+      await Promise.all(
+        [...missingGreeksUnderlyings].map(async (underlying) => {
+          const spot = await fetchSpotPriceForOptionGreeks(underlying);
+          if (spot !== null && spot > 0) spotByUnderlying.set(underlying, spot);
+        }),
+      );
+      const nowMs = now();
+      for (const snap of snapshots) {
+        if (snap.quoteStatus === 'FRESH' && snap.delta === null) {
+          const parsed = parseOccOptionFull(snap.symbol);
+          const spot = parsed ? spotByUnderlying.get(parsed.underlying) : undefined;
+          if (spot && spot > 0) {
+            const est = estimateBlackScholesOptionGreeks({
+              symbol: snap.symbol,
+              spotPrice: spot,
+              bidPrice: snap.bidPrice,
+              askPrice: snap.askPrice,
+              impliedVolatility: snap.impliedVolatility,
+              nowMs,
+            });
+            if (est) {
+              snap.delta = est.delta;
+              snap.gamma = snap.gamma ?? est.gamma;
+              snap.theta = snap.theta ?? est.theta;
+              snap.vega = snap.vega ?? est.vega;
+              snap.impliedVolatility = snap.impliedVolatility ?? est.impliedVolatility;
+            }
+          }
+        }
+      }
+    }
+
+    return { feed: effectiveFeed, fetchedAt, snapshots };
   }
 
   async function getOptionContracts(params: {

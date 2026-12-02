@@ -553,3 +553,55 @@ test('option snapshots reject invalid symbols and batches larger than 100 before
   );
   assert.equal(requests, 0);
 });
+
+test('option snapshots auto-fallback from OPRA 403 to indicative and estimate Black-Scholes Greeks when missing', async () => {
+  const now = Date.parse('2026-11-28T12:00:00.000Z');
+  const seenUrls: string[] = [];
+  const service = createAlpacaService({
+    env,
+    now: () => now,
+    fetchImpl: async (input) => {
+      const url = String(input);
+      seenUrls.push(url);
+      if (url.includes('/v1beta1/options/snapshots') && url.includes('feed=opra')) {
+        return new Response(JSON.stringify({ message: 'OPRA subscription required' }), { status: 403 });
+      }
+      if (url.includes('/v1beta1/options/snapshots') && url.includes('feed=indicative')) {
+        return new Response(JSON.stringify({
+          snapshots: {
+            AAPL261218P00150000: {
+              latestQuote: { bp: 3.1, ap: 3.3, bs: 5, as: 6, t: '2026-11-28T11:59:50.000Z' },
+              latestTrade: { p: 3.2, s: 2, t: '2026-11-28T11:59:45.000Z' },
+              greeks: null,
+              impliedVolatility: null,
+            },
+          },
+        }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      }
+      if (url.includes('/v2/stocks/AAPL/trades/latest')) {
+        return new Response(JSON.stringify({ trade: { p: 162, t: '2026-11-28T11:59:50.000Z' } }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return new Response(JSON.stringify({ message: 'unexpected URL ' + url }), { status: 404 });
+    },
+  });
+
+  const result = await service.getOptionSnapshots({ symbols: ['AAPL261218P00150000'], feed: 'opra' });
+  assert.equal(result.feed, 'indicative');
+  assert.equal(result.snapshots.length, 1);
+  const snap = result.snapshots[0];
+  assert.equal(snap.feed, 'indicative');
+  assert.equal(snap.quoteStatus, 'FRESH');
+  assert.equal(snap.isUsable, true);
+  assert.ok(snap.delta !== null && snap.delta < 0 && snap.delta > -1, `Expected negative put delta, got ${snap.delta}`);
+  assert.ok(snap.gamma !== null && snap.gamma > 0);
+  assert.ok(snap.theta !== null && Number.isFinite(snap.theta));
+  assert.ok(snap.vega !== null && snap.vega > 0);
+  assert.ok(snap.impliedVolatility !== null && snap.impliedVolatility > 0);
+  assert.ok(seenUrls.some((u) => u.includes('feed=opra')));
+  assert.ok(seenUrls.some((u) => u.includes('feed=indicative')));
+  assert.ok(seenUrls.some((u) => u.includes('/v2/stocks/AAPL/trades/latest')));
+});
+

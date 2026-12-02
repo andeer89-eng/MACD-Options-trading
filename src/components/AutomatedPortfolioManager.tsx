@@ -101,6 +101,8 @@ import {
   loadShadowSignals,
   saveShadowSignals,
 } from '../utils/entryMarketContext';
+import { TradingControlBar } from './TradingControlBar';
+import { ManualOrderTicket } from './ManualOrderTicket';
 
 interface AutomatedPortfolioManagerProps {
   onSelectSymbolForChart: (sym: string) => void;
@@ -999,6 +1001,18 @@ export const AutomatedPortfolioManager: React.FC<AutomatedPortfolioManagerProps>
           </div>
         )}
       </div>
+
+      {/* Server Execution Gate & Manual Order Ticket */}
+      <TradingControlBar highlightBot="STOCK" isAlpacaConnected={isAlpacaConnected} />
+      <ManualOrderTicket
+        defaultAssetType="STOCK"
+        isAlpacaConnected={isAlpacaConnected}
+        accountEquity={overview?.account?.equity ?? 0}
+        buyingPower={overview?.account?.buying_power ?? 0}
+        optionsBuyingPower={overview?.account?.options_buying_power ?? 0}
+        optionsApprovedLevel={overview?.account?.options_approved_level ?? 0}
+        submitOrder={submitOrder}
+      />
 
       {/* VIEW SELECTOR: Active Positions & Orders vs Active Memory & Auto-Learning Brain */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-zinc-900/90 border border-zinc-800 p-2 rounded-2xl shadow-md">

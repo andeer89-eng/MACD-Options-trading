@@ -912,6 +912,15 @@ export function createAlpacaRouter(
         return;
       }
 
+      const brokerStatus = await alpaca.getStatus();
+      if (!brokerStatus.configured) {
+        res.status(503).json({
+          error: brokerStatus.message || 'Alpaca Paper credentials are not configured.',
+          mode: 'PAPER',
+        });
+        return;
+      }
+
       const rawOrder = req.body || {};
       const ownerId = (req as Request & { alpacaUid?: string }).alpacaUid || '';
       // The kill switch is a trading halt for every order source, not a
@@ -1139,7 +1148,7 @@ export function createAlpacaRouter(
     });
     if (optionViolation) {
       res.status(403).json({
-        error: 'The autonomous options bot currently supports cash-secured short-put entries only. Unsupported option order was blocked.',
+        error: 'The autonomous options bot supports long calls/puts and cash-secured short puts only; naked short calls remain blocked.',
         code: optionViolation,
         mode: 'PAPER',
       });

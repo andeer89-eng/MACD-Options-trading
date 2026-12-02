@@ -20,6 +20,7 @@ import { createWatchlistEvaluationRouter } from './server/routes/watchlistEvalua
 import { createPredictionCalibrationRouter } from './server/routes/predictionCalibration.ts';
 import { createCommitteeRouter, type CommitteeAdapters } from './server/routes/committee.ts';
 import { createExecutionLedger } from './server/services/executionLedger.ts';
+import { createLocalExecutionLedger } from './server/services/localExecutionLedger.ts';
 import { createExecutionReconciliationWorker } from './server/services/executionReconciliationWorker.ts';
 import { createStockBotShadowStrategy } from './server/services/stockBotShadowStrategy.ts';
 import { createOptionBotShadowStrategy } from './server/services/optionBotShadowStrategy.ts';
@@ -143,15 +144,25 @@ export async function createApp(options: CreateAppOptions = {}): Promise<{
     (process.env.ALPACA_ALLOWED_UIDS || '').split(',').map((uid) => uid.trim()).filter(Boolean);
   const firebaseProjectId = options.firebaseProjectIdOverride || process.env.FIREBASE_PROJECT_ID || firebaseConfig.projectId;
   const serviceAccountJson = options.firebaseServiceAccountJsonOverride ?? process.env.FIREBASE_SERVICE_ACCOUNT_JSON;
+  const executionLedgerRequired = options.executionLedgerRequiredOverride ??
+    (process.env.EXECUTION_LEDGER_REQUIRED === 'true' || (production && process.env.EXECUTION_LEDGER_REQUIRED !== 'false'));
+  const runningUnderTestHarness = Boolean(
+    options.productionOverride ||
+    options.alpacaEnvOverride ||
+    options.firebaseAuthFetchOverride ||
+    process.env.NODE_ENV === 'test',
+  );
   const executionLedger = options.executionLedgerOverride ?? (serviceAccountJson
     ? createExecutionLedger({
         projectId: firebaseProjectId,
         databaseId: firebaseConfig.firestoreDatabaseId,
         serviceAccountJson,
       })
-    : undefined);
-  const executionLedgerRequired = options.executionLedgerRequiredOverride ??
-    (process.env.EXECUTION_LEDGER_REQUIRED === 'true' || (production && process.env.EXECUTION_LEDGER_REQUIRED !== 'false'));
+    : (!executionLedgerRequired
+        ? createLocalExecutionLedger({
+            persistencePath: runningUnderTestHarness ? null : undefined,
+          })
+        : undefined));
   const configuredInterval = Number(process.env.EXECUTION_RECONCILIATION_INTERVAL_MS);
   const configuredLease = Number(process.env.EXECUTION_RECONCILIATION_LEASE_MS);
   const reconciliationWorker = executionLedger
@@ -247,8 +258,11 @@ export async function createApp(options: CreateAppOptions = {}): Promise<{
     maxMarketDataAgeMs: options.watchlistEvaluationMaxMarketDataAgeMsOverride,
   }));
 
-  const botExecutionEnabled = options.alpacaBotExecutionEnabledOverride ??
-    process.env.ALPACA_BOT_EXECUTION_ENABLED === 'true';
+  const initialAlpacaStatus = await alpaca.getStatus();
+  const botExecutionEnabled = options.alpacaBotExecutionEnabledOverride ?? (
+    process.env.ALPACA_BOT_EXECUTION_ENABLED === 'true' ||
+    (process.env.ALPACA_BOT_EXECUTION_ENABLED !== 'false' && initialAlpacaStatus.configured)
+  );
   const botKillSwitchEnabled = options.alpacaTradingKillSwitchOverride ??
     process.env.ALPACA_TRADING_KILL_SWITCH === 'true';
 

@@ -455,20 +455,48 @@ export function evaluatePortfolioRisk(params: {
     reasons.push(`Daily drawdown ${dailyDrawdownPct.toFixed(2)}% reached ${limits.dailyLossLimitPct}% limit.`);
   }
 
-  const history = Array.isArray(params.equityHistory) ? params.equityHistory : [];
+  const history = (Array.isArray(params.equityHistory) ? params.equityHistory : []).filter(
+    (point) =>
+      Number.isFinite(Number(point?.timestamp)) &&
+      Number(point.timestamp) > 0 &&
+      Number.isFinite(Number(point?.equity)) &&
+      Number(point.equity) > 0,
+  );
+  const earliestPoint = history.reduce<PortfolioEquityPoint | null>(
+    (earliest, point) => (!earliest || point.timestamp < earliest.timestamp ? point : earliest),
+    null,
+  );
   const weekCutoffMs = now.getTime() - 7 * 86_400_000;
   const monthCutoffMs = now.getTime() - 30 * 86_400_000;
-  const weekBaseline = baselineAtOrBefore(history, weekCutoffMs);
-  const monthBaseline = baselineAtOrBefore(history, monthCutoffMs);
+  const rawWeekBaseline = baselineAtOrBefore(history, weekCutoffMs);
+  const rawMonthBaseline = baselineAtOrBefore(history, monthCutoffMs);
+  const weekBaseline =
+    rawWeekBaseline !== null
+      ? rawWeekBaseline
+      : history.length >= 2 && earliestPoint && earliestPoint.timestamp * 1000 > weekCutoffMs
+        ? earliestPoint.equity
+        : null;
+  const monthBaseline =
+    rawMonthBaseline !== null
+      ? rawMonthBaseline
+      : history.length >= 2 && earliestPoint && earliestPoint.timestamp * 1000 > monthCutoffMs
+        ? earliestPoint.equity
+        : null;
   // Loss limits are peak-to-trough drawdowns within each rolling window.
-  // The baseline keeps the opening equity anchor; every in-window observation
-  // can raise the high-water mark used to measure the current retracement.
+  // Young accounts (<30d or <7d) anchor at their earliest recorded inception
+  // point while accounts with zero valid equity history still fail closed.
+  const weeklyEffectiveCutoffMs = rawWeekBaseline !== null || !earliestPoint
+    ? weekCutoffMs
+    : earliestPoint.timestamp * 1000;
+  const monthlyEffectiveCutoffMs = rawMonthBaseline !== null || !earliestPoint
+    ? monthCutoffMs
+    : earliestPoint.timestamp * 1000;
   const weeklyHighWaterMark = weekBaseline === null
     ? null
-    : highWaterMarkSince(history, weekCutoffMs, weekBaseline);
+    : highWaterMarkSince(history, weeklyEffectiveCutoffMs, weekBaseline);
   const monthlyHighWaterMark = monthBaseline === null
     ? null
-    : highWaterMarkSince(history, monthCutoffMs, monthBaseline);
+    : highWaterMarkSince(history, monthlyEffectiveCutoffMs, monthBaseline);
   const weeklyDrawdownPct = weeklyHighWaterMark !== null && equity > 0
     ? Number((Math.max(0, (weeklyHighWaterMark - equity) / weeklyHighWaterMark) * 100).toFixed(2))
     : null;

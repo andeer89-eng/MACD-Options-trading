@@ -83,6 +83,34 @@ describe('portfolioRiskEngine', () => {
     assert.ok(report.reasons.some((reason) => reason.includes('Weekly equity baseline unavailable')));
   });
 
+  it('uses inception equity baseline for young accounts (<30d and <7d) and still enforces HWM drawdowns', () => {
+    const nineDayHistory: PortfolioEquityPoint[] = Array.from({ length: 9 }, (_, index) => ({
+      timestamp: Math.floor((now.getTime() - (8 - index) * 86_400_000) / 1000),
+      equity: 10_000 + index * 20,
+    }));
+    const youngOk = evaluatePortfolioRisk(baseParams({
+      account: { ...baseParams().account!, equity: 10_160 },
+      equityHistory: nineDayHistory,
+    }));
+    assert.equal(youngOk.allowNewEntries, true);
+    assert.equal(youngOk.status, 'OK');
+    assert.equal(youngOk.weeklyDrawdownPct, 0);
+    assert.equal(youngOk.monthlyDrawdownPct, 0);
+
+    const threeDayWithDrawdown: PortfolioEquityPoint[] = [
+      { timestamp: Math.floor((now.getTime() - 2 * 86_400_000) / 1000), equity: 10_000 },
+      { timestamp: Math.floor((now.getTime() - 1 * 86_400_000) / 1000), equity: 11_000 },
+      { timestamp: Math.floor(now.getTime() / 1000), equity: 10_300 },
+    ];
+    const youngBreach = evaluatePortfolioRisk(baseParams({
+      account: { ...baseParams().account!, equity: 10_300 },
+      equityHistory: threeDayWithDrawdown,
+    }));
+    assert.equal(youngBreach.allowNewEntries, false);
+    assert.equal(youngBreach.status, 'HALTED');
+    assert.ok((youngBreach.weeklyDrawdownPct ?? 0) >= 5);
+  });
+
   it('caps short-put collateral at 50% of equity, including pending short puts', () => {
     const report = evaluatePortfolioRisk(baseParams({
       positions: [{
