@@ -25,12 +25,12 @@ export interface OpraSnapshotsRouterOptions {
       symbols: string[];
       feed?: 'opra' | 'indicative';
     }) => Promise<{ feed: 'opra' | 'indicative'; fetchedAt: string; snapshots: any[] }>;
-    getHistoricalEquityBars: (params: {
+    getLatestEquityTrade: (symbol: string) => Promise<{
       symbol: string;
-      start: string;
-      end: string;
-      limit?: number;
-    }) => Promise<{ bars: Array<{ timestampMs: number; close: number }>; feed: 'iex' }>;
+      price: number;
+      timestamp: string;
+      feed: 'iex';
+    }>;
   };
   marketData: MarketDataService;
   store: OpraSnapshotStore;
@@ -54,42 +54,22 @@ export function createAlpacaIexUnderlyingSpotProvider(
   now: () => number = Date.now,
 ) {
   return async (symbol: string) => {
-    // Keep the underlying reference on the same authenticated Alpaca market-data
-    // boundary as the option snapshots. Yahoo fallback would silently mix feeds
-    // and could distort moneyness, DTE calibration and Greeks.
-    // The daily-bars adapter rejects the current New York calendar day. Setting
-    // end to 00:00 UTC on the current NY date includes yesterday's completed bar
-    // while remaining in the previous NY calendar day (also across DST changes).
-    const nowMs = now();
-    const nyParts = new Intl.DateTimeFormat('en-US', {
-      timeZone: 'America/New_York',
-      year: 'numeric',
-      month: '2-digit',
-      day: '2-digit',
-    }).formatToParts(nowMs);
-    const nyPart = (type: string) => Number(nyParts.find((part) => part.type === type)?.value);
-    const nyYear = nyPart('year');
-    const nyMonth = nyPart('month');
-    const nyDay = nyPart('day');
-    if (![nyYear, nyMonth, nyDay].every(Number.isInteger) ||
-        nyYear < 1970 || nyMonth < 1 || nyMonth > 12 || nyDay < 1 || nyDay > 31) {
-      throw new Error('Unable to resolve the current New York trading date for Alpaca IEX underlying marks.');
-    }
-    const endMs = Date.UTC(nyYear, nyMonth - 1, nyDay);
-    const start = new Date(endMs - 10 * 86_400_000).toISOString();
-    const end = new Date(endMs).toISOString();
-    const result = await alpaca.getHistoricalEquityBars({ symbol, start, end, limit: 20 });
-    const latest = [...(result.bars || [])]
-      .filter((bar) => Number.isFinite(bar.timestampMs) && Number.isFinite(bar.close) && bar.close > 0)
-      .sort((a, b) => b.timestampMs - a.timestampMs)[0];
-    if (!latest) {
-      throw new Error(`Alpaca IEX returned no valid underlying reference price for ${symbol}.`);
+    // Use the same authenticated IEX trade stream as the execution risk gate.
+    // A previous daily close is not a current underlying spot for an OPRA
+    // snapshot and can misstate moneyness, Greeks and calibration eligibility.
+    const trade = await alpaca.getLatestEquityTrade(symbol);
+    const price = Number(trade.price);
+    const timestamp = Date.parse(String(trade.timestamp || ''));
+    const ageMs = now() - timestamp;
+    if (trade.feed !== 'iex' || !Number.isFinite(price) || price <= 0 ||
+        !Number.isFinite(timestamp) || ageMs < -5_000 || ageMs > 90_000) {
+      throw new Error(`Alpaca IEX underlying trade is missing, invalid or stale for ${symbol}.`);
     }
     return {
-      symbol,
-      price: latest.close,
-      source: 'ALPACA_IEX_1D_CLOSE',
-      timestamp: new Date(latest.timestampMs).toISOString(),
+      symbol: String(trade.symbol || symbol).trim().toUpperCase(),
+      price,
+      source: 'ALPACA_IEX_LATEST_TRADE',
+      timestamp: new Date(timestamp).toISOString(),
     };
   };
 }
