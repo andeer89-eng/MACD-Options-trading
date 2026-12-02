@@ -1,5 +1,6 @@
 export interface PaperRuntimeInput {
   brokerConfigured: boolean;
+  brokerVerified: boolean;
   brokerMode: string;
   paperEndpoint: string;
   paperViolation: boolean;
@@ -17,6 +18,7 @@ export interface PaperRuntimeStatus {
   mode: 'PAPER';
   paperOnly: boolean;
   brokerConfigured: boolean;
+  brokerVerified: boolean;
   executionMasterEnabled: boolean;
   globalKillSwitchEnabled: boolean;
   ownerControlAvailable: boolean;
@@ -25,7 +27,7 @@ export interface PaperRuntimeStatus {
   ownerKillSwitchEnabled: boolean;
   stockOrderRoutingEnabled: boolean;
   optionOrderRoutingEnabled: boolean;
-  status: 'PAPER_UNCONFIGURED' | 'PAPER_SAFETY_BLOCKED' | 'PAPER_MASTER_DISABLED' | 'PAPER_BOTS_DISARMED' | 'PAPER_READY';
+  status: 'PAPER_UNCONFIGURED' | 'PAPER_BROKER_UNVERIFIED' | 'PAPER_SAFETY_BLOCKED' | 'PAPER_MASTER_DISABLED' | 'PAPER_BOTS_DISARMED' | 'PAPER_READY';
   cycleScheduler: 'BROWSER_AUTOPILOT_REQUIRES_RESUME';
 }
 
@@ -42,7 +44,7 @@ export function evaluatePaperRuntimeStatus(input: PaperRuntimeInput): PaperRunti
   const ownerOptionBotArmed = ownerControlAvailable && owner?.optionBotEnabled === true;
   const ownerKillSwitchEnabled = owner?.killSwitchEnabled === true;
   const globalBlocked = input.globalKillSwitchEnabled;
-  const sharedOrderGate = input.brokerConfigured && paperOnly &&
+  const sharedOrderGate = input.brokerConfigured && input.brokerVerified && paperOnly &&
     input.executionMasterEnabled && !globalBlocked &&
     ownerControlAvailable && !ownerKillSwitchEnabled;
 
@@ -53,7 +55,9 @@ export function evaluatePaperRuntimeStatus(input: PaperRuntimeInput): PaperRunti
     ? 'PAPER_SAFETY_BLOCKED'
     : !input.brokerConfigured
       ? 'PAPER_UNCONFIGURED'
-      : globalBlocked || ownerKillSwitchEnabled
+      : !input.brokerVerified
+        ? 'PAPER_BROKER_UNVERIFIED'
+        : globalBlocked || ownerKillSwitchEnabled
         ? 'PAPER_SAFETY_BLOCKED'
         : !input.executionMasterEnabled
           ? 'PAPER_MASTER_DISABLED'
@@ -65,6 +69,7 @@ export function evaluatePaperRuntimeStatus(input: PaperRuntimeInput): PaperRunti
     mode: 'PAPER',
     paperOnly,
     brokerConfigured: input.brokerConfigured,
+    brokerVerified: input.brokerVerified,
     executionMasterEnabled: input.executionMasterEnabled,
     globalKillSwitchEnabled: globalBlocked,
     ownerControlAvailable,
