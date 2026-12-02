@@ -9,6 +9,12 @@ import {
   relearnOptionsMemoryFromHistory,
   loadOptionsPortfolio,
   synthesizeOptionsEpisodesFromHistory,
+  optionsLegCommission,
+  OPTIONS_COMMISSION_PER_CONTRACT,
+  OPTIONS_COMMISSION_PER_CONTRACT_MAX,
+  resolveOptionsCommissionPerContract,
+  resetOptionsPortfolio,
+  saveOptionsPortfolio,
 } from './optionsAutomatedPortfolio.ts';
 
 function runOptionsCycle(
@@ -97,6 +103,63 @@ test('manualCloseOptionsPosition closes an option, updates realized income, and 
   const csv = exportOptionsLogsToCSV(relearned);
   assert.ok(csv.includes('Date,Ticker,Session,Bought/Sold,Contract,Expiration'));
   assert.ok(csv.includes(targetPos.contract));
+});
+
+test('manual close reports percentages net of commissions, so they match the dollars', () => {
+  const base = initDefaultOptionsPortfolio(2000);
+  const position = {
+    id: 'manual-close-net-percent',
+    ticker: 'SPY',
+    contract: 'SPY261204P00100000',
+    boughtSold: 'Sold' as const,
+    optionType: 'PUT' as const,
+    strike: 100,
+    entryDate: '2026-11-30',
+    expirationDateStr: '2026-12-04',
+    expirationLabel: 'Friday, December 4, 2026',
+    dteDaysRemaining: 3,
+    contractsCount: 2,
+    entryPremiumPerContract: 2.5,
+    currentPremiumPerContract: 1,
+    totalPremiumCollected: 500,
+    underlyingPriceAtEntry: 105,
+    underlyingCurrentPrice: 105,
+    strikeDistancePercent: 4.76,
+    delta: -0.12,
+    gamma: 0.001,
+    dailyTheta: 1.5,
+    vega: -0.5,
+    ivRankPercent: 18,
+    unrealizedPnL: 300,
+    unrealizedPnLPercent: 60,
+    profitTargetPercent: 75,
+    status: 'Open' as const,
+    tradingWarzPattern: 'Inside Bar',
+    goldenZoneSupportLevel: 102,
+    setupGrade: 'A+' as const,
+    whyOpenedThesis: 'Manual close net percent fixture',
+  };
+
+  const updated = manualCloseOptionsPosition(
+    { ...base, positions: [position] },
+    position.id,
+    0.1,
+    'Roll down test'
+  );
+
+  const [trade] = updated.tradeHistory;
+  const [log] = updated.sessionLogs;
+  assert.ok(trade && log);
+
+  // 2 contracts: $500 collected - $20 buy-back - $2.60 commissions ($0.65 x 2 legs x 2 contracts).
+  assert.equal(trade.profitDollars, 477.4);
+  assert.equal(trade.profitPercent, 95.5, '477.40 / 500 premium at risk = 95.48%, not the 96% gross capture');
+  assert.equal(log.realizedPnLPercent, 95.48);
+  assert.match(log.reason, /Banked \+\$477\.40 after \$2\.60 commissions \(95\.5%\)/);
+  assert.equal(trade.outcomeReason, 'Early Take-Profit');
+  assert.equal(updated.positions.length, 0);
+  assert.equal(updated.cash, 2477.4);
+  assert.equal(updated.totalRealizedIncome, 477.4);
 });
 
 test('processOptionsAutonomousCycle does not mutate input account arrays and issues unique IDs on same-tick multi-exit', () => {
@@ -215,12 +278,13 @@ test('short put expiration realizes premium less intrinsic liability instead of 
   const closed = updatedAccount.tradeHistory[0];
   assert.ok(closed, 'Expected the expired option to be closed');
   assert.equal(closed.outcomeReason, 'Expired ITM / Assigned');
-  assert.equal(closed.profitDollars, -750, '($2.50 credit - $10 intrinsic) * 100 = -$750');
-  assert.equal(closed.profitPercent, -300);
+  assert.equal(closed.profitDollars, -750.65, '($2.50 credit - $10 intrinsic) * 100 = -$750.65 net of the single entry-leg commission');
+  assert.equal(closed.profitPercent, -300.3);
+  assert.match(closed.whyOpenedThesis, /commissions 0\.65/i);
   assert.equal(closed.boughtSold, 'Sold');
   assert.equal(closed.optionType, 'PUT');
-  assert.equal(updatedAccount.totalRealizedIncome, -750);
-  assert.equal(updatedAccount.cash, 1250);
+  assert.equal(updatedAccount.totalRealizedIncome, -750.65);
+  assert.equal(updatedAccount.cash, 1249.35);
   assert.equal(updatedAccount.positions.length, 0);
   assert.equal(updatedAccount.sessionLogs[0].action, 'EXPIRED_ITM_ASSIGNED');
   assert.match(updatedAccount.sessionLogs[0].reason, /underlying assignment\/exercise inventory is not represented/i);
@@ -274,8 +338,8 @@ test('short put expiration OTM retains the premium and is the only expiry classi
   const closed = updatedAccount.tradeHistory[0];
   assert.ok(closed);
   assert.equal(closed.outcomeReason, 'Expired Worthless');
-  assert.equal(closed.profitDollars, 250);
-  assert.equal(closed.profitPercent, 100);
+  assert.equal(closed.profitDollars, 249.35, 'Full $250 credit minus the $0.65 entry-leg commission');
+  assert.equal(closed.profitPercent, 99.7);
   assert.equal(updatedAccount.sessionLogs[0].action, 'EXPIRED_WORTHLESS');
   assert.equal(updatedAccount.activeMemory.episodes[0].outcome, 'WIN');
 });
@@ -324,11 +388,331 @@ test('long put expiration ITM realizes intrinsic value less premium debit', () =
   const closed = updatedAccount.tradeHistory[0];
   assert.ok(closed);
   assert.equal(closed.outcomeReason, 'Expired ITM / Exercised');
-  assert.equal(closed.profitDollars, 750, '($10 intrinsic - $2.50 debit) * 100 = +$750');
-  assert.equal(closed.profitPercent, 300);
+  assert.equal(closed.profitDollars, 749.35, '($10 intrinsic - $2.50 debit) * 100 = +$749.35 after the entry-leg commission');
+  assert.equal(closed.profitPercent, 299.7);
   assert.equal(closed.boughtSold, 'Bought');
   assert.equal(updatedAccount.sessionLogs[0].action, 'EXPIRED_ITM_EXERCISED');
   assert.equal(updatedAccount.activeMemory.episodes[0].outcome, 'WIN');
+});
+
+test('optionsLegCommission charges per contract at the default or the account rate', () => {
+  assert.equal(OPTIONS_COMMISSION_PER_CONTRACT, 0.65);
+  assert.equal(optionsLegCommission(0), 0);
+  assert.equal(optionsLegCommission(1), 0.65);
+  assert.equal(optionsLegCommission(3), 1.95);
+  assert.equal(optionsLegCommission(-2), 1.3, 'Sizing is an absolute count');
+  assert.equal(optionsLegCommission(Number.NaN), 0);
+
+  // A configured rate, including a commission-free broker, wins over the default.
+  assert.equal(optionsLegCommission(2, 1.25), 2.5);
+  assert.equal(optionsLegCommission(1, 0), 0);
+  // A corrupt rate must not turn commissions into free trades.
+  assert.equal(optionsLegCommission(1, Number.NaN), OPTIONS_COMMISSION_PER_CONTRACT);
+  assert.equal(optionsLegCommission(1, -2), OPTIONS_COMMISSION_PER_CONTRACT);
+});
+
+test('an empty or invalid commission input keeps the previous rate, not a free broker', () => {
+  // A blank settings field yields NaN from parseFloat, and Number('') is 0: neither
+  // may turn a configured broker into commission-free trading.
+  assert.equal(resolveOptionsCommissionPerContract(Number.NaN, 1.25), 1.25, 'Keeps the previous rate');
+  assert.equal(resolveOptionsCommissionPerContract(undefined, 1.25), 1.25);
+  assert.equal(resolveOptionsCommissionPerContract('', 1.25), 1.25);
+  assert.equal(resolveOptionsCommissionPerContract('   ', 1.25), 1.25);
+  assert.equal(resolveOptionsCommissionPerContract(-1, 1.25), 1.25);
+  assert.equal(resolveOptionsCommissionPerContract(Number.NaN), OPTIONS_COMMISSION_PER_CONTRACT, 'Falls back to the default');
+  assert.equal(resolveOptionsCommissionPerContract(0), 0, 'An explicit zero is a real commission-free broker');
+  assert.equal(resolveOptionsCommissionPerContract('1.1'), 1.1, 'Numeric strings from the input are accepted');
+});
+
+test('a commission rate above the field maximum is clamped instead of saved as typed', () => {
+  // The settings input advertises max=5; the save path must honour that bound.
+  assert.equal(OPTIONS_COMMISSION_PER_CONTRACT_MAX, 5);
+  assert.equal(resolveOptionsCommissionPerContract(7), 5);
+  assert.equal(resolveOptionsCommissionPerContract('1e9'), 5);
+  assert.equal(resolveOptionsCommissionPerContract(Number.POSITIVE_INFINITY, 2), 2, 'An infinite rate is unusable, not clamped');
+  assert.equal(resolveOptionsCommissionPerContract(Number.NaN, 9), 5, 'The previous rate is bounded too');
+  assert.equal(resolveOptionsCommissionPerContract(5), 5, 'The boundary itself is accepted');
+  assert.equal(resolveOptionsCommissionPerContract(4.99), 4.99);
+  assert.equal(optionsLegCommission(2, 7), 10, 'A raw stored rate is bounded at the exit too');
+});
+
+test('resetOptionsPortfolio clears the journal but keeps the configured commission rate', () => {
+  const storageMap = new Map<string, string>();
+  const prevWindow = (globalThis as any).window;
+  (globalThis as any).window = {
+    localStorage: {
+      getItem: (k: string) => storageMap.get(k) ?? null,
+      setItem: (k: string, v: string) => {
+        storageMap.set(k, v);
+      },
+    },
+  };
+
+  try {
+    const seeded = initDefaultOptionsPortfolio(2000);
+    seeded.commissionPerContract = 1.25;
+    saveOptionsPortfolio(seeded);
+
+    const reset = resetOptionsPortfolio(5000);
+    assert.equal(reset.commissionPerContract, 1.25, 'A reset must not revert the fee schedule to the 0.65 default');
+    assert.equal(reset.startingBalance, 5000);
+    assert.equal(reset.cash, 5000);
+    assert.equal(reset.tradeHistory.length, 0);
+
+    const persisted = JSON.parse(storageMap.get('rich_sp500_options_portfolio_v1')!);
+    assert.equal(persisted.commissionPerContract, 1.25, 'The kept rate is persisted with the fresh account');
+  } finally {
+    (globalThis as any).window = prevWindow;
+  }
+});
+
+test('manual close charges the account commission rate instead of the 0.65 default', () => {
+  const base = initDefaultOptionsPortfolio(2000);
+  assert.equal(base.commissionPerContract, OPTIONS_COMMISSION_PER_CONTRACT);
+
+  const position = {
+    id: 'manual-close-custom-commission',
+    ticker: 'SPY',
+    contract: 'SPY261204P00100000',
+    boughtSold: 'Sold' as const,
+    optionType: 'PUT' as const,
+    strike: 100,
+    entryDate: '2026-11-30',
+    expirationDateStr: '2026-12-04',
+    expirationLabel: 'Friday, December 4, 2026',
+    dteDaysRemaining: 3,
+    contractsCount: 2,
+    entryPremiumPerContract: 2.5,
+    currentPremiumPerContract: 1,
+    totalPremiumCollected: 500,
+    underlyingPriceAtEntry: 105,
+    underlyingCurrentPrice: 105,
+    strikeDistancePercent: 4.76,
+    delta: -0.12,
+    gamma: 0.001,
+    dailyTheta: 1.5,
+    vega: -0.5,
+    ivRankPercent: 18,
+    unrealizedPnL: 300,
+    unrealizedPnLPercent: 60,
+    profitTargetPercent: 75,
+    status: 'Open' as const,
+    tradingWarzPattern: 'Inside Bar',
+    goldenZoneSupportLevel: 102,
+    setupGrade: 'A+' as const,
+    whyOpenedThesis: 'Custom commission fixture',
+  };
+
+  const updated = manualCloseOptionsPosition(
+    { ...base, positions: [position], commissionPerContract: 1.25 },
+    position.id,
+    0.1,
+    'Custom rate test'
+  );
+
+  const [trade] = updated.tradeHistory;
+  const [log] = updated.sessionLogs;
+  assert.ok(trade && log);
+  // 2 contracts x 2 legs x $1.25 = $5.00, not the $2.60 the default would charge.
+  assert.equal(trade.profitDollars, 475);
+  assert.equal(trade.profitPercent, 95);
+  assert.match(log.reason, /Banked \+\$475\.00 after \$5\.00 commissions \(95\.0%\)/);
+  assert.equal(updated.cash, 2475);
+  assert.equal(updated.totalRealizedIncome, 475);
+});
+
+test('an autonomous expiry exit charges the account commission rate', () => {
+  const base = initDefaultOptionsPortfolio(2000);
+  const position = {
+    id: 'expired-short-put-custom-commission',
+    ticker: 'SPY',
+    contract: 'SPY261127P00100000',
+    boughtSold: 'Sold' as const,
+    optionType: 'PUT' as const,
+    strike: 100,
+    entryDate: '2026-11-20',
+    expirationDateStr: '2026-11-27',
+    expirationLabel: 'Friday, November 27, 2026',
+    dteDaysRemaining: 1,
+    contractsCount: 1,
+    entryPremiumPerContract: 2.5,
+    currentPremiumPerContract: 1,
+    totalPremiumCollected: 250,
+    underlyingPriceAtEntry: 105,
+    underlyingCurrentPrice: 105,
+    strikeDistancePercent: 4.76,
+    delta: -0.12,
+    gamma: 0.001,
+    dailyTheta: 1.5,
+    vega: -0.5,
+    ivRankPercent: 18,
+    unrealizedPnL: 150,
+    unrealizedPnLPercent: 60,
+    profitTargetPercent: 75,
+    status: 'Open' as const,
+    tradingWarzPattern: 'Inside Bar',
+    goldenZoneSupportLevel: 102,
+    setupGrade: 'A+' as const,
+    whyOpenedThesis: 'Custom commission expiry fixture',
+  };
+
+  const { updatedAccount } = runOptionsCycle(
+    { ...base, positions: [position], maxOpenPositions: 0, commissionPerContract: 1.25 },
+    [{ symbol: 'SPY', currentPrice: 90 }],
+    true
+  );
+
+  const [closed] = updatedAccount.tradeHistory;
+  assert.ok(closed);
+  // ($2.50 credit - $10 intrinsic) * 100 = -$750, minus the $1.25 entry leg.
+  assert.equal(closed.profitDollars, -751.25);
+  assert.equal(updatedAccount.cash, 1248.75);
+  assert.match(closed.whyOpenedThesis, /commissions 1\.25/i);
+});
+
+test('an opened position snapshots the account commission rate', () => {
+  const account = { ...initDefaultOptionsPortfolio(2000), commissionPerContract: 1.25 };
+  const testCandles = [
+    { open: 585, high: 589, low: 582, close: 588 },
+    { open: 588, high: 591, low: 584, close: 589.5 },
+    { open: 589.5, high: 594.5, low: 587.5, close: 592 },
+    { open: 592, high: 593.5, low: 589, close: 591.5 },
+    { open: 591.5, high: 593, low: 590, close: 592 },
+  ];
+
+  const { updatedAccount } = runOptionsCycle(
+    account,
+    [{ symbol: 'SPY', currentPrice: 592.0, candles: testCandles }],
+    true
+  );
+
+  assert.ok(updatedAccount.positions.length >= 1, 'Expected a position to open');
+  for (const position of updatedAccount.positions) {
+    assert.equal(position.entryCommissionPerContract, 1.25);
+  }
+});
+
+test('a parked position keeps its entry commission rate when the account rate changes', () => {
+  const base = initDefaultOptionsPortfolio(2000);
+  const parked = {
+    id: 'rate-snapshotted-at-entry',
+    ticker: 'SPY',
+    contract: 'SPY261127P00100000',
+    boughtSold: 'Sold' as const,
+    optionType: 'PUT' as const,
+    strike: 100,
+    entryDate: '2026-11-20',
+    expirationDateStr: '2026-11-27',
+    expirationLabel: 'Friday, November 27, 2026',
+    dteDaysRemaining: 1,
+    contractsCount: 1,
+    entryPremiumPerContract: 2.5,
+    currentPremiumPerContract: 1,
+    totalPremiumCollected: 250,
+    entryCommissionPerContract: 1.25,
+    underlyingPriceAtEntry: 105,
+    underlyingCurrentPrice: 105,
+    strikeDistancePercent: 4.76,
+    delta: -0.12,
+    gamma: 0.001,
+    dailyTheta: 1.5,
+    vega: -0.5,
+    ivRankPercent: 18,
+    unrealizedPnL: 150,
+    unrealizedPnLPercent: 60,
+    profitTargetPercent: 75,
+    status: 'Open' as const,
+    tradingWarzPattern: 'Inside Bar',
+    goldenZoneSupportLevel: 102,
+    setupGrade: 'A+' as const,
+    whyOpenedThesis: 'Entry-rate snapshot fixture',
+  };
+
+  // The account rate is now lower than the one the position was opened at.
+  const { updatedAccount } = runOptionsCycle(
+    { ...base, positions: [parked], maxOpenPositions: 0, commissionPerContract: 0 },
+    [{ symbol: 'SPY', currentPrice: 90 }],
+    true
+  );
+
+  const [closed] = updatedAccount.tradeHistory;
+  assert.ok(closed);
+  // Same expiry math as the account-rate test: the $1.25 entry leg still applies.
+  assert.equal(closed.profitDollars, -751.25);
+  assert.equal(updatedAccount.cash, 1248.75);
+  assert.match(closed.whyOpenedThesis, /commissions 1\.25/i);
+
+  const manuallyClosed = manualCloseOptionsPosition(
+    { ...base, positions: [parked], commissionPerContract: 0 },
+    parked.id,
+    0.1,
+    'Rate changed after entry'
+  );
+  const [manualTrade] = manuallyClosed.tradeHistory;
+  assert.ok(manualTrade);
+  // $250 credit - $10 buy-back - (1 contract x 2 legs x $1.25) = $237.50.
+  assert.equal(manualTrade.profitDollars, 237.5);
+  assert.equal(manualTrade.profitPercent, 95);
+});
+
+test('early take-profit pays both option legs while an expiry pays only the entry leg', () => {
+  const base = initDefaultOptionsPortfolio(2000);
+  const position = {
+    id: 'early-take-profit-commission',
+    ticker: 'SPY',
+    contract: 'SPY261204P00100000',
+    boughtSold: 'Sold' as const,
+    optionType: 'PUT' as const,
+    strike: 100,
+    entryDate: '2026-11-30',
+    expirationDateStr: '2026-12-04',
+    expirationLabel: 'Friday, December 4, 2026',
+    dteDaysRemaining: 5,
+    contractsCount: 1,
+    entryPremiumPerContract: 2.5,
+    currentPremiumPerContract: 1,
+    totalPremiumCollected: 250,
+    underlyingPriceAtEntry: 105,
+    underlyingCurrentPrice: 105,
+    strikeDistancePercent: 4.76,
+    delta: -0.12,
+    gamma: 0.001,
+    dailyTheta: 1.5,
+    vega: -0.5,
+    ivRankPercent: 18,
+    unrealizedPnL: 150,
+    unrealizedPnLPercent: 60,
+    profitTargetPercent: 75,
+    status: 'Open' as const,
+    tradingWarzPattern: 'Inside Bar',
+    goldenZoneSupportLevel: 102,
+    setupGrade: 'A+' as const,
+    whyOpenedThesis: 'Early take-profit commission fixture',
+  };
+
+  const { updatedAccount } = runOptionsCycle(
+    { ...base, positions: [position], maxOpenPositions: 0 },
+    [{ symbol: 'SPY', currentPrice: 130 }],
+    true
+  );
+
+  const [closed] = updatedAccount.tradeHistory;
+  const [log] = updatedAccount.sessionLogs;
+  assert.ok(closed && log);
+  assert.equal(closed.outcomeReason, 'Early Take-Profit');
+  assert.equal(log.action, 'BUY_TO_CLOSE');
+
+  const roundTripCommission = Number((optionsLegCommission(position.contractsCount) * 2).toFixed(2));
+  assert.equal(roundTripCommission, 1.3);
+
+  // Gross P&L is derived from the fill the simulator actually logged, so the
+  // assertion stays honest even if the pricing model changes.
+  const grossPnL = Number(((position.entryPremiumPerContract - log.premium) * 100).toFixed(2));
+  assert.equal(closed.profitDollars, Number((grossPnL - roundTripCommission).toFixed(2)));
+  assert.equal(closed.profitDollars, 243.7, '$245 gross credit minus $1.30 for the open and close legs');
+  assert.equal(updatedAccount.cash, base.cash + 243.7);
+  assert.equal(updatedAccount.totalRealizedIncome, 243.7);
+  assert.match(log.reason, /Commissions \$ 1\.30/);
 });
 
 test('loadOptionsPortfolio repairs persisted duplicate IDs in localStorage and filters legacy futures records', () => {
@@ -393,10 +777,16 @@ test('loadOptionsPortfolio repairs persisted duplicate IDs in localStorage and f
         whyOpenedThesis: 'Trade 2',
       },
     ];
+    delete seed.commissionPerContract; // account persisted before the rate was configurable
     storageMap.set('rich_sp500_options_portfolio_v1', JSON.stringify(seed));
 
     const loaded = loadOptionsPortfolio();
     assert.strictEqual(loaded.isAutoPilotActive, false, 'Persisted autopilot state must be disarmed');
+    assert.strictEqual(
+      loaded.commissionPerContract,
+      OPTIONS_COMMISSION_PER_CONTRACT,
+      'Legacy accounts without a rate fall back to the default instead of trading commission-free'
+    );
     assert.strictEqual(loaded.tradeHistory.length, 2, 'All trades preserved after repair');
     const uniqueIds = new Set(loaded.tradeHistory.map((t) => t.id));
     assert.strictEqual(uniqueIds.size, 2, 'Duplicate IDs must be repaired to unique values on load');
@@ -406,6 +796,7 @@ test('loadOptionsPortfolio repairs persisted duplicate IDs in localStorage and f
     assert.ok(savedRaw);
     const savedParsed = JSON.parse(savedRaw);
     assert.strictEqual(new Set(savedParsed.tradeHistory.map((t: any) => t.id)).size, 2);
+    assert.strictEqual(savedParsed.commissionPerContract, OPTIONS_COMMISSION_PER_CONTRACT);
   } finally {
     (globalThis as any).window = prevWindow;
   }

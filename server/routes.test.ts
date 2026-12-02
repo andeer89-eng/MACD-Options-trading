@@ -298,5 +298,41 @@ describe('HTTP Express Integration Routes', () => {
       assert.ok(report.metrics && typeof report.metrics.totalTrades === 'number');
     }
   });
+
+  it('POST /api/backtest applies the caller costModel and rejects invalid cost assumptions with 400', async () => {
+    const post = (body: Record<string, unknown>) =>
+      fetch(`${baseUrl}/api/backtest`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ symbol: 'AAPL', timeframe: '1d', range: '1y', ...body }),
+      });
+
+    for (const invalidCost of [{ entryCostBps: -1 }, { exitCostBps: 5_000 }, { commissionPerShare: 'free' }, []]) {
+      const res = await post({ costModel: invalidCost });
+      assert.equal(res.status, 400, `Expected 400 for costModel=${JSON.stringify(invalidCost)}`);
+    }
+
+    const defaultRes = await post({});
+    assert.equal(defaultRes.status, 200);
+    const defaultReport = (await defaultRes.json()) as any;
+    assert.equal(defaultReport.config.costModel.entryCostBps, 5);
+    assert.equal(defaultReport.config.costModel.commissionPerShare, 0);
+
+    const expensiveRes = await post({
+      costModel: { entryCostBps: 30, exitCostBps: 30, commissionPerShare: 0.01 },
+    });
+    assert.equal(expensiveRes.status, 200);
+    const expensiveReport = (await expensiveRes.json()) as any;
+    assert.equal(expensiveReport.config.costModel.entryCostBps, 30);
+    assert.equal(expensiveReport.config.costModel.exitCostBps, 30);
+    assert.equal(expensiveReport.config.costModel.commissionPerShare, 0.01);
+    assert.equal(expensiveReport.config.costModel.minimumCommissionPerOrder, 0, 'Unspecified fields keep their defaults');
+    assert.equal(expensiveReport.symbol, defaultReport.symbol);
+    assert.equal(expensiveReport.trades.length, defaultReport.trades.length, 'Costs change P&L, not the setups taken');
+    assert.ok(
+      expensiveReport.totalFeeDragDollars > defaultReport.totalFeeDragDollars,
+      'A costlier model must report a larger fee drag'
+    );
+  });
 });
 

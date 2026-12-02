@@ -1,5 +1,7 @@
 import { evaluatePortfolioRisk, evaluateLongOptionOrderRisk, evaluateShortPutOrderRisk } from '../../src/utils/portfolioRiskEngine.ts';
 import { validateShortPutEntryQuote } from './optionQuotePolicy.ts';
+import { evaluateOrderSubmissionGate } from './orderGate.ts';
+import type { OrderIntentSource } from './orderIntent.ts';
 
 export const ALPACA_PAPER_ENDPOINT = 'https://paper-api.alpaca.markets';
 export const ALPACA_DATA_ENDPOINT = 'https://data.alpaca.markets';
@@ -217,6 +219,17 @@ export interface AccountRiskReservationView {
 }
 
 export interface OrderSubmissionLifecycleHooks {
+  /**
+   * Server trading halt state. Required at runtime: a submission without it is
+   * refused with 503, so no direct caller can bypass the kill switch. The gate
+   * runs after resolving whether the order adds or reduces exposure, so a halt
+   * can never trap a position.
+   */
+  tradingHalt?: {
+    source: OrderIntentSource;
+    globalKillSwitch: boolean;
+    ownerKillSwitch: boolean;
+  };
   onAcquireAccountRiskLease?: (accountId: string) => Promise<{ fencingToken: number } | null>;
   onVerifyAccountRiskLease?: (accountId: string, fencingToken: number) => Promise<boolean>;
   onReleaseAccountRiskLease?: (accountId: string, fencingToken: number) => Promise<boolean>;
@@ -410,9 +423,12 @@ export function validateOrderRequest(
 
 export class AlpacaApiError extends Error {
   status: number;
-  constructor(status: number, message: string) {
+  /** Optional machine-readable refusal code returned to API callers. */
+  code?: string;
+  constructor(status: number, message: string, code?: string) {
     super(message);
     this.status = status;
+    this.code = code;
   }
 }
 
@@ -1142,6 +1158,16 @@ export function createAlpacaService(options: AlpacaServiceOptions = {}) {
     const cfg = getConfig();
     if (!cfg.configured) throw new AlpacaApiError(503, cfg.message);
 
+    // A direct caller that forgets to hand over the halt state would otherwise
+    // submit straight past the kill switch, so the state is mandatory at the
+    // service boundary rather than only in the HTTP route.
+    if (!lifecycle?.tradingHalt) {
+      throw new AlpacaApiError(
+        503,
+        'Server trading halt state is required; order submission is blocked until the kill switch state is supplied.',
+      );
+    }
+
     const clientOrderId = validated.payload.client_order_id;
     if (!clientOrderId) {
       throw new AlpacaApiError(400, 'client_order_id is required. Generate one stable ID per order intent and reuse it for every retry.');
@@ -1240,6 +1266,10 @@ export function createAlpacaService(options: AlpacaServiceOptions = {}) {
       throw new AlpacaApiError(409, `Close quantity exceeds the remaining ${validated.payload.symbol} position after accounting for ${pendingCloseQty} shares/contracts already working to close.`);
     }
     const isRiskReducing = requestsClose && validated.payload.qty <= Math.max(0, heldQty - pendingCloseQty);
+    const halt = evaluateOrderSubmissionGate({ ...lifecycle.tradingHalt, isRiskReducing });
+    if (!halt.allowed) {
+      throw new AlpacaApiError(423, halt.reason, halt.code);
+    }
     const isOpeningShortPutSell = isShortPutSell && !isRiskReducing;
     const isOpeningShortCallSell = validated.isOption &&
       validated.payload.side === 'sell' &&

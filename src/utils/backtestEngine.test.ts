@@ -365,6 +365,10 @@ describe('Trullàs Backtest Engine & LuxAlgo Journal-Core Integration', () => {
       () => resolveBacktestCostModel({ exitCostBps: 1_001 }),
       /finite, non-negative/,
     );
+    // A malformed body (array, scalar, null) must not silently become the defaults.
+    assert.throws(() => resolveBacktestCostModel([] as any), /must be an object/);
+    assert.throws(() => resolveBacktestCostModel(30 as any), /must be an object/);
+    assert.throws(() => resolveBacktestCostModel(null as any), /must be an object/);
   });
 
 });

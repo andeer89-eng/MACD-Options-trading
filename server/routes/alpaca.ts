@@ -32,6 +32,7 @@ function handleAlpacaError(res: Response, err: unknown) {
   if (err instanceof AlpacaApiError) {
     return res.status(err.status).json({
       error: err.message,
+      ...(err.code ? { code: err.code } : {}),
       mode: 'PAPER',
     });
   }
@@ -912,8 +913,20 @@ export function createAlpacaRouter(
       }
 
       const rawOrder = req.body || {};
+      const ownerId = (req as Request & { alpacaUid?: string }).alpacaUid || '';
+      // The kill switch is a trading halt for every order source, not a
+      // bot-only flag: manual submissions used to bypass it entirely.
+      let ownerKillSwitch = false;
+      try {
+        ownerKillSwitch = (await executionLedger.getTradingControl(ownerId)).killSwitchEnabled === true;
+      } catch {
+        res.status(503).json({
+          error: 'Trading control state is unavailable; order submission is disabled.',
+          mode: 'PAPER',
+        });
+        return;
+      }
       if (executionLedger) {
-        const ownerId = (req as Request & { alpacaUid?: string }).alpacaUid || '';
         intent = createOrderIntent({ ownerId, source, order: rawOrder });
         await executionLedger.append({
           eventType: 'ORDER_INTENT_CREATED',
@@ -941,6 +954,12 @@ export function createAlpacaRouter(
       }
 
       const lifecycle = intent && executionLedger ? {
+        // Resolved inside the service, once the order is known to add or reduce risk.
+        tradingHalt: {
+          source,
+          globalKillSwitch: botKillSwitchEnabled,
+          ownerKillSwitch,
+        },
         onAcquireAccountRiskLease: async (accountId: string) => {
           const lease = await executionLedger.acquireAccountRiskLease({
             accountId,

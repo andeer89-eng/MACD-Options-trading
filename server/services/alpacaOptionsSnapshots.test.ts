@@ -118,6 +118,7 @@ function createSubmitOrderFixture(input: {
   let activeLease: { clientOrderId: string; fencingToken: number } | null = null;
   const reservations = new Map<string, any>();
   const defaultLifecycle: OrderSubmissionLifecycleHooks = {
+    tradingHalt: { source: 'MANUAL', globalKillSwitch: false, ownerKillSwitch: false },
     onAcquireAccountRiskLease: async () => {
       if (activeLease) return null;
       fencingToken += 1;
@@ -162,6 +163,24 @@ function createSubmitOrderFixture(input: {
   return { service, rawService, counts, reservations };
 }
 
+test('Alpaca service refuses a direct submission that omits the trading halt state', async () => {
+  const fixture = createSubmitOrderFixture({ optionAsk: 5 });
+  await assert.rejects(
+    () => fixture.rawService.submitOrder({
+      symbol: 'AAPL261218C00180000',
+      side: 'buy',
+      qty: 1,
+      type: 'market',
+      time_in_force: 'day',
+      client_order_id: 'missing-halt-state-001',
+    }),
+    (error: unknown) => error instanceof AlpacaApiError &&
+      error.status === 503 &&
+      /halt state is required/i.test(error.message),
+  );
+  assert.equal(fixture.counts.brokerPosts, 0);
+});
+
 test('Alpaca service refuses direct order submission when durable account-risk hooks are omitted', async () => {
   const fixture = createSubmitOrderFixture({ optionAsk: 5 });
   await assert.rejects(
@@ -172,6 +191,8 @@ test('Alpaca service refuses direct order submission when durable account-risk h
       type: 'market',
       time_in_force: 'day',
       client_order_id: 'missing-risk-hooks-001',
+    }, {
+      tradingHalt: { source: 'MANUAL', globalKillSwitch: false, ownerKillSwitch: false },
     }),
     (error: unknown) => error instanceof AlpacaApiError &&
       error.status === 503 &&

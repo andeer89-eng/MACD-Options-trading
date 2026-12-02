@@ -1757,6 +1757,35 @@ describe('Alpaca Paper Trading Enforcement & Proxy Routes', () => {
       });
       assert.equal(blocked.status, 423);
       assert.equal(submittedOrders.has('blocked-by-kill-switch'), false);
+
+      const blockedManual = await fetch(`${baseUrl}/api/alpaca/orders`, {
+        method: 'POST',
+        headers: { ...firebaseAuthHeaders(), 'Content-Type': 'application/json' },
+        body: JSON.stringify({ symbol: 'AAPL', side: 'buy', qty: 1, type: 'market', time_in_force: 'day', client_order_id: 'blocked-by-kill-switch-manual' }),
+      });
+      assert.equal(blockedManual.status, 423, 'the kill switch must halt manual orders too');
+      assert.equal((await blockedManual.json() as any).code, 'KILL_SWITCH');
+      assert.equal(submittedOrders.has('blocked-by-kill-switch-manual'), false);
+
+      const reducingWhileHalted = await fetch(`${baseUrl}/api/alpaca/orders`, {
+        method: 'POST',
+        headers: { ...firebaseAuthHeaders(), 'Content-Type': 'application/json' },
+        body: JSON.stringify({ symbol: 'NVDA', side: 'sell', qty: 1, type: 'market', time_in_force: 'day', client_order_id: 'reducing-while-killed' }),
+      });
+      assert.equal(
+        reducingWhileHalted.status,
+        200,
+        'an order that only reduces exposure must survive the kill switch',
+      );
+
+      // Clear the halt so later manual-order tests exercise the normal path.
+      const reset = await fetch(`${baseUrl}/api/alpaca/trading-control`, {
+        method: 'PUT',
+        headers: { ...firebaseAuthHeaders(), 'Content-Type': 'application/json' },
+        body: JSON.stringify({ stockBotEnabled: false, optionBotEnabled: false, killSwitchEnabled: false, expectedVersion: 2 }),
+      });
+      assert.equal(reset.status, 200);
+      assert.equal((await reset.json() as any).state.killSwitchEnabled, false);
     });
 
     it('GET /api/alpaca/overview splits equity vs option positions and passes Paper auth headers', async () => {
