@@ -38,6 +38,12 @@ export const CboeOptionsAnalytics: React.FC<CboeOptionsAnalyticsProps> = ({
     createUnavailableCboeOverview('Connecting to CBOE delayed quotes and Yahoo volatility snapshots...')
   );
   const [optionsSummary, setOptionsSummary] = useState<TickerOptionsSummary | null>(null);
+  const [optionsDataProvenance, setOptionsDataProvenance] = useState<{
+    provider: string;
+    quoteLatencyClass: string;
+    executionEligible: boolean;
+    note: string;
+  } | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
   const [refreshing, setRefreshing] = useState<boolean>(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -85,6 +91,7 @@ export const CboeOptionsAnalytics: React.FC<CboeOptionsAnalyticsProps> = ({
       const resp = await fetchJsonSafe<{
         marketOverview?: CboeMarketOverview;
         optionsSummary?: TickerOptionsSummary;
+        optionsDataProvenance?: { provider: string; quoteLatencyClass: string; executionEligible: boolean; note: string };
         error?: string;
       }>(`/api/cboe-options?${params.toString()}`, {
         signal: controller.signal,
@@ -100,6 +107,7 @@ export const CboeOptionsAnalytics: React.FC<CboeOptionsAnalyticsProps> = ({
         setLastFetched(new Date(data.marketOverview.lastFetchedAt || Date.now()));
         setSecondsAgo(0);
       }
+      setOptionsDataProvenance(data.optionsDataProvenance || null);
       if (data.optionsSummary) {
         setOptionsSummary(data.optionsSummary);
         setSelectedExpiration(data.optionsSummary.selectedExpiration || undefined);
@@ -109,6 +117,7 @@ export const CboeOptionsAnalytics: React.FC<CboeOptionsAnalyticsProps> = ({
       setErrorMsg(err?.message || 'Unable to connect to the CBOE delayed-options endpoint.');
       setMarketOverview(createUnavailableCboeOverview('CBOE delayed-quote / Yahoo volatility snapshot unavailable'));
       setOptionsSummary(null);
+      setOptionsDataProvenance(null);
     } finally {
       if (reqId === reqIdRef.current) {
         setLoading(false);
@@ -243,6 +252,11 @@ export const CboeOptionsAnalytics: React.FC<CboeOptionsAnalyticsProps> = ({
               <span className="text-[10px] text-zinc-500 font-mono hidden sm:inline">
                 Source: {marketOverview.dataSource}
               </span>
+              {optionsDataProvenance && (
+                <span className="text-[10px] text-amber-300 font-mono" title={optionsDataProvenance.note}>
+                  Chain: {optionsDataProvenance.provider} · {optionsDataProvenance.quoteLatencyClass} · execution-ineligible
+                </span>
+              )}
             </div>
           </div>
 
