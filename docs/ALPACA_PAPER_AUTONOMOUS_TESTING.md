@@ -26,7 +26,7 @@ The Paper API URL is mandatory. Any other trading API hostname is rejected. Do n
 ## Arm and start the bots
 
 1. Sign in with the Firebase account whose UID is listed in `ALPACA_ALLOWED_UIDS`.
-2. Open **Execution Operations** and confirm **Alpaca Paper Runtime** reports `PAPER_BOTS_DISARMED` or `PAPER_READY`, with **Paper endpoint = Verified**. Any `PAPER_SAFETY_BLOCKED` status must be resolved before routing.
+2. Open **Execution Operations** and confirm **Alpaca Paper Runtime** reports `PAPER_BOTS_DISARMED` or `PAPER_READY`, with **Paper endpoint = Verified**. Any `PAPER_SAFETY_BLOCKED` or `PAPER_BROKER_UNVERIFIED` status must be resolved before routing.
 3. On the Stock and/or Options portfolio page, use **Server Execution Gate → Arm Stock Bot / Arm Option Bot**. This is an explicit, owner-scoped server control. The execution master flag alone does not arm a bot.
 4. Use **Resume Bot** in the selected portfolio to start its browser Auto-Pilot scheduler. The scheduler checks every 60 seconds and runs only while the US market session is OPEN.
 5. To run an immediate cycle, use **Run Auto-Pilot Cycle** (Stocks) or **Run Options Auto-Pilot Cycle** (Options). These are real Alpaca Paper order-routing paths, not shadow evaluation. An order is submitted only if its candidate, market-data, account, portfolio and order-boundary risk checks pass.
