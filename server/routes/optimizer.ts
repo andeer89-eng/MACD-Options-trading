@@ -95,7 +95,7 @@ export function createOptimizerRouter(
       };
       const cleanSymbol = symbol.trim().toUpperCase();
       const alpacaStatus = alpaca ? await alpaca.getStatus() : null;
-      if (timeframe === '1d' && alpacaStatus?.configured === true) {
+      if (alpaca && timeframe === '1d' && alpacaStatus?.configured === true) {
         const now = new Date(manifestCreatedAt);
         const endDate = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));
         const startDate = resolveDailyHistoryStart(String(range), endDate);
@@ -257,7 +257,7 @@ export function createOptimizerRouter(
       let sourceStale: boolean;
       const optimizerStartedAt = new Date();
       const alpacaStatus = alpaca ? await alpaca.getStatus() : null;
-      if (timeframe === '1d' && alpacaStatus?.configured === true) {
+      if (alpaca && timeframe === '1d' && alpacaStatus?.configured === true) {
         const now = new Date();
         const end = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));
         const start = resolveDailyHistoryStart(String(range), end);
