@@ -125,7 +125,7 @@ export function createQuantValidationRouter(options: QuantValidationRouterOption
     }
     const symbolsRaw = typeof req.query.symbols === 'string' ? req.query.symbols : '';
     const symbols = [...new Set(symbolsRaw.split(',').map(value => value.trim().toUpperCase()).filter(Boolean))];
-    if (symbols.length < 1 || symbols.length > 10 || symbols.some(symbol => !/^[A-Z]{1,6}\\d{6}[CP]\\d{8}$/.test(symbol))) {
+    if (symbols.length < 1 || symbols.length > 10 || symbols.some(symbol => !/^[A-Z]{1,6}\d{6}[CP]\d{8}$/.test(symbol))) {
       res.status(400).json({ error: 'Provide 1-10 comma-separated OCC option symbols.', code: 'INVALID_OPTION_SYMBOLS' });
       return;
     }
