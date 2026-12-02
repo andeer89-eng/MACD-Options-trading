@@ -35,7 +35,7 @@ export const CboeOptionsAnalytics: React.FC<CboeOptionsAnalyticsProps> = ({
   const [selectedSymbol, setSelectedSymbol] = useState<string>(initialSymbol.toUpperCase());
   const [searchInput, setSearchInput] = useState<string>('');
   const [marketOverview, setMarketOverview] = useState<CboeMarketOverview>(() =>
-    createUnavailableCboeOverview('Connecting to live CBOE & Yahoo Finance feeds...')
+    createUnavailableCboeOverview('Connecting to CBOE delayed quotes and Yahoo volatility snapshots...')
   );
   const [optionsSummary, setOptionsSummary] = useState<TickerOptionsSummary | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
@@ -106,7 +106,7 @@ export const CboeOptionsAnalytics: React.FC<CboeOptionsAnalyticsProps> = ({
       }
     } catch (err: any) {
       if (err?.name === 'AbortError' || reqId !== reqIdRef.current) return;
-      setErrorMsg(err?.message || 'Unable to connect to live CBOE options endpoint.');
+      setErrorMsg(err?.message || 'Unable to connect to the CBOE delayed-options endpoint.');
       setMarketOverview(createUnavailableCboeOverview('Live CBOE upstream feed unavailable'));
       setOptionsSummary(null);
     } finally {
@@ -196,7 +196,7 @@ export const CboeOptionsAnalytics: React.FC<CboeOptionsAnalyticsProps> = ({
                     marketOverview.isLive ? 'bg-emerald-400 animate-pulse' : 'bg-rose-400'
                   }`}
                 ></span>
-                <span>{marketOverview.isLive ? 'Live CBOE & Yahoo Feed' : 'Feed Unavailable'}</span>
+                <span>{marketOverview.isLive ? 'CBOE Delayed / Yahoo Snapshot' : 'Feed Unavailable'}</span>
               </div>
 
               <div className="inline-flex items-center space-x-1 text-[11px] text-zinc-400 font-mono">
@@ -227,7 +227,7 @@ export const CboeOptionsAnalytics: React.FC<CboeOptionsAnalyticsProps> = ({
                 className="flex items-center space-x-1.5 px-3 py-1 rounded-lg bg-indigo-600/80 hover:bg-indigo-600 text-white font-medium transition disabled:opacity-50 shadow-sm"
               >
                 <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin' : ''}`} />
-                <span>{refreshing ? 'Refreshing Live...' : 'Refresh Quotes Now'}</span>
+                <span>{refreshing ? 'Refreshing...' : 'Refresh Quotes Now'}</span>
               </button>
 
               <label className="flex items-center space-x-1.5 cursor-pointer text-zinc-300 text-[11px] select-none">
