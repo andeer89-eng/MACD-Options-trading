@@ -227,7 +227,19 @@ test('manifest verification detects altered fields and unsupported schema versio
   });
 });
 
-test('stale or incomplete provider provenance remains visible and blocks data-quality eligibility', async () => {
+test('delayed/stale but complete Paper data remains eligible while the latency warning is preserved', async () => {
+  const manifest = await createBacktestRunManifest(createInput({
+    dataProvenance: {
+      ...provenance,
+      isStale: true,
+    },
+  }));
+  assert.equal(manifest.dataQualityEligible, true);
+  assert.deepEqual(manifest.dataQualityReasons, ['MARKET_DATA_SNAPSHOT_STALE']);
+  assert.deepEqual(await verifyBacktestRunManifest(manifest), { valid: true, reason: 'VALID' });
+});
+
+test('incomplete history remains visible and blocks promotion eligibility', async () => {
   const manifest = await createBacktestRunManifest(createInput({
     dataProvenance: {
       ...provenance,
