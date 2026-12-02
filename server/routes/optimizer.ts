@@ -1,4 +1,7 @@
 import { Router, Request, Response } from 'express';
+import { createHash, randomUUID } from 'node:crypto';
+import type { AlpacaService } from '../services/alpaca.ts';
+import { createBacktestRunManifest, verifyBacktestRunManifest } from '../../src/utils/backtestRunManifest.ts';
 import { validateBacktestParams } from '../../src/utils/serverSecurity.ts';
 import {
   runBacktest,
@@ -19,7 +22,10 @@ const ALLOWED_STRATEGY_MODES: readonly BacktestStrategyMode[] = [
   'stacked_ema_pullback',
 ];
 
-export function createOptimizerRouter(marketData: MarketDataService): Router {
+export function createOptimizerRouter(
+  marketData: MarketDataService,
+  alpaca?: Pick<AlpacaService, 'getHistoricalEquityBars'>,
+): Router {
   const router = Router();
 
   router.post('/api/backtest', async (req: Request, res: Response) => {
@@ -58,6 +64,101 @@ export function createOptimizerRouter(marketData: MarketDataService): Router {
         return res.status(400).json({ error: validation.error });
       }
 
+      // Alpaca Paper IEX daily bars are the authoritative stock backtest source
+      // when the broker is configured. Yahoo remains an explicitly unverified
+      // research fallback and produces a non-promotion-eligible manifest.
+      const manifestCreatedAt = new Date().toISOString();
+      let candles: Awaited<ReturnType<MarketDataService['fetchYahooData']>>;
+      let dataProvenance: {
+        provider: string;
+        snapshotId: string;
+        retrievedAt: string;
+        lastBarAt: string;
+        isComplete: boolean;
+        isStale: boolean;
+        adjustmentMode: 'RAW' | 'SPLIT_ADJUSTED' | 'TOTAL_RETURN';
+      };
+      const cleanSymbol = symbol.trim().toUpperCase();
+      if (timeframe === '1d' && alpaca) {
+        const rangeDays: Record<string, number> = {
+          '1mo': 35, '3mo': 100, '6mo': 190, '1y': 370, '2y': 740, '5y': 1_850,
+          '1d': 3, '5d': 9, 'ytd': 370,
+        };
+        const days = rangeDays[String(range).toLowerCase()];
+        if (!days) {
+          return res.status(400).json({ error: 'Unsupported daily backtest range for Alpaca Paper history.' });
+        }
+        const endDate = new Date(Date.UTC(
+          new Date(manifestCreatedAt).getUTCFullYear(),
+          new Date(manifestCreatedAt).getUTCMonth(),
+          new Date(manifestCreatedAt).getUTCDate(),
+        ));
+        const startDate = new Date(endDate.getTime() - days * 86_400_000);
+        const historical = await alpaca.getHistoricalEquityBars({
+          symbol: cleanSymbol,
+          start: startDate.toISOString(),
+          end: endDate.toISOString(),
+          limit: Math.min(10_000, Math.max(2, days + 10)),
+        });
+        if (!historical.complete || historical.bars.length < 25) {
+          return res.status(503).json({
+            error: 'Alpaca Paper historical daily bars are incomplete or insufficient; refusing to substitute Yahoo data silently.',
+            code: 'ALPACA_PAPER_HISTORY_INCOMPLETE',
+            mode: 'PAPER',
+            fetchedBars: historical.bars.length,
+            complete: historical.complete,
+          });
+        }
+        candles = historical.bars.map(bar => ({
+          timestamp: bar.timestampMs,
+          dateStr: new Date(bar.timestampMs).toISOString().slice(0, 10),
+          open: bar.open,
+          high: bar.high,
+          low: bar.low,
+          close: bar.close,
+          volume: bar.volume,
+        }));
+        const lastBarAt = new Date(candles[candles.length - 1].timestamp).toISOString();
+        const canonicalDataset = candles.map(candle => [
+          candle.timestamp, candle.open, candle.high, candle.low, candle.close, candle.volume,
+        ]);
+        dataProvenance = {
+          provider: 'ALPACA_PAPER_IEX',
+          snapshotId: createHash('sha256').update(JSON.stringify(canonicalDataset)).digest('hex'),
+          retrievedAt: historical.fetchedAt,
+          lastBarAt,
+          isComplete: historical.complete,
+          isStale: Date.parse(manifestCreatedAt) - Date.parse(lastBarAt) > 5 * 86_400_000,
+          adjustmentMode: 'TOTAL_RETURN',
+        };
+      } else {
+        candles = dropFormingBar(
+          await marketData.fetchYahooData(cleanSymbol, timeframe, range, 25),
+          timeframe,
+        );
+        const lastBarAt = candles.length > 0
+          ? new Date(candles[candles.length - 1].timestamp).toISOString()
+          : '';
+        const canonicalDataset = candles.map(candle => [
+          candle.timestamp, candle.open, candle.high, candle.low, candle.close, candle.volume,
+        ]);
+        dataProvenance = {
+          provider: 'YAHOO_CHART_UNVERIFIED',
+          snapshotId: createHash('sha256').update(JSON.stringify(canonicalDataset)).digest('hex'),
+          retrievedAt: manifestCreatedAt,
+          lastBarAt,
+          isComplete: false,
+          isStale: !lastBarAt || Date.parse(manifestCreatedAt) - Date.parse(lastBarAt) > 5 * 86_400_000,
+          adjustmentMode: 'RAW',
+        };
+      }
+
+      if (candles.length < 25) {
+        return res.status(503).json({
+          error: `Insufficient historical bars for ${cleanSymbol} (${candles.length} fetched; need >= 25).`,
+        });
+      }
+
       // Broker commissions and spread change the edge, so the caller may replace
       // the default 5 bps assumption instead of silently inheriting it.
       let resolvedCostModel: BacktestCostModel | undefined;
@@ -67,19 +168,6 @@ export function createOptimizerRouter(marketData: MarketDataService): Router {
         } catch (err: any) {
           return res.status(400).json({ error: err.message });
         }
-      }
-
-      const cleanSymbol = symbol.trim().toUpperCase();
-      // The simulation treats every bar as closed; a still-forming bar would make
-      // the same request return different trades depending on when it was sent.
-      const candles = dropFormingBar(
-        await marketData.fetchYahooData(cleanSymbol, timeframe, range, 25),
-        timeframe,
-      );
-      if (candles.length < 25) {
-        return res.status(503).json({
-          error: `Insufficient live historical bars for ${cleanSymbol} (${candles.length} fetched; need >= 25).`,
-        });
       }
 
       const config: BacktestConfig = {
@@ -95,7 +183,24 @@ export function createOptimizerRouter(marketData: MarketDataService): Router {
       };
 
       const result = runBacktest(candles, config);
-      res.json(result);
+      const manifest = await createBacktestRunManifest({
+        result,
+        runId: randomUUID(),
+        createdAt: manifestCreatedAt,
+        strategyVersion: 'MACD_OPTIONS_TRADING_STOCK_STRATEGIES_V1',
+        simulatorVersion: 'BACKTEST_ENGINE_V1',
+        marketUniverse: [cleanSymbol],
+        dataProvenance,
+      });
+      const manifestVerification = await verifyBacktestRunManifest(manifest);
+      res.json({
+        ...result,
+        manifest,
+        manifestVerification,
+        dataQualityEligible: manifest.dataQualityEligible,
+        dataQualityReasons: manifest.dataQualityReasons,
+        mode: 'PAPER',
+      });
     } catch (err: any) {
       console.error('[Backtest API Error]:', err);
       res.status(500).json({
@@ -135,13 +240,42 @@ export function createOptimizerRouter(marketData: MarketDataService): Router {
       }
 
       const cleanSymbol = symbol.trim().toUpperCase();
-      const candles = dropFormingBar(
-        await marketData.fetchYahooData(cleanSymbol, timeframe, range, 25),
-        timeframe,
-      );
+      let candles: Awaited<ReturnType<MarketDataService['fetchYahooData']>>;
+      if (timeframe === '1d' && alpaca) {
+        const days = ({ '1mo': 35, '3mo': 100, '6mo': 190, '1y': 370, '2y': 740, '5y': 1_850, 'ytd': 370 } as Record<string, number>)[String(range).toLowerCase()];
+        if (!days) return res.status(400).json({ error: 'Unsupported daily optimization range for Alpaca Paper history.' });
+        const endDate = new Date();
+        const end = new Date(Date.UTC(endDate.getUTCFullYear(), endDate.getUTCMonth(), endDate.getUTCDate()));
+        const start = new Date(end.getTime() - days * 86_400_000);
+        const historical = await alpaca.getHistoricalEquityBars({
+          symbol: cleanSymbol,
+          start: start.toISOString(),
+          end: end.toISOString(),
+          limit: Math.min(10_000, Math.max(2, days + 10)),
+        });
+        if (!historical.complete || historical.bars.length < 25) {
+          return res.status(503).json({
+            error: 'Alpaca Paper historical daily bars are incomplete or insufficient; optimization is blocked.',
+            code: 'ALPACA_PAPER_HISTORY_INCOMPLETE',
+            mode: 'PAPER',
+            fetchedBars: historical.bars.length,
+            complete: historical.complete,
+          });
+        }
+        candles = historical.bars.map(bar => ({
+          timestamp: bar.timestampMs,
+          dateStr: new Date(bar.timestampMs).toISOString().slice(0, 10),
+          open: bar.open, high: bar.high, low: bar.low, close: bar.close, volume: bar.volume,
+        }));
+      } else {
+        candles = dropFormingBar(
+          await marketData.fetchYahooData(cleanSymbol, timeframe, range, 25),
+          timeframe,
+        );
+      }
       if (candles.length < 25) {
         return res.status(503).json({
-          error: `Insufficient live historical bars for ${cleanSymbol} optimization (${candles.length} fetched).`,
+          error: `Insufficient historical bars for ${cleanSymbol} optimization (${candles.length} fetched).`,
         });
       }
 
