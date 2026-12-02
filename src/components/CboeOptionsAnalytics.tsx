@@ -107,7 +107,7 @@ export const CboeOptionsAnalytics: React.FC<CboeOptionsAnalyticsProps> = ({
     } catch (err: any) {
       if (err?.name === 'AbortError' || reqId !== reqIdRef.current) return;
       setErrorMsg(err?.message || 'Unable to connect to the CBOE delayed-options endpoint.');
-      setMarketOverview(createUnavailableCboeOverview('Live CBOE upstream feed unavailable'));
+      setMarketOverview(createUnavailableCboeOverview('CBOE delayed-quote / Yahoo volatility snapshot unavailable'));
       setOptionsSummary(null);
     } finally {
       if (reqId === reqIdRef.current) {
@@ -217,7 +217,7 @@ export const CboeOptionsAnalytics: React.FC<CboeOptionsAnalyticsProps> = ({
               CBOE Market Volatility &amp; Option Greeks (Γ, Θ, ν, Δ)
             </h2>
             <p className="mt-1 text-xs text-zinc-300 max-w-3xl leading-relaxed">
-              Live institutional options analytics sourced directly from CBOE Delayed Quotes chains &amp; Yahoo Finance volatility indices: Net Gamma Exposure (GEX), OCC contract Greeks, Implied Volatility, CBOE SKEW, and Max Pain strike pinning.
+              Options analytics sourced from CBOE delayed-quotes chains and Yahoo Finance volatility-index snapshots: Net Gamma Exposure (GEX), OCC contract Greeks, Implied Volatility, CBOE SKEW, and Max Pain strike pinning.
             </p>
 
             <div className="flex flex-wrap items-center gap-3 mt-3 pt-3 border-t border-indigo-500/20 text-xs">
@@ -413,7 +413,7 @@ export const CboeOptionsAnalytics: React.FC<CboeOptionsAnalyticsProps> = ({
       {loading && (
         <div className="bg-zinc-900 border border-zinc-800 rounded-2xl p-8 text-center text-xs font-mono text-zinc-400 flex items-center justify-center gap-2">
           <RefreshCw className="w-4 h-4 animate-spin text-indigo-400" />
-          <span>Loading live CBOE option chain for {selectedSymbol}...</span>
+          <span>Loading CBOE delayed option chain for {selectedSymbol}...</span>
         </div>
       )}
 
@@ -497,7 +497,7 @@ export const CboeOptionsAnalytics: React.FC<CboeOptionsAnalyticsProps> = ({
                 <ShieldAlert className="w-4 h-4 shrink-0" />
                 <span>
                   {optionsSummary.unavailableReason ||
-                    `No live CBOE option chain available for ${optionsSummary.symbol}.`}
+                    `No CBOE delayed option chain available for ${optionsSummary.symbol}.`}
                 </span>
               </div>
             ) : (
@@ -581,7 +581,7 @@ export const CboeOptionsAnalytics: React.FC<CboeOptionsAnalyticsProps> = ({
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-zinc-800 pb-4">
                 <div>
                   <h3 className="text-base font-bold text-white font-mono flex items-center space-x-2">
-                    <span>Live CBOE Option Chain ({optionsSummary.selectedExpiration})</span>
+                    <span>CBOE Delayed Option Chain ({optionsSummary.selectedExpiration})</span>
                     <span className="text-xs px-2 py-0.5 rounded-full bg-indigo-500/10 text-indigo-400 border border-indigo-500/20">
                       {filteredRows.length} Strikes
                     </span>
