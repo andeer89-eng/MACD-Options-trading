@@ -165,6 +165,25 @@ export function calculateBacktestCostBreakdown(input: {
   return { entryCost, partialExitCosts, finalExitCost, totalCost };
 }
 
+/**
+ * Price at which a resting stop order fills on a given bar.
+ *
+ * A stop is a market order once touched: if the bar opens through the stop
+ * (overnight gap, halt, news) the fill is that worse opening price, not the
+ * stop level itself. Shadowing the fill to the stop level hides gap losses and
+ * inflates every win-rate, expectancy and R-multiple derived from the run.
+ */
+export function resolveStopFillPrice(
+  bar: Pick<Candle, 'open'>,
+  stopPrice: number,
+  direction: 'long' | 'short',
+): number {
+  if (!Number.isFinite(bar.open) || !Number.isFinite(stopPrice)) return stopPrice;
+  return direction === 'long'
+    ? Math.min(bar.open, stopPrice)
+    : Math.max(bar.open, stopPrice);
+}
+
 export interface SimulatedTrade {
   id: string;
   tradeNumber: number;
@@ -391,7 +410,7 @@ export function runBacktest(
       if (activeTrade.direction === 'long') {
         if (curCandle.low <= activeTrade.currentStopLoss) {
           closed = true;
-          exitPrice = activeTrade.currentStopLoss;
+          exitPrice = resolveStopFillPrice(curCandle, activeTrade.currentStopLoss, 'long');
           exitReason = activeTrade.tp1Hit ? 'BREAKEVEN' : 'STOP_LOSS';
         } else if (!activeTrade.tp1Hit && curCandle.high >= activeTrade.tp1) {
           activeTrade.tp1Hit = true;
@@ -431,7 +450,7 @@ export function runBacktest(
         // Short trade management
         if (curCandle.high >= activeTrade.currentStopLoss) {
           closed = true;
-          exitPrice = activeTrade.currentStopLoss;
+          exitPrice = resolveStopFillPrice(curCandle, activeTrade.currentStopLoss, 'short');
           exitReason = activeTrade.tp1Hit ? 'BREAKEVEN' : 'STOP_LOSS';
         } else if (!activeTrade.tp1Hit && curCandle.low <= activeTrade.tp1) {
           activeTrade.tp1Hit = true;
@@ -947,7 +966,7 @@ function runTosStrategyBacktest(
       if (activeTrade.direction === 'long') {
         if (cur.low <= activeTrade.currentStopLoss) {
           closed = true;
-          exitPrice = activeTrade.currentStopLoss;
+          exitPrice = resolveStopFillPrice(cur, activeTrade.currentStopLoss, 'long');
           exitReason = activeTrade.tp1Hit ? 'BREAKEVEN' : 'STOP_LOSS';
         } else if (!activeTrade.tp1Hit && cur.high >= activeTrade.tp1) {
           activeTrade.tp1Hit = true;
@@ -983,7 +1002,7 @@ function runTosStrategyBacktest(
       } else {
         if (cur.high >= activeTrade.currentStopLoss) {
           closed = true;
-          exitPrice = activeTrade.currentStopLoss;
+          exitPrice = resolveStopFillPrice(cur, activeTrade.currentStopLoss, 'short');
           exitReason = activeTrade.tp1Hit ? 'BREAKEVEN' : 'STOP_LOSS';
         } else if (!activeTrade.tp1Hit && cur.low <= activeTrade.tp1) {
           activeTrade.tp1Hit = true;

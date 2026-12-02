@@ -6,6 +6,7 @@ import {
   BacktestStrategyMode,
 } from '../../src/utils/backtestEngine.ts';
 import { optimizeStrategyParameters } from '../../src/utils/strategyOptimizer.ts';
+import { dropFormingBar } from '../../src/utils/closedBarGuard.ts';
 import type { MarketDataService } from '../services/marketData.ts';
 
 const VALID_SYMBOL_REGEX = /^[A-Za-z0-9.^=\-_]{1,20}$/;
@@ -55,7 +56,12 @@ export function createOptimizerRouter(marketData: MarketDataService): Router {
       }
 
       const cleanSymbol = symbol.trim().toUpperCase();
-      const candles = await marketData.fetchYahooData(cleanSymbol, timeframe, range, 25);
+      // The simulation treats every bar as closed; a still-forming bar would make
+      // the same request return different trades depending on when it was sent.
+      const candles = dropFormingBar(
+        await marketData.fetchYahooData(cleanSymbol, timeframe, range, 25),
+        timeframe,
+      );
       if (candles.length < 25) {
         return res.status(503).json({
           error: `Insufficient live historical bars for ${cleanSymbol} (${candles.length} fetched; need >= 25).`,
@@ -114,7 +120,10 @@ export function createOptimizerRouter(marketData: MarketDataService): Router {
       }
 
       const cleanSymbol = symbol.trim().toUpperCase();
-      const candles = await marketData.fetchYahooData(cleanSymbol, timeframe, range, 25);
+      const candles = dropFormingBar(
+        await marketData.fetchYahooData(cleanSymbol, timeframe, range, 25),
+        timeframe,
+      );
       if (candles.length < 25) {
         return res.status(503).json({
           error: `Insufficient live historical bars for ${cleanSymbol} optimization (${candles.length} fetched).`,
