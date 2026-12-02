@@ -16,6 +16,21 @@ import type { MarketDataService } from '../services/marketData.ts';
 
 const VALID_SYMBOL_REGEX = /^[A-Za-z0-9.^=\-_]{1,20}$/;
 const ALLOWED_TARGET_MODES = ['tranches', 'tp1', 'tp2'] as const;
+function resolveDailyHistoryStart(range: string, end: Date): Date | null {
+  const normalized = String(range || '').trim().toLowerCase();
+  if (normalized === 'ytd') return new Date(Date.UTC(end.getUTCFullYear(), 0, 1));
+  const days: Record<string, number> = {
+    '1mo': 45,
+    '3mo': 120,
+    '6mo': 210,
+    '1y': 390,
+    '2y': 760,
+    '5y': 1_850,
+  };
+  const calendarDays = days[normalized];
+  return calendarDays ? new Date(end.getTime() - calendarDays * 86_400_000) : null;
+}
+
 const ALLOWED_STRATEGY_MODES: readonly BacktestStrategyMode[] = [
   'trullas_divergence',
   'ttm_squeeze_stack',
@@ -24,7 +39,7 @@ const ALLOWED_STRATEGY_MODES: readonly BacktestStrategyMode[] = [
 
 export function createOptimizerRouter(
   marketData: MarketDataService,
-  alpaca?: Pick<AlpacaService, 'getHistoricalEquityBars'>,
+  alpaca?: Pick<AlpacaService, 'getHistoricalEquityBars' | 'getStatus'>,
 ): Router {
   const router = Router();
 
@@ -79,21 +94,14 @@ export function createOptimizerRouter(
         adjustmentMode: 'RAW' | 'SPLIT_ADJUSTED' | 'TOTAL_RETURN';
       };
       const cleanSymbol = symbol.trim().toUpperCase();
-      if (timeframe === '1d' && alpaca) {
-        const rangeDays: Record<string, number> = {
-          '1mo': 35, '3mo': 100, '6mo': 190, '1y': 370, '2y': 740, '5y': 1_850,
-          '1d': 3, '5d': 9, 'ytd': 370,
-        };
-        const days = rangeDays[String(range).toLowerCase()];
-        if (!days) {
+      const alpacaStatus = alpaca ? await alpaca.getStatus() : null;
+      if (timeframe === '1d' && alpacaStatus?.configured === true) {
+        const now = new Date(manifestCreatedAt);
+        const endDate = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));
+        const startDate = resolveDailyHistoryStart(String(range), endDate);
+        if (!startDate) {
           return res.status(400).json({ error: 'Unsupported daily backtest range for Alpaca Paper history.' });
         }
-        const endDate = new Date(Date.UTC(
-          new Date(manifestCreatedAt).getUTCFullYear(),
-          new Date(manifestCreatedAt).getUTCMonth(),
-          new Date(manifestCreatedAt).getUTCDate(),
-        ));
-        const startDate = new Date(endDate.getTime() - days * 86_400_000);
         const historical = await alpaca.getHistoricalEquityBars({
           symbol: cleanSymbol,
           start: startDate.toISOString(),
@@ -241,12 +249,12 @@ export function createOptimizerRouter(
 
       const cleanSymbol = symbol.trim().toUpperCase();
       let candles: Awaited<ReturnType<MarketDataService['fetchYahooData']>>;
-      if (timeframe === '1d' && alpaca) {
-        const days = ({ '1mo': 35, '3mo': 100, '6mo': 190, '1y': 370, '2y': 740, '5y': 1_850, 'ytd': 370 } as Record<string, number>)[String(range).toLowerCase()];
-        if (!days) return res.status(400).json({ error: 'Unsupported daily optimization range for Alpaca Paper history.' });
-        const endDate = new Date();
-        const end = new Date(Date.UTC(endDate.getUTCFullYear(), endDate.getUTCMonth(), endDate.getUTCDate()));
-        const start = new Date(end.getTime() - days * 86_400_000);
+      const alpacaStatus = alpaca ? await alpaca.getStatus() : null;
+      if (timeframe === '1d' && alpacaStatus?.configured === true) {
+        const now = new Date();
+        const end = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));
+        const start = resolveDailyHistoryStart(String(range), end);
+        if (!start) return res.status(400).json({ error: 'Unsupported daily optimization range for Alpaca Paper history.' });
         const historical = await alpaca.getHistoricalEquityBars({
           symbol: cleanSymbol,
           start: start.toISOString(),
