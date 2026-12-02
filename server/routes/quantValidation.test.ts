@@ -105,6 +105,13 @@ test('historical option bars endpoint requires Firebase auth and preserves expli
     const unauthenticated = await fetch(baseUrl + path);
     assert.equal(unauthenticated.status, 401);
 
+    const invalidSymbolResponse = await fetch(
+      baseUrl + path.replace('AAPL261218C00200000', 'AAPL'),
+      { headers: { Authorization: 'Bearer valid-paper-user-token' } },
+    );
+    assert.equal(invalidSymbolResponse.status, 400);
+    assert.equal(received, null, 'invalid non-OCC symbols must be rejected before provider access');
+
     const response = await fetch(baseUrl + path, {
       headers: { Authorization: 'Bearer valid-paper-user-token' },
     });
