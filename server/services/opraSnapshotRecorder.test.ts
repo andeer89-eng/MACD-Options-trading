@@ -265,11 +265,7 @@ test('OPRA snapshots router fails closed when Alpaca Paper is unconfigured and l
 test('OPRA snapshots router falls back to indicative when feed omitted and OPRA agreement is not signed, but fails closed when feed=opra is explicit', async () => {
   const nowMs = Date.parse('2026-12-01T15:15:00.000Z');
   const store = createInMemoryOpraSnapshotStore();
-  const marketData = createMarketDataService({
-    fetchYahooDataOverride: async () => [
-      { timestamp: nowMs - 86_400_000, dateStr: '2026-11-30', open: 199, high: 201, low: 198, close: 200, volume: 1_000_000 },
-    ],
-  });
+  const marketData = createMarketDataService();
 
   const requestedFeeds: Array<'opra' | 'indicative'> = [];
   const app = express();
@@ -279,6 +275,17 @@ test('OPRA snapshots router falls back to indicative when feed omitted and OPRA 
       now: () => nowMs,
       alpaca: {
         getConfig: () => ({ configured: true, message: 'Paper OK' }),
+        getHistoricalEquityBars: async ({ symbol }) => ({
+          feed: 'iex' as const,
+          bars: [{
+            timestampMs: Date.parse('2026-11-30T05:00:00.000Z'),
+            open: 199,
+            high: 201,
+            low: 198,
+            close: 200,
+            volume: 1_000_000,
+          }],
+        }),
         getOptionContracts: async ({ underlying, type }) =>
           type === 'put'
             ? [
