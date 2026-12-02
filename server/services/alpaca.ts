@@ -438,6 +438,41 @@ export function createAlpacaService(options: AlpacaServiceOptions = {}) {
   const now = options.now ?? Date.now;
   const getConfig = () => resolveAlpacaConfig(options.env ?? process.env);
 
+  async function getLatestEquityTrade(symbol: string): Promise<{
+    symbol: string;
+    price: number;
+    timestamp: string;
+    feed: 'iex';
+  }> {
+    const cleanSymbol = String(symbol || '').trim().toUpperCase();
+    if (!EQUITY_SYMBOL_REGEX.test(cleanSymbol) || FUTURES_OR_UNSUPPORTED_REGEX.test(cleanSymbol) ||
+        isOccOptionSymbol(cleanSymbol)) {
+      throw new AlpacaApiError(400, 'Latest IEX trades support US equity/ETF symbols only.');
+    }
+    const cfg = getConfig();
+    if (!cfg.configured || !cfg.keyId || !cfg.secretKey) {
+      throw new AlpacaApiError(503, 'Alpaca Paper credentials are unavailable for an underlying market-data check.');
+    }
+    const url = `${cfg.dataEndpoint}/v2/stocks/${encodeURIComponent(cleanSymbol)}/trades/latest?feed=iex`;
+    const response = await fetchFn(url, {
+      headers: {
+        'APCA-API-KEY-ID': cfg.keyId,
+        'APCA-API-SECRET-KEY': cfg.secretKey,
+        'Content-Type': 'application/json',
+      },
+    });
+    const body = await response.json().catch(() => null) as any;
+    const price = toNum(body?.trade?.p, 0);
+    const timestamp = String(body?.trade?.t || '');
+    const tradeTimestamp = Date.parse(timestamp);
+    const ageMs = now() - tradeTimestamp;
+    if (!response.ok || price <= 0 || !Number.isFinite(tradeTimestamp) ||
+        ageMs < -5_000 || ageMs > 90_000) {
+      throw new AlpacaApiError(503, `Unable to obtain a fresh Alpaca IEX underlying trade for ${cleanSymbol}.`);
+    }
+    return { symbol: cleanSymbol, price, timestamp: new Date(tradeTimestamp).toISOString(), feed: 'iex' };
+  }
+
   async function fetchLatestEquityPrice(symbol: string): Promise<number> {
     const cfg = getConfig();
     if (!cfg.configured || !cfg.keyId || !cfg.secretKey) {
@@ -1752,6 +1787,7 @@ export function createAlpacaService(options: AlpacaServiceOptions = {}) {
     getOptionContracts,
     getOptionSnapshots,
     getHistoricalEquityBars,
+    getLatestEquityTrade,
     submitOrder,
     closePosition,
     cancelOrder,
