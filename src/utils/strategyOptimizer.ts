@@ -441,10 +441,11 @@ function buildSynchronizedCandidateReturns(
   trades: Array<{ exitIndex: number; netPnl: number }>,
   initialBalance: number,
 ): number[] {
-  if (!Number.isInteger(candleCount) || candleCount < 1 ||
+  if (!Number.isInteger(candleCount) || candleCount < 0 ||
       !Number.isFinite(initialBalance) || initialBalance <= 0) {
     throw new Error('PBO return alignment requires a positive balance and candle count.');
   }
+  if (candleCount === 0) return [];
   const returns = new Array<number>(candleCount).fill(0);
   for (const trade of trades) {
     if (!Number.isInteger(trade.exitIndex) || trade.exitIndex < 0 || trade.exitIndex >= candleCount ||
