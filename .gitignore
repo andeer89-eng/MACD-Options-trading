@@ -6,3 +6,6 @@ coverage/
 *.log
 .env*
 !.env.example
+
+# Runtime-only local execution state; never commit broker/ledger state.
+.local-execution-ledger.json
