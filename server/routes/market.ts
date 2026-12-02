@@ -509,6 +509,30 @@ export function createMarketRouter(marketData: MarketDataService): Router {
         sector: spItem?.sector || (symbol.includes('-USD') ? 'Crypto' : 'US Equities'),
         marketOverview,
         optionsSummary,
+        optionsDataProvenance: {
+          provider: cboeChain?.sourceProvider || 'UNAVAILABLE',
+          quoteLatencyClass: cboeChain?.sourceProvider === 'cboe'
+            ? 'CBOE_DELAYED_QUOTES'
+            : cboeChain?.sourceProvider === 'yahoo_options'
+              ? 'YAHOO_OPTIONS_UNVERIFIED_LATENCY'
+              : 'UNAVAILABLE',
+          retrievedAt: new Date().toISOString(),
+          sourceTimestampAvailable: false,
+          executionEligible: false,
+          note: cboeChain?.sourceProvider === 'cboe'
+            ? 'CBOE public delayed chain; not a real-time OPRA NBBO.'
+            : cboeChain?.sourceProvider === 'yahoo_options'
+              ? 'Yahoo options fallback; quote latency and OPRA entitlement are not verified.'
+              : 'No options chain returned.',
+        },
+        underlyingDataProvenance: {
+          provider: cboeChain?.currentPrice !== null && cboeChain?.currentPrice !== undefined
+            ? cboeChain.sourceProvider || 'UNKNOWN_CHAIN_MARK'
+            : 'YAHOO_FINANCE_DAILY_CLOSE',
+          price: lastPrice,
+          synchronizedWithOptionQuotes: false,
+          executionEligible: false,
+        },
       });
     } catch (err: any) {
       console.error('[CBOE Options API Error]:', err);

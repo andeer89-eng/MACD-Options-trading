@@ -6,6 +6,7 @@
 
 import { Candle } from './trullasStrategy';
 import { runBacktest, BacktestConfig } from './backtestEngine';
+import { calculateProbabilityBacktestOverfitting, type ProbabilityBacktestOverfittingReport, type PboCandidateReturns } from './probabilityBacktestOverfitting.ts';
 
 export interface ParameterCombination {
   minQualityScore: number; // e.g. 50, 60, 70, 75, 80, 85
@@ -80,6 +81,8 @@ export interface StrategyOptimizationReport {
   }>;
   deflatedSharpe: DeflatedSharpeAudit;
   walkForward: WalkForwardReport;
+  /** CSCV PBO over every grid trial on one synchronized per-bar net-return grid. Null until >=140 bars. */
+  probabilityBacktestOverfitting: ProbabilityBacktestOverfittingReport | null;
   recommendedThresholds: {
     minQualityScore: number;
     rsiOversold: number;
@@ -425,6 +428,63 @@ export function evaluateWalkForwardSplit(
 }
 
 /**
+ * Creates a common, per-bar net-return series for one candidate.
+ *
+ * The simulator currently exposes realized trade P&L (plus a terminal mark for
+ * still-open trades), not a full bar-by-bar mark-to-market equity curve. PBO is
+ * therefore explicitly based on exit-bar cash P&L with zero returns on other
+ * bars. It is synchronized across candidates and must not be described as
+ * intraday/mark-to-market portfolio returns.
+ */
+function buildSynchronizedCandidateReturns(
+  candleCount: number,
+  trades: Array<{ exitIndex: number; netPnl: number }>,
+  initialBalance: number,
+): number[] {
+  if (!Number.isInteger(candleCount) || candleCount < 0 ||
+      !Number.isFinite(initialBalance) || initialBalance <= 0) {
+    throw new Error('PBO return alignment requires a positive balance and candle count.');
+  }
+  if (candleCount === 0) return [];
+  const returns = new Array<number>(candleCount).fill(0);
+  for (const trade of trades) {
+    if (!Number.isInteger(trade.exitIndex) || trade.exitIndex < 0 || trade.exitIndex >= candleCount ||
+        !Number.isFinite(trade.netPnl)) {
+      throw new Error('PBO candidate contains a trade outside the synchronized candle index.');
+    }
+    returns[trade.exitIndex] += trade.netPnl / initialBalance;
+  }
+  return returns;
+}
+
+/**
+ * The optimizer evaluates 55 declared trials. Fourteen CSCV slices keep the
+ * combinatorial calculation below the PBO implementation's hard work limit.
+ * The first 0..13 observations are deterministically trimmed so every slice
+ * has equal length. A shorter history is reported as unavailable, never as a
+ * zero/low overfitting probability.
+ */
+function calculateOptimizerPbo(
+  candidates: PboCandidateReturns[],
+  observationCount: number,
+): ProbabilityBacktestOverfittingReport | null {
+  const sliceCount = 14;
+  if (observationCount < 140 || candidates.length < 10) return null;
+  const trimCount = observationCount % sliceCount;
+  const alignedCandidates = candidates.map(candidate => ({
+    id: candidate.id,
+    returns: candidate.returns.slice(trimCount),
+  }));
+  return calculateProbabilityBacktestOverfitting({
+    candidates: alignedCandidates,
+    sliceCount,
+    allTrialsIncluded: true,
+    observationsSynchronized: true,
+    minimumObservationsPerSlice: 10,
+  });
+}
+
+/**
  * Runs grid search optimization across Quality Scores, RSI Extremes, and Target Modes
  * to find the parameter set that maximizes the Sharpe Ratio, audited by Walk-Forward OOS & DSR.
  */
@@ -459,6 +519,10 @@ export function optimizeStrategyParameters(
 
   const candidates: OptimizationCandidate[] = [];
   const trialPerTradeSharpes: number[] = [];
+  const pboCandidates: PboCandidateReturns[] = [{
+    id: 'baseline',
+    returns: buildSynchronizedCandidateReturns(candles.length, baselineResult.trades, baseConfig.initialBalance),
+  }];
   let bestTradesList = baselineResult.trades;
   let bestKey = '';
   const surfacePoints: Array<{ minQualityScore: number; rsiThresholdLabel: string; sharpeRatio: number }> = [];
@@ -525,6 +589,10 @@ export function optimizeStrategyParameters(
 
         candidates.push(candidate);
         trialPerTradeSharpes.push(computePerTradeSharpe(result.trades, testConfig.initialBalance));
+        pboCandidates.push({
+          id: `q${qScore}_rsi${rsiPair.oversold}_${rsiPair.overbought}_${tMode}`,
+          returns: buildSynchronizedCandidateReturns(candles.length, result.trades, testConfig.initialBalance),
+        });
         const key = `${qScore}|${rsiPair.oversold}|${rsiPair.overbought}|${tMode}`;
         tradesByConfigKey.set(key, result.trades);
 
@@ -567,6 +635,7 @@ export function optimizeStrategyParameters(
 
   // 3. Walk-Forward OOS & Deflated Sharpe Ratio (DSR) Overfitting Audit
   const walkForward = evaluateWalkForwardSplit(candles, baseConfig);
+  const probabilityBacktestOverfitting = calculateOptimizerPbo(pboCandidates, candles.length);
   const deflatedSharpe = computeDeflatedSharpeRatio({
     trades: bestTradesList,
     initialBalance: baseConfig.initialBalance,
@@ -610,6 +679,7 @@ export function optimizeStrategyParameters(
     parameterSensitivitySurface: surfacePoints,
     deflatedSharpe,
     walkForward,
+    probabilityBacktestOverfitting,
     recommendedThresholds: {
       minQualityScore: bestCandidate.params.minQualityScore,
       rsiOversold: bestCandidate.params.rsiOversoldThreshold,

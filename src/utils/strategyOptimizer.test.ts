@@ -149,6 +149,14 @@ describe('Strategy Optimizer Unit Tests', () => {
     assert.equal(report.walkForward.outOfSampleCandles, 240 - Math.floor(240 * 0.7));
     assert.ok(Number.isFinite(report.walkForward.outOfSampleSharpe));
     assert.ok(report.deflatedSharpe.trialsTested >= 54);
+    assert.ok(report.probabilityBacktestOverfitting, 'PBO is integrated over the complete grid trial library');
+    assert.equal(report.probabilityBacktestOverfitting?.method, 'COMBINATORIALLY_SYMMETRIC_CROSS_VALIDATION');
+    assert.equal(report.probabilityBacktestOverfitting?.sample.candidateCount, 55);
+    assert.equal(report.probabilityBacktestOverfitting?.sample.allTrialsIncluded, true);
+    assert.equal(report.probabilityBacktestOverfitting?.sample.observationsSynchronized, true);
+    assert.equal(report.probabilityBacktestOverfitting?.sample.sliceCount, 14);
+    assert.ok(report.probabilityBacktestOverfitting!.sample.observationsPerSlice >= 10);
+    assert.ok(report.probabilityBacktestOverfitting!.pbo >= 0 && report.probabilityBacktestOverfitting!.pbo <= 1);
     assert.ok(report.deflatedSharpe.deflatedSharpeProb >= 0 && report.deflatedSharpe.deflatedSharpeProb <= 1);
     assert.ok(['LOW', 'MODERATE', 'HIGH'].includes(report.deflatedSharpe.overfitRisk));
 
@@ -163,6 +171,7 @@ describe('Strategy Optimizer Unit Tests', () => {
       minQualityScore: 60,
     });
     assert.equal(shortReport.walkForward.available, false);
+    assert.equal(shortReport.probabilityBacktestOverfitting, null, 'PBO must be unavailable on short samples rather than implying low overfit risk.');
 
     // Direct DSR check: positive consistent returns beat high-variance null
     const dsrGood = mod.computeDeflatedSharpeRatio({

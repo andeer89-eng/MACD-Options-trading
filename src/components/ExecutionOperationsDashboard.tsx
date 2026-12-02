@@ -18,6 +18,7 @@ type DashboardState = {
   alerts: AlertRow[];
   incidents?: any;
   paperReleaseGate?: any;
+  paperRuntime?: any;
   worker?: any;
   reconciliation?: any;
   loadedAt?: string;
@@ -92,12 +93,13 @@ export const ExecutionOperationsDashboard: React.FC = () => {
     }
     if (quiet) setRefreshing(true); else setLoading(true);
     try {
-      const [overview, alerts, worker, incidents, paperReleaseGate, runHistory, integrityHistory, coverageHistory] = await Promise.all([
+      const [overview, alerts, worker, incidents, paperReleaseGate, paperRuntime, runHistory, integrityHistory, coverageHistory] = await Promise.all([
         api('/api/alpaca/overview'),
         api('/api/alpaca/reconciliation/alerts?limit=200'),
         api('/api/alpaca/reconciliation/worker-status'),
         api('/api/alpaca/reconciliation/incidents?limit=200'),
         api('/api/alpaca/paper-release-gate'),
+        api('/api/alpaca/paper-runtime'),
         api('/api/alpaca/reconciliation/runs?limit=50'),
         api('/api/alpaca/reconciliation/integrity-audits?limit=20'),
         api('/api/alpaca/reconciliation/coverage-audits?limit=20'),
@@ -109,6 +111,7 @@ export const ExecutionOperationsDashboard: React.FC = () => {
         worker,
         incidents,
         paperReleaseGate,
+        paperRuntime,
         runs: Array.isArray(runHistory.runs) ? runHistory.runs : [],
         integrityAudits: Array.isArray(integrityHistory.audits) ? integrityHistory.audits : [],
         coverageAudits: Array.isArray(coverageHistory.audits) ? coverageHistory.audits : [],
@@ -294,6 +297,31 @@ export const ExecutionOperationsDashboard: React.FC = () => {
         </div>
       )}
       {loading && <div className="rounded-xl border border-zinc-800 bg-zinc-900 p-5 text-sm text-zinc-400">Loading authenticated broker operations…</div>}
+
+      <section className="rounded-xl border border-zinc-800 bg-zinc-900 p-4 space-y-3" data-testid="paper-runtime-status">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 className="font-semibold text-white">Alpaca Paper Runtime</h2>
+            <p className="mt-1 text-xs text-zinc-500">Live broker integration on the Paper endpoint. This status is separate from the production-readiness certification gate.</p>
+          </div>
+          <span className={`rounded-md border px-2 py-1 text-[10px] font-bold ${data.paperRuntime?.status === 'PAPER_READY' ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-300' : 'border-amber-500/40 bg-amber-500/10 text-amber-300'}`}>
+            {data.paperRuntime?.status || 'NOT ASSESSED'}
+          </span>
+        </div>
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-2 text-xs">
+          <div className="rounded-lg bg-zinc-950/70 p-3"><div className="text-zinc-500">Paper endpoint</div><div className="mt-1 font-semibold text-white">{data.paperRuntime?.paperOnly ? 'Verified' : 'Blocked'}</div></div>
+          <div className="rounded-lg bg-zinc-950/70 p-3"><div className="text-zinc-500">Execution master</div><div className="mt-1 font-semibold text-white">{data.paperRuntime?.executionMasterEnabled ? 'Enabled' : 'Disabled'}</div></div>
+          <div className="rounded-lg bg-zinc-950/70 p-3"><div className="text-zinc-500">Paper account auth</div><div className="mt-1 font-semibold text-white">{data.paperRuntime?.brokerVerified ? 'Verified' : 'Unverified'}</div></div>
+          <div className="rounded-lg bg-zinc-950/70 p-3"><div className="text-zinc-500">Stock bot routing</div><div className="mt-1 font-semibold text-white">{data.paperRuntime?.stockOrderRoutingEnabled ? 'Armed' : 'Disarmed'}</div></div>
+          <div className="rounded-lg bg-zinc-950/70 p-3"><div className="text-zinc-500">Options bot routing</div><div className="mt-1 font-semibold text-white">{data.paperRuntime?.optionOrderRoutingEnabled ? 'Armed' : 'Disarmed'}</div></div>
+        </div>
+        <div className="text-[11px] text-zinc-400">
+          {data.paperRuntime?.cycleScheduler === 'BROWSER_AUTOPILOT_REQUIRES_RESUME'
+            ? 'The browser Auto-Pilot scheduler must also be resumed on the Stock / Options portfolio page. Manual Paper cycles remain available there.'
+            : 'Runtime status unavailable.'}
+        </div>
+        {data.paperRuntime?.brokerMessage && <div className="text-[10px] text-zinc-500">{data.paperRuntime.brokerMessage}</div>}
+      </section>
 
       <section className="grid grid-cols-2 lg:grid-cols-4 gap-3">
         {[

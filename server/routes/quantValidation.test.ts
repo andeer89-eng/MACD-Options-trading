@@ -35,6 +35,7 @@ async function withServer(
     committeeReviewJournal?: any;
     verifyToken?: (token: string) => Promise<{ uid: string }>;
     fetchYahooData?: (symbol: string, timeframe?: string, range?: string, minCandles?: number) => Promise<Candle[]>;
+    getHistoricalOptionBars?: (params: any) => Promise<any>;
   } = {},
 ) {
   const app = express();
@@ -58,6 +59,7 @@ async function withServer(
           configured: true,
           orders,
         }),
+        getHistoricalOptionBars: research.getHistoricalOptionBars,
       },
       committeeReviewJournal: research.committeeReviewJournal,
       verifyToken: research.verifyToken,
@@ -75,6 +77,57 @@ async function withServer(
     );
   }
 }
+
+test('historical option bars endpoint requires Firebase auth and preserves explicit provider feed provenance', async () => {
+  const validToken = async (token: string) => {
+    if (token !== 'valid-paper-user-token') throw new Error('invalid token');
+    return { uid: 'paper-user-1' };
+  };
+  const received: { input?: any } = {};
+  const research = {
+    verifyToken: validToken,
+    getHistoricalOptionBars: async (input: any) => {
+      received.input = input;
+      return {
+        symbols: input.symbols,
+        timeframe: input.timeframe,
+        feed: input.feed,
+        start: input.start,
+        end: input.end,
+        fetchedAt: '2026-12-02T20:00:00.000Z',
+        barsBySymbol: { [input.symbols[0]]: [{ symbol: input.symbols[0], timestampMs: 1796245200000, open: 2, high: 2.2, low: 1.9, close: 2.1, volume: 100, tradeCount: 8, vwap: 2.05 }] },
+        complete: true,
+      };
+    },
+  };
+  await withServer(async (baseUrl) => {
+    const path = '/api/research/options/historical-bars?symbols=AAPL261218C00200000&start=2026-11-01T00%3A00%3A00Z&end=2026-11-30T23%3A59%3A59Z&timeframe=1Day&feed=indicative';
+    const unauthenticated = await fetch(baseUrl + path);
+    assert.equal(unauthenticated.status, 401);
+
+    const invalidSymbolResponse = await fetch(
+      baseUrl + path.replace('AAPL261218C00200000', 'AAPL'),
+      { headers: { Authorization: 'Bearer valid-paper-user-token' } },
+    );
+    assert.equal(invalidSymbolResponse.status, 400);
+    assert.equal(received.input, undefined, 'invalid non-OCC symbols must be rejected before provider access');
+
+    const response = await fetch(baseUrl + path, {
+      headers: { Authorization: 'Bearer valid-paper-user-token' },
+    });
+    assert.equal(response.status, 200);
+    const body = await response.json() as any;
+    assert.equal(body.provider, 'ALPACA_HISTORICAL_OPTIONS');
+    assert.equal(body.feed, 'indicative');
+    assert.equal(body.readOnly, true);
+    assert.equal(body.executionEligible, false);
+    const capturedRequest = (received as any).input as any;
+    assert.ok(capturedRequest, 'authenticated valid OCC request must reach the historical-data provider');
+    assert.equal(capturedRequest.feed, 'indicative');
+    assert.equal(capturedRequest.symbols[0], 'AAPL261218C00200000');
+    assert.equal(body.barsBySymbol['AAPL261218C00200000'][0].close, 2.1);
+  }, [], research);
+});
 
 test('quantValidation router serves summary, parity audit, stress suite, triple barrier ablation, and shortfall monitor', async () => {
   const baseOrderTs = Date.parse('2026-06-15T14:00:00.000Z');
