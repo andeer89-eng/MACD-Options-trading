@@ -49,6 +49,33 @@ function extractOpraEntitlementReason(err: unknown): string | null {
   return null;
 }
 
+export function createAlpacaIexUnderlyingSpotProvider(
+  alpaca: OpraSnapshotsRouterOptions['alpaca'],
+  now: () => number = Date.now,
+) {
+  return async (symbol: string) => {
+    // Keep the underlying reference on the same authenticated Alpaca market-data
+    // boundary as the option snapshots. Yahoo fallback would silently mix feeds
+    // and could distort moneyness, DTE calibration and Greeks.
+    const endMs = now();
+    const start = new Date(endMs - 10 * 86_400_000).toISOString();
+    const end = new Date(endMs + 60_000).toISOString();
+    const result = await alpaca.getHistoricalEquityBars({ symbol, start, end, limit: 20 });
+    const latest = [...(result.bars || [])]
+      .filter((bar) => Number.isFinite(bar.timestampMs) && Number.isFinite(bar.close) && bar.close > 0)
+      .sort((a, b) => b.timestampMs - a.timestampMs)[0];
+    if (!latest) {
+      throw new Error(`Alpaca IEX returned no valid underlying reference price for ${symbol}.`);
+    }
+    return {
+      symbol,
+      price: latest.close,
+      source: 'ALPACA_IEX_1D_CLOSE',
+      timestamp: new Date(latest.timestampMs).toISOString(),
+    };
+  };
+}
+
 export function createOpraSnapshotsRouter(options: OpraSnapshotsRouterOptions): Router {
   const router = Router();
   const now = options.now ?? Date.now;
@@ -58,32 +85,7 @@ export function createOpraSnapshotsRouter(options: OpraSnapshotsRouterOptions): 
     now,
     getOptionContracts: (params) => options.alpaca.getOptionContracts(params),
     getOptionSnapshots: (params) => options.alpaca.getOptionSnapshots(params),
-    getUnderlyingSpot: async (symbol) => {
-      // Keep the underlying reference on the same authenticated Alpaca market-data
-      // boundary as the option snapshots. Yahoo fallback would silently mix feeds
-      // and could distort moneyness, DTE calibration and Greeks.
-      const endMs = now();
-      const start = new Date(endMs - 10 * 86_400_000).toISOString();
-      const end = new Date(endMs + 60_000).toISOString();
-      const result = await options.alpaca.getHistoricalEquityBars({
-        symbol,
-        start,
-        end,
-        limit: 20,
-      });
-      const latest = [...(result.bars || [])]
-        .filter((bar) => Number.isFinite(bar.timestampMs) && Number.isFinite(bar.close) && bar.close > 0)
-        .sort((a, b) => b.timestampMs - a.timestampMs)[0];
-      if (!latest) {
-        throw new Error(`Alpaca IEX returned no valid underlying reference price for ${symbol}.`);
-      }
-      return {
-        symbol,
-        price: latest.close,
-        source: 'ALPACA_IEX_1D_CLOSE',
-        timestamp: new Date(latest.timestampMs).toISOString(),
-      };
-    },
+    getUnderlyingSpot: createAlpacaIexUnderlyingSpotProvider(options.alpaca, now),
   });
 
   router.get('/api/research/opra-snapshots', async (req: Request, res: Response) => {
