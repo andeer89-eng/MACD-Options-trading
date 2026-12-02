@@ -5,6 +5,7 @@ import { evaluatePaperRuntimeStatus, type PaperRuntimeInput } from './paperRunti
 function input(overrides: Partial<PaperRuntimeInput> = {}): PaperRuntimeInput {
   return {
     brokerConfigured: true,
+    brokerVerified: true,
     brokerMode: 'PAPER',
     paperEndpoint: 'https://paper-api.alpaca.markets',
     paperViolation: false,
@@ -63,5 +64,13 @@ test('Paper runtime independently reports Stock and Option arming states', () =>
     },
   }));
   assert.equal(status.stockOrderRoutingEnabled, true);
+  assert.equal(status.optionOrderRoutingEnabled, false);
+});
+
+test('Paper runtime keeps order routing blocked until the Alpaca Paper account is verified', () => {
+  const status = evaluatePaperRuntimeStatus(input({ brokerVerified: false }));
+  assert.equal(status.status, 'PAPER_BROKER_UNVERIFIED');
+  assert.equal(status.paperOnly, true);
+  assert.equal(status.stockOrderRoutingEnabled, false);
   assert.equal(status.optionOrderRoutingEnabled, false);
 });
