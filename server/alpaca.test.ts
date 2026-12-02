@@ -177,6 +177,77 @@ describe('Alpaca historical equity research data', () => {
   });
 });
 
+describe('Alpaca historical option bars', () => {
+  const env = {
+    APCA_API_KEY_ID: 'PKTEST_PAPER_KEY',
+    APCA_API_SECRET_KEY: 'TEST_PAPER_SECRET',
+    APCA_API_BASE_URL: 'https://paper-api.alpaca.markets',
+  };
+  const params = {
+    symbols: ['AAPL261218C00200000', 'AAPL261218P00190000'],
+    start: '2026-11-01T00:00:00Z',
+    end: '2026-11-30T23:59:59Z',
+    timeframe: '1Day' as const,
+    feed: 'indicative' as const,
+    limit: 1000,
+  };
+
+  it('fetches explicitly selected indicative historical bars and follows global page tokens', async () => {
+    const requested: string[] = [];
+    const service = createAlpacaService({
+      env,
+      now: () => Date.parse('2026-12-02T20:00:00Z'),
+      fetchImpl: async (input) => {
+        const url = new URL(String(input));
+        requested.push(url.searchParams.get('page_token') || '');
+        assert.equal(url.pathname, '/v1beta1/options/bars');
+        assert.equal(url.searchParams.get('symbols'), params.symbols.join(','));
+        assert.equal(url.searchParams.get('timeframe'), '1Day');
+        assert.equal(url.searchParams.get('feed'), 'indicative');
+        assert.equal(url.searchParams.get('sort'), 'asc');
+        const first = !url.searchParams.has('page_token');
+        const symbol = first ? params.symbols[0] : params.symbols[1];
+        return new Response(JSON.stringify({
+          bars: {
+            [symbol]: [{
+              t: first ? '2026-11-02T05:00:00Z' : '2026-11-03T05:00:00Z',
+              o: 2.1, h: 2.4, l: 2.0, c: 2.3, v: 120, n: 9, vw: 2.2,
+            }],
+          },
+          next_page_token: first ? 'next-page' : null,
+        }), { status: 200 });
+      },
+    });
+
+    const result = await service.getHistoricalOptionBars(params);
+    assert.deepEqual(requested, ['', 'next-page']);
+    assert.equal(result.complete, true);
+    assert.equal(result.feed, 'indicative');
+    assert.equal(result.barsBySymbol[params.symbols[0]][0].close, 2.3);
+    assert.equal(result.barsBySymbol[params.symbols[1]][0].tradeCount, 9);
+    assert.equal(result.barsBySymbol[params.symbols[0]][0].vwap, 2.2);
+    assert.equal(result.barsBySymbol[params.symbols[1]].length, 1);
+  });
+
+  it('fails closed for malformed bars, unsupported contracts and implicit feed selection', async () => {
+    const service = createAlpacaService({ env, fetchImpl: async () => new Response(JSON.stringify({
+      bars: { [params.symbols[0]]: [{ t: '2026-11-02T05:00:00Z', o: 2, h: 1, l: 1, c: 2, v: 1 }] },
+      next_page_token: null,
+    }), { status: 200 }) });
+    await assert.rejects(service.getHistoricalOptionBars({ ...params, feed: undefined as any }), /explicitly opra or indicative/);
+    await assert.rejects(service.getHistoricalOptionBars({ ...params, symbols: ['AAPL'] }), /valid OCC contract symbols/);
+    await assert.rejects(service.getHistoricalOptionBars(params), /malformed historical option bars/);
+  });
+
+  it('preserves OPRA entitlement errors rather than silently switching to indicative', async () => {
+    const service = createAlpacaService({
+      env,
+      fetchImpl: async () => new Response(JSON.stringify({ message: 'OPRA subscription required' }), { status: 403 }),
+    });
+    await assert.rejects(service.getHistoricalOptionBars({ ...params, feed: 'opra' }), /OPRA subscription required/);
+  });
+});
+
 describe('Authenticated Hikyuu parity research route', () => {
   it('re-fetches the exact Alpaca source dataset and rejects changed data', async () => {
     const bars: Array<{
