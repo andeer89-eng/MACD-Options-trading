@@ -215,6 +215,102 @@ test('accounting: net P&L reconciles to legs, fees and aggregate metrics', () =>
   assertTradeAccounting(run(fixtureCandles()));
 });
 
+type SimulatedTrade = BacktestResult['trades'][number];
+
+function sizeForBudget(activeConfig: BacktestConfig, trade: SimulatedTrade, budget: number): number {
+  const riskPerShare = Math.max(0.1, Math.abs(trade.entryPrice - trade.stopLoss));
+  return Math.min(
+    Math.floor((budget * activeConfig.riskPerTradePct) / 100 / riskPerShare),
+    Math.floor((budget * 0.4) / trade.entryPrice)
+  );
+}
+
+function assertCompoundedSizing(result: BacktestResult, activeConfig: BacktestConfig) {
+  const closed = result.trades.filter((trade) => trade.status !== 'open');
+  assert.ok(closed.length >= 2, 'fixture must close several trades');
+
+  const flatQuantities = closed.map((trade) =>
+    sizeForBudget(activeConfig, trade, activeConfig.initialBalance)
+  );
+  let equity = activeConfig.initialBalance;
+
+  for (const trade of closed) {
+    assert.equal(
+      trade.quantity,
+      sizeForBudget(activeConfig, trade, equity),
+      `trade ${trade.tradeNumber} must size off current equity ($${equity}), not the initial balance`
+    );
+    equity = round2(equity + trade.netPnl);
+  }
+
+  assert.notDeepEqual(
+    closed.map((trade) => trade.quantity),
+    flatQuantities,
+    'sizing must follow the equity curve, not stay pinned to the initial balance'
+  );
+  assert.ok(
+    Math.abs(equity - (activeConfig.initialBalance + result.metrics.netPnl)) <= 0.5,
+    'the running equity must end at the balance the metrics report'
+  );
+}
+
+/** Replaces the bar after entry with one that opens below the stop (a gap down). */
+function gapThroughStop(candles: Candle[], trade: SimulatedTrade) {
+  const barIndex = trade.entryIndex + 1;
+  const gapOpen = round2(trade.stopLoss * 0.94);
+  const gapped = candles.map((candle, index) =>
+    index === barIndex
+      ? {
+          ...candle,
+          open: gapOpen,
+          high: Math.max(gapOpen, candle.open),
+          low: round2(gapOpen * 0.995),
+          close: gapOpen,
+        }
+      : candle
+  );
+  return { candles: gapped, gapOpen, barIndex };
+}
+
+test('sizing compounds on current equity in both engines', () => {
+  assertCompoundedSizing(run(fixtureCandles()), config);
+  assertCompoundedSizing(runDivergence(divergenceCandles()), divergenceConfig);
+});
+
+test('drawdown percentage is anchored on peak equity, not the deposit', () => {
+  const candles = fixtureCandles();
+  const closed = run(candles).trades.filter((trade) => trade.status !== 'open');
+  assert.equal(closed[0].status, 'win', 'fixture must bank a gain before the injected loss');
+
+  // The first trade raises the peak, so the drawdown percentage must be measured
+  // against peak equity rather than against the original deposit.
+  const lossRun = run(gapThroughStop(candles, closed[1]).candles);
+  assert.ok(lossRun.metrics.maxDrawdown > 0, 'the injected gap must produce a drawdown');
+
+  let peak = 0;
+  let maxDrawdown = 0;
+  let peakAtWorst = 0;
+  for (const point of lossRun.equityCurvePoints) {
+    peak = Math.max(peak, point.cumNetPnl);
+    const drawdown = peak - point.cumNetPnl;
+    if (drawdown > maxDrawdown) {
+      maxDrawdown = drawdown;
+      peakAtWorst = peak;
+    }
+  }
+
+  assert.ok(Math.abs(lossRun.metrics.maxDrawdown - maxDrawdown) <= 0.01);
+  const equityAnchored = maxDrawdown / (config.initialBalance + peakAtWorst);
+  assert.ok(
+    Math.abs((lossRun.metrics.maxDrawdownPct ?? 0) - equityAnchored) < 1e-9,
+    'drawdown percentage must be measured against peak equity'
+  );
+  assert.ok(
+    equityAnchored < maxDrawdown / config.initialBalance,
+    'anchoring on the deposit would overstate risk once the account has grown'
+  );
+});
+
 test('execution: a stop touched through a gap fills at the gap, not the stop level', () => {
   assert.equal(resolveStopFillPrice({ open: 90 }, 95, 'long'), 90, 'gap-down long fills at the open');
   assert.equal(resolveStopFillPrice({ open: 100 }, 95, 'long'), 95, 'clean long stop fills at the stop');
@@ -227,21 +323,7 @@ test('execution: a stop touched through a gap fills at the gap, not the stop lev
   const first = base.trades[0];
   assert.ok(first && first.status !== 'open', 'fixture must close its first trade');
 
-  // Replace the bar right after entry with one that opens 6% below the stop.
-  const gapBarIndex = first.entryIndex + 1;
-  const gapOpen = round2(first.stopLoss * 0.94);
-  const gapped = candles.map((candle, index) =>
-    index === gapBarIndex
-      ? {
-          ...candle,
-          open: gapOpen,
-          high: Math.max(gapOpen, candle.open),
-          low: round2(gapOpen * 0.995),
-          close: gapOpen,
-        }
-      : candle
-  );
-
+  const { candles: gapped, gapOpen, barIndex: gapBarIndex } = gapThroughStop(candles, first);
   const trade = run(gapped).trades[0];
   assert.equal(trade.entryIndex, first.entryIndex, 'the gap bar must not move the entry');
   assert.equal(trade.exitIndex, gapBarIndex);

@@ -326,6 +326,9 @@ export function runBacktest(
 
   // Step 2: Sequential simulation
   let tradeCounter = 0;
+  // Position sizing is a fraction of the equity actually available at entry:
+  // risk must compound with gains and de-risk after losses.
+  let equity = initialBalance;
   let activeTrade: {
     setup: DivergenceSetup;
     direction: 'long' | 'short';
@@ -599,6 +602,7 @@ export function runBacktest(
           source: 'sync',
         });
 
+        equity = Number((equity + netPnl).toFixed(2));
         activeTrade = null;
       }
     }
@@ -638,14 +642,14 @@ export function runBacktest(
           const stopLoss = ps.stopLoss;
           const riskPerShare = Math.max(0.1, Math.abs(entryPrice - stopLoss));
 
-          const riskDollars = (initialBalance * riskPerTradePct) / 100;
+          const riskDollars = (equity * riskPerTradePct) / 100;
           let quantity = Math.floor(riskDollars / riskPerShare);
           if (quantity < 1) {
             pendingSetups.splice(pIdx, 1);
             continue;
           }
 
-          const maxSharesByCapital = Math.floor((initialBalance * 0.4) / entryPrice);
+          const maxSharesByCapital = Math.floor((equity * 0.4) / entryPrice);
           if (maxSharesByCapital < 1) {
             pendingSetups.splice(pIdx, 1);
             continue;
@@ -874,6 +878,9 @@ function runTosStrategyBacktest(
   const executions: Execution[] = [];
   const simulatedTrades: SimulatedTrade[] = [];
   let tradeCounter = 0;
+  // Position sizing is a fraction of the equity actually available at entry:
+  // risk must compound with gains and de-risk after losses.
+  let equity = initialBalance;
 
   interface ActiveTosTrade {
     setupType: SimulatedTrade['setupType'];
@@ -928,9 +935,9 @@ function runTosStrategyBacktest(
       const tp2 = Number(
         (signal.direction === 'long' ? entryPrice + stopDistance * signal.tp2Mult : entryPrice - stopDistance * signal.tp2Mult).toFixed(2)
       );
-      const riskDollars = (initialBalance * riskPerTradePct) / 100;
+      const riskDollars = (equity * riskPerTradePct) / 100;
       let quantity = Math.floor(riskDollars / stopDistance);
-      const maxSharesByCapital = Math.floor((initialBalance * 0.4) / entryPrice);
+      const maxSharesByCapital = Math.floor((equity * 0.4) / entryPrice);
       if (maxSharesByCapital < 1) continue;
       quantity = Math.min(quantity, maxSharesByCapital);
       if (quantity < 1) continue;
@@ -1148,6 +1155,7 @@ function runTosStrategyBacktest(
           source: 'sync',
         });
 
+        equity = Number((equity + netPnl).toFixed(2));
         activeTrade = null;
       }
       continue;
