@@ -106,7 +106,7 @@ export function createOptimizerRouter(
           symbol: cleanSymbol,
           start: startDate.toISOString(),
           end: endDate.toISOString(),
-          limit: Math.min(10_000, Math.max(2, days + 10)),
+          limit: Math.min(10_000, Math.max(2, Math.ceil((endDate.getTime() - startDate.getTime()) / 86_400_000) + 10)),
         });
         if (!historical.complete || historical.bars.length < 25) {
           return res.status(503).json({
