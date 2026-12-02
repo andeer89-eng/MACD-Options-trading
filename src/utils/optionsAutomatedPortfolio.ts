@@ -209,6 +209,8 @@ const STORAGE_KEY = 'rich_sp500_options_portfolio_v1';
  * realized P&L when the position closes.
  */
 export const OPTIONS_COMMISSION_PER_CONTRACT = 0.65;
+/** Upper bound of the rate the settings field offers and the resolver accepts. */
+export const OPTIONS_COMMISSION_PER_CONTRACT_MAX = 5;
 
 /**
  * Resolves a usable commission rate.
@@ -216,7 +218,9 @@ export const OPTIONS_COMMISSION_PER_CONTRACT = 0.65;
  * Accounts may override the default (some brokers charge $0, others $1.30 per
  * contract). An empty or unusable input keeps the previous rate (or the
  * default) instead of silently becoming a commission-free broker; an explicit
- * 0 stays 0, because that is a real fee schedule.
+ * 0 stays 0, because that is a real fee schedule. Anything above the field's
+ * advertised maximum is clamped to it, so the input never promises a limit the
+ * save path ignores.
  */
 export function resolveOptionsCommissionPerContract(
   value: unknown,
@@ -225,9 +229,14 @@ export function resolveOptionsCommissionPerContract(
   const candidate = typeof value === 'number'
     ? value
     : typeof value === 'string' && value.trim() !== '' ? Number(value) : Number.NaN;
-  if (Number.isFinite(candidate) && candidate >= 0) return candidate;
+  if (Number.isFinite(candidate) && candidate >= 0) {
+    return Math.min(candidate, OPTIONS_COMMISSION_PER_CONTRACT_MAX);
+  }
   const previous = Number(fallback);
-  return Number.isFinite(previous) && previous >= 0 ? previous : OPTIONS_COMMISSION_PER_CONTRACT;
+  if (Number.isFinite(previous) && previous >= 0) {
+    return Math.min(previous, OPTIONS_COMMISSION_PER_CONTRACT_MAX);
+  }
+  return OPTIONS_COMMISSION_PER_CONTRACT;
 }
 
 /** Commission for the execution legs of one exit at the account's own rate. */

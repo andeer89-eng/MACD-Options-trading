@@ -11,6 +11,7 @@ import {
   synthesizeOptionsEpisodesFromHistory,
   optionsLegCommission,
   OPTIONS_COMMISSION_PER_CONTRACT,
+  OPTIONS_COMMISSION_PER_CONTRACT_MAX,
   resolveOptionsCommissionPerContract,
   resetOptionsPortfolio,
   saveOptionsPortfolio,
@@ -421,6 +422,18 @@ test('an empty or invalid commission input keeps the previous rate, not a free b
   assert.equal(resolveOptionsCommissionPerContract(Number.NaN), OPTIONS_COMMISSION_PER_CONTRACT, 'Falls back to the default');
   assert.equal(resolveOptionsCommissionPerContract(0), 0, 'An explicit zero is a real commission-free broker');
   assert.equal(resolveOptionsCommissionPerContract('1.1'), 1.1, 'Numeric strings from the input are accepted');
+});
+
+test('a commission rate above the field maximum is clamped instead of saved as typed', () => {
+  // The settings input advertises max=5; the save path must honour that bound.
+  assert.equal(OPTIONS_COMMISSION_PER_CONTRACT_MAX, 5);
+  assert.equal(resolveOptionsCommissionPerContract(7), 5);
+  assert.equal(resolveOptionsCommissionPerContract('1e9'), 5);
+  assert.equal(resolveOptionsCommissionPerContract(Number.POSITIVE_INFINITY, 2), 2, 'An infinite rate is unusable, not clamped');
+  assert.equal(resolveOptionsCommissionPerContract(Number.NaN, 9), 5, 'The previous rate is bounded too');
+  assert.equal(resolveOptionsCommissionPerContract(5), 5, 'The boundary itself is accepted');
+  assert.equal(resolveOptionsCommissionPerContract(4.99), 4.99);
+  assert.equal(optionsLegCommission(2, 7), 10, 'A raw stored rate is bounded at the exit too');
 });
 
 test('resetOptionsPortfolio clears the journal but keeps the configured commission rate', () => {
