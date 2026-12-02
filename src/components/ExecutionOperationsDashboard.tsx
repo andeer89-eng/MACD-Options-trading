@@ -311,6 +311,7 @@ export const ExecutionOperationsDashboard: React.FC = () => {
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-2 text-xs">
           <div className="rounded-lg bg-zinc-950/70 p-3"><div className="text-zinc-500">Paper endpoint</div><div className="mt-1 font-semibold text-white">{data.paperRuntime?.paperOnly ? 'Verified' : 'Blocked'}</div></div>
           <div className="rounded-lg bg-zinc-950/70 p-3"><div className="text-zinc-500">Execution master</div><div className="mt-1 font-semibold text-white">{data.paperRuntime?.executionMasterEnabled ? 'Enabled' : 'Disabled'}</div></div>
+          <div className="rounded-lg bg-zinc-950/70 p-3"><div className="text-zinc-500">Paper account auth</div><div className="mt-1 font-semibold text-white">{data.paperRuntime?.brokerVerified ? 'Verified' : 'Unverified'}</div></div>
           <div className="rounded-lg bg-zinc-950/70 p-3"><div className="text-zinc-500">Stock bot routing</div><div className="mt-1 font-semibold text-white">{data.paperRuntime?.stockOrderRoutingEnabled ? 'Armed' : 'Disarmed'}</div></div>
           <div className="rounded-lg bg-zinc-950/70 p-3"><div className="text-zinc-500">Options bot routing</div><div className="mt-1 font-semibold text-white">{data.paperRuntime?.optionOrderRoutingEnabled ? 'Armed' : 'Disarmed'}</div></div>
         </div>
