@@ -23,7 +23,7 @@ import {
 import { runCrossBotPortfolioStressSuite } from '../../src/utils/crossBotStressSuite.ts';
 import type { PortfolioRiskPosition } from '../../src/utils/portfolioRiskEngine.ts';
 import type { Candle } from '../../src/utils/trullasStrategy.ts';
-import { FirebaseAuthUnavailableError } from '../services/firebaseAuth.ts';
+import { extractFirebaseIdToken, FirebaseAuthUnavailableError } from '../services/firebaseAuth.ts';
 import { buildCommitteeStockCounterfactualOutcome } from '../services/committeeReviewCounterfactualOutcome.ts';
 import {
   CommitteeReviewJournalError,
@@ -228,15 +228,14 @@ export function createQuantValidationRouter(options: QuantValidationRouterOption
         return;
       }
 
-      const authorization = req.header('authorization') || '';
-      const match = /^Bearer\s+([^\s]+)$/i.exec(authorization);
-      if (!match) {
+      const { token } = extractFirebaseIdToken(req);
+      if (!token) {
         res.status(401).json({ error: 'Firebase authentication required.' });
         return;
       }
       let uid: string;
       try {
-        uid = (await options.verifyToken(match[1])).uid;
+        uid = (await options.verifyToken(token)).uid;
       } catch (error) {
         if (error instanceof FirebaseAuthUnavailableError) {
           res.status(503).json({ error: 'Authentication service temporarily unavailable.' });
@@ -401,9 +400,8 @@ export function createQuantValidationRouter(options: QuantValidationRouterOption
         return;
       }
 
-      const authorization = req.header('authorization') || '';
-      const match = /^Bearer\s+([^\s]+)$/i.exec(authorization);
-      if (!match) {
+      const { token } = extractFirebaseIdToken(req);
+      if (!token) {
         res.status(401).json({ error: 'Firebase authentication required.' });
         return;
       }
@@ -413,7 +411,7 @@ export function createQuantValidationRouter(options: QuantValidationRouterOption
       }
       let uid: string;
       try {
-        uid = (await options.verifyToken(match[1])).uid;
+        uid = (await options.verifyToken(token)).uid;
       } catch (error) {
         if (error instanceof FirebaseAuthUnavailableError) {
           res.status(503).json({ error: 'Authentication service temporarily unavailable.' });
@@ -552,15 +550,14 @@ export function createQuantValidationRouter(options: QuantValidationRouterOption
         res.status(503).json({ error: 'Committee counterfactual outcome listing is not configured.' });
         return;
       }
-      const authorization = req.header('authorization') || '';
-      const match = /^Bearer\s+([^\s]+)$/i.exec(authorization);
-      if (!match) {
+      const { token } = extractFirebaseIdToken(req);
+      if (!token) {
         res.status(401).json({ error: 'Firebase authentication required.' });
         return;
       }
       let uid: string;
       try {
-        uid = (await options.verifyToken(match[1])).uid;
+        uid = (await options.verifyToken(token)).uid;
       } catch (error) {
         if (error instanceof FirebaseAuthUnavailableError) {
           res.status(503).json({ error: 'Authentication service temporarily unavailable.' });

@@ -11,6 +11,7 @@ import {
 } from 'lucide-react';
 import { fetchJsonSafe } from '../utils/safeFetchJson';
 import { auth } from '../lib/firebase';
+import { buildFirebaseAuthHeaders } from '../utils/firebaseAuthHeaders';
 
 export interface ResearchCommitteeResponse {
   symbol: string;
@@ -116,10 +117,10 @@ export const ResearchCommitteePanel: React.FC<ResearchCommitteePanelProps> = ({
     setLoading(true);
     setError(null);
     try {
-      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      let headers: Record<string, string> = { 'Content-Type': 'application/json' };
       const currentUser = auth.currentUser;
       if (currentUser) {
-        headers.Authorization = `Bearer ${await currentUser.getIdToken()}`;
+        headers = buildFirebaseAuthHeaders(await currentUser.getIdToken(), headers);
       }
       const resp = await fetchJsonSafe<ResearchCommitteeResponse | { error?: string }>(
         '/api/research/committee',

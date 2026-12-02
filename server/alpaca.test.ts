@@ -526,6 +526,16 @@ describe('Alpaca Paper Trading Enforcement & Proxy Routes', () => {
       assert.deepEqual(ovJson.equityPositions, []);
       assert.deepEqual(ovJson.optionPositions, []);
 
+      const customHeaderRes = await fetch(`${baseUrl}/api/alpaca/overview`, {
+        headers: { 'X-Firebase-Id-Token': validToken },
+      });
+      assert.equal(customHeaderRes.status, 200);
+
+      const badCustomHeaderRes = await fetch(`${baseUrl}/api/alpaca/overview`, {
+        headers: { 'X-Firebase-Id-Token': `${tokenHeader}.${tokenClaims}.${tamperedSignature}` },
+      });
+      assert.equal(badCustomHeaderRes.status, 401);
+
       const releaseGateRes = await fetch(`${baseUrl}/api/alpaca/paper-release-gate`, {
         headers: firebaseAuthHeaders(),
       });

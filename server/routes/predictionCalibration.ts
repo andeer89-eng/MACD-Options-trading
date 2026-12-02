@@ -2,7 +2,7 @@ import { Router, type Request, type Response } from 'express';
 import type { PredictionOutcome, PredictionSnapshotInput } from '../services/predictionJournal.ts';
 import type { Candle } from '../../src/utils/trullasStrategy.ts';
 import { labelStockBotDecisionCounterfactual } from '../services/shadowDecisionOutcomeLabeller.ts';
-import { createFirebaseIdTokenVerifier, FirebaseAuthUnavailableError } from '../services/firebaseAuth.ts';
+import { createFirebaseIdTokenVerifier, extractFirebaseIdToken, FirebaseAuthUnavailableError } from '../services/firebaseAuth.ts';
 import {
   createFirestorePredictionJournal,
   FirestorePredictionJournalError,
@@ -103,15 +103,14 @@ export function createPredictionCalibrationRouter(options: {
       res.status(503).json({ error: 'Bot decision journal storage is not configured.' });
       return;
     }
-    const authorization = req.header('authorization') || '';
-    const match = /^Bearer\s+([^\s]+)$/i.exec(authorization);
-    if (!match) {
+    const { token } = extractFirebaseIdToken(req);
+    if (!token) {
       res.status(401).json({ error: 'Firebase authentication required.' });
       return;
     }
     let uid: string;
     try {
-      uid = (await verifyToken(match[1])).uid;
+      uid = (await verifyToken(token)).uid;
     } catch (error) {
       if (error instanceof FirebaseAuthUnavailableError) res.status(503).json({ error: 'Authentication service temporarily unavailable.' });
       else res.status(401).json({ error: 'Invalid or expired Firebase ID token.' });
@@ -172,15 +171,14 @@ export function createPredictionCalibrationRouter(options: {
       res.status(503).json({ error: 'Bot decision outcome storage is not configured.' });
       return;
     }
-    const authorization = req.header('authorization') || '';
-    const match = /^Bearer\s+([^\s]+)$/i.exec(authorization);
-    if (!match) {
+    const { token } = extractFirebaseIdToken(req);
+    if (!token) {
       res.status(401).json({ error: 'Firebase authentication required.' });
       return;
     }
     let uid: string;
     try {
-      uid = (await verifyToken(match[1])).uid;
+      uid = (await verifyToken(token)).uid;
     } catch (error) {
       if (error instanceof FirebaseAuthUnavailableError) res.status(503).json({ error: 'Authentication service temporarily unavailable.' });
       else res.status(401).json({ error: 'Invalid or expired Firebase ID token.' });
@@ -226,15 +224,14 @@ export function createPredictionCalibrationRouter(options: {
       res.status(503).json({ error: 'Historical daily market data is not configured for counterfactual labeling.' });
       return;
     }
-    const authorization = req.header('authorization') || '';
-    const match = /^Bearer\s+([^\s]+)$/i.exec(authorization);
-    if (!match) {
+    const { token } = extractFirebaseIdToken(req);
+    if (!token) {
       res.status(401).json({ error: 'Firebase authentication required.' });
       return;
     }
     let uid: string;
     try {
-      uid = (await verifyToken(match[1])).uid;
+      uid = (await verifyToken(token)).uid;
     } catch (error) {
       if (error instanceof FirebaseAuthUnavailableError) res.status(503).json({ error: 'Authentication service temporarily unavailable.' });
       else res.status(401).json({ error: 'Invalid or expired Firebase ID token.' });
@@ -343,15 +340,14 @@ export function createPredictionCalibrationRouter(options: {
       res.status(503).json({ error: 'Pending prediction storage is not configured.' });
       return;
     }
-    const authorization = req.header('authorization') || '';
-    const match = /^Bearer\s+([^\s]+)$/i.exec(authorization);
-    if (!match) {
+    const { token } = extractFirebaseIdToken(req);
+    if (!token) {
       res.status(401).json({ error: 'Firebase authentication required.' });
       return;
     }
     let uid: string;
     try {
-      uid = (await verifyToken(match[1])).uid;
+      uid = (await verifyToken(token)).uid;
     } catch (error) {
       if (error instanceof FirebaseAuthUnavailableError) res.status(503).json({ error: 'Authentication service temporarily unavailable.' });
       else res.status(401).json({ error: 'Invalid or expired Firebase ID token.' });
@@ -401,16 +397,15 @@ export function createPredictionCalibrationRouter(options: {
       return;
     }
 
-    const authorization = req.header('authorization') || '';
-    const match = /^Bearer\s+([^\s]+)$/i.exec(authorization);
-    if (!match) {
+    const { token } = extractFirebaseIdToken(req);
+    if (!token) {
       res.status(401).json({ error: 'Firebase authentication required.' });
       return;
     }
 
     let uid: string;
     try {
-      const verified = await verifyToken(match[1]);
+      const verified = await verifyToken(token);
       uid = verified.uid;
     } catch (error) {
       if (error instanceof FirebaseAuthUnavailableError) {
@@ -457,15 +452,14 @@ export function createPredictionCalibrationRouter(options: {
       res.status(503).json({ error: 'Prediction outcome storage is not configured.' });
       return;
     }
-    const authorization = req.header('authorization') || '';
-    const match = /^Bearer\s+([^\s]+)$/i.exec(authorization);
-    if (!match) {
+    const { token } = extractFirebaseIdToken(req);
+    if (!token) {
       res.status(401).json({ error: 'Firebase authentication required.' });
       return;
     }
     let uid: string;
     try {
-      uid = (await verifyToken(match[1])).uid;
+      uid = (await verifyToken(token)).uid;
     } catch (error) {
       if (error instanceof FirebaseAuthUnavailableError) res.status(503).json({ error: 'Authentication service temporarily unavailable.' });
       else res.status(401).json({ error: 'Invalid or expired Firebase ID token.' });
@@ -508,16 +502,15 @@ export function createPredictionCalibrationRouter(options: {
       return;
     }
 
-    const authorization = req.header('authorization') || '';
-    const match = /^Bearer\s+([^\s]+)$/i.exec(authorization);
-    if (!match) {
+    const { token } = extractFirebaseIdToken(req);
+    if (!token) {
       res.status(401).json({ error: 'Firebase authentication required.' });
       return;
     }
 
     let uid: string;
     try {
-      const verified = await verifyToken(match[1]);
+      const verified = await verifyToken(token);
       uid = verified.uid;
     } catch (error) {
       if (error instanceof FirebaseAuthUnavailableError) {

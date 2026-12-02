@@ -54,6 +54,7 @@ import {
 import { parseBrokerCsvToJournalEntries } from '../utils/csvJournalImport';
 import { syncAlpacaOverviewToLocalJournal } from '../hooks/useAlpacaPaper';
 import { fetchJsonSafe } from '../utils/safeFetchJson';
+import { buildFirebaseAuthHeaders } from '../utils/firebaseAuthHeaders';
 import {
   loadAuditLedger,
   verifyAuditChain,
@@ -203,7 +204,7 @@ export const TradeJournalView: React.FC<TradeJournalViewProps> = ({
     try {
       const token = await user.getIdToken();
       const resp = await fetchJsonSafe<any>('/api/alpaca/overview', {
-        headers: { Authorization: `Bearer ${token}` },
+        headers: buildFirebaseAuthHeaders(token),
       });
       const data = resp.ok ? resp.data : null;
       if (!data?.configured || !data?.account) {

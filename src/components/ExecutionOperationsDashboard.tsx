@@ -5,6 +5,7 @@ import {
 } from 'lucide-react';
 import { onAuthStateChanged } from 'firebase/auth';
 import { auth } from '../lib/firebase';
+import { buildFirebaseAuthHeaders } from '../utils/firebaseAuthHeaders';
 
 type AlertRow = {
   alertId: string; type: string; severity: 'INFO' | 'WARNING' | 'CRITICAL';
@@ -71,7 +72,7 @@ export const ExecutionOperationsDashboard: React.FC = () => {
     const token = await user.getIdToken();
     const response = await fetch(path, {
       ...init,
-      headers: { Authorization: `Bearer ${token}`, ...(init?.headers || {}) },
+      headers: { ...buildFirebaseAuthHeaders(token), ...(init?.headers || {}) },
     });
     const body = await response.json().catch(() => ({}));
     if (!response.ok) throw new Error(body.error || `Request failed (HTTP ${response.status}).`);

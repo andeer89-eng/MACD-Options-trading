@@ -65,6 +65,7 @@ import { useAlpacaPaper, fetchAlpacaOptionContracts, fetchAlpacaOptionSnapshots 
 import { useMarketHealth } from '../hooks/useMarketHealth';
 import { fetchJsonSafe } from '../utils/safeFetchJson';
 import { auth } from '../lib/firebase';
+import { buildFirebaseAuthHeaders } from '../utils/firebaseAuthHeaders';
 import {
   alpacaPositionsToOptionsPositions,
   alpacaOrdersToOptionsHistory,
@@ -926,10 +927,9 @@ export const OptionsAutomatedPortfolioManager: React.FC<OptionsAutomatedPortfoli
       await auth.authStateReady();
       const user = auth.currentUser;
       if (!user) throw new Error('Sign in with an authorized account to run the OPTION server shadow cycle.');
-      const headers = {
-        Authorization: `Bearer ${await user.getIdToken()}`,
+      const headers = buildFirebaseAuthHeaders(await user.getIdToken(), {
         'Content-Type': 'application/json',
-      };
+      });
       const portfolio = {
         targetDelta: Number(account.targetDelta),
         profitTakePercent: Number(account.profitTakePercent),
@@ -946,10 +946,13 @@ export const OptionsAutomatedPortfolioManager: React.FC<OptionsAutomatedPortfoli
       };
       const stored = await fetchJsonSafe<{ state?: { version?: number } }>(
         '/api/alpaca/bot/portfolio/OPTION',
-        { headers, retryOnHtml: false }
+        { headers }
       );
       if (!stored.ok || !Number.isInteger(stored.data?.state?.version)) {
-        throw new Error(stored.error || 'Unable to load the persisted OPTION portfolio version.');
+        const msg = stored.isHtmlFallback
+          ? `${stored.error || 'Endpoint returned HTML instead of JSON.'} Reîncarcă previzualizarea dacă serverul tocmai a repornit.`
+          : (stored.error || 'Unable to load the persisted OPTION portfolio version.');
+        throw new Error(msg);
       }
       const saved = await fetchJsonSafe<{ state?: { version?: number } }>(
         '/api/alpaca/bot/portfolio/OPTION',
@@ -1299,6 +1302,11 @@ export const OptionsAutomatedPortfolioManager: React.FC<OptionsAutomatedPortfoli
               <p className="text-amber-200/80 mt-0.5">
                 {overview?.message || alpacaError || 'Configure APCA_API_KEY_ID, APCA_API_SECRET_KEY, and APCA_API_BASE_URL=https://paper-api.alpaca.markets in server .env to enable Paper OCC options routing and live history sync.'}
               </p>
+              {auth.currentUser?.uid && (
+                <p className="text-[11px] font-mono text-amber-300/90 mt-1.5">
+                  Firebase UID (for ALPACA_ALLOWED_UIDS): {auth.currentUser.uid}
+                </p>
+              )}
             </div>
           </div>
         )}

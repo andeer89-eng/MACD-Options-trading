@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Activity, AlertTriangle, CheckCircle2, RefreshCw, ShieldCheck } from 'lucide-react';
 import { useAuth } from '../lib/AuthProvider';
+import { buildFirebaseAuthHeaders } from '../utils/firebaseAuthHeaders';
 import { CalibrationMetrics, CalibrationPayload, CalibrationCohort as Cohort, CalibrationAssetReport as AssetReport,
   WalkForwardAssetReport, WilsonInterval, parseCalibrationPayload, selectCalibrationReport } from '../utils/predictionCalibrationView';
 
@@ -209,7 +210,7 @@ function PendingPredictionReviewQueue() {
     try {
       const token = await user.getIdToken();
       const response = await fetch(`/api/research/predictions/pending?assetClass=${assetClass}&limit=${pageSize}&offset=${nextOffset}`,
-        { headers: { Authorization: `Bearer ${token}` }, cache: 'no-store' });
+        { headers: buildFirebaseAuthHeaders(token), cache: 'no-store' });
       const body = await response.json().catch(() => ({}));
       if (!response.ok) throw new Error(body?.error || `Queue request failed (HTTP ${response.status}).`);
       if (body?.integrity?.valid !== true || body?.integrity?.headMatches !== true || !Array.isArray(body.predictions)) throw new Error('Journal integrity is unverified; rows withheld.');
@@ -242,7 +243,7 @@ function PendingPredictionReviewQueue() {
       const payload = { assetClass, realizedAt, observedAt, outcome, labelSource: 'manual-review',
         ...numeric, ...(assetClass === 'OPTION' ? { exitMethod } : {}) };
       const response = await fetch(`/api/research/predictions/${encodeURIComponent(selected.predictionId)}/outcome`, {
-        method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }, body: JSON.stringify(payload),
+        method: 'POST', headers: buildFirebaseAuthHeaders(token, { 'Content-Type': 'application/json' }), body: JSON.stringify(payload),
       });
       const body = await response.json().catch(() => ({}));
       if (!response.ok) throw new Error(body?.error || `Outcome label failed (HTTP ${response.status}).`);
@@ -320,7 +321,7 @@ export const PredictionCalibrationDashboard: React.FC = () => {
       const token = await user.getIdToken();
       const response = await fetch(`/api/research/prediction-calibration?minimumSampleSize=${minimumSampleSize}`, {
         method: 'GET',
-        headers: { Authorization: `Bearer ${token}`, Accept: 'application/json' },
+        headers: buildFirebaseAuthHeaders(token, { Accept: 'application/json' }),
         cache: 'no-store',
       });
       const body = await response.json().catch(() => ({}));

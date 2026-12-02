@@ -31,6 +31,7 @@ import {
 } from '../services/committeeReviewJournal.ts';
 import {
   createFirebaseIdTokenVerifier,
+  extractFirebaseIdToken,
   FirebaseAuthUnavailableError,
 } from '../services/firebaseAuth.ts';
 import {
@@ -193,13 +194,13 @@ async function authenticateCommitteeRequest(
   if (!verifyToken) {
     return { ok: false, failure: { status: 503, error: 'Firebase authentication is not configured.' } };
   }
-  const match = /^Bearer\s+([^\s]+)$/i.exec(req.header('authorization') || '');
-  if (!match) {
+  const { token } = extractFirebaseIdToken(req);
+  if (!token) {
     return { ok: false, failure: { status: 401, error: 'Firebase authentication required.' } };
   }
   let uid: string;
   try {
-    uid = (await verifyToken(match[1])).uid;
+    uid = (await verifyToken(token)).uid;
   } catch (error) {
     return {
       ok: false,
@@ -290,10 +291,9 @@ export function createCommitteeRouter(options: CommitteeRouterOptions): Router {
     res.setHeader('Vary', 'Authorization');
 
     let ownerId: string | null = null;
-    const authorization = req.header('authorization') || '';
-    if (authorization) {
-      const match = /^Bearer\s+([^\s]+)$/i.exec(authorization);
-      if (!match) {
+    const extractedAuth = extractFirebaseIdToken(req);
+    if (extractedAuth.present) {
+      if (!extractedAuth.token) {
         res.status(401).json({ error: 'Invalid Firebase bearer token.' });
         return;
       }
@@ -302,7 +302,7 @@ export function createCommitteeRouter(options: CommitteeRouterOptions): Router {
         return;
       }
       try {
-        ownerId = (await verifyToken(match[1])).uid;
+        ownerId = (await verifyToken(extractedAuth.token)).uid;
       } catch (error) {
         if (error instanceof FirebaseAuthUnavailableError) {
           res.status(503).json({ error: 'Authentication service temporarily unavailable.' });
