@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { generateKeyPairSync } from 'node:crypto';
 import { createFirestorePredictionJournal, FirestorePredictionJournalError } from './predictionJournalFirestore.ts';
-import type { PredictionSnapshot, PredictionSnapshotInput, BotDecisionSnapshotInput, StockBotDecisionOutcome } from './predictionJournal.ts';
+import type { PredictionSnapshot, PredictionSnapshotInput, BotDecisionSnapshotInput, StockBotDecisionOutcome, CommitteeJudgeDecisionSnapshotInput } from './predictionJournal.ts';
 
 const { privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048,
   privateKeyEncoding: { type: 'pkcs8', format: 'pem' }, publicKeyEncoding: { type: 'spki', format: 'pem' } });
@@ -22,7 +22,7 @@ function asPredictionInput(snapshot: PredictionSnapshot): PredictionSnapshotInpu
   return input;
 }
 
-function fakeFirestore() {
+function fakeFirestore(options: { beforeCommit?: (eventType: string, commitIndex: number) => Promise<void> | void } = {}) {
   const docs = new Map<string, { fields: Record<string, any>; updateTime: string }>();
   let revision = 0;
   let commitCalls = 0;
@@ -36,6 +36,7 @@ function fakeFirestore() {
     if (init?.method === 'POST' && path === ':commit') {
       commitCalls++;
       const payload = JSON.parse(String(init.body));
+      await options.beforeCommit?.(payload.writes[0]?.update?.fields?.eventType?.stringValue ?? '', commitCalls);
       for (const write of payload.writes) {
         const name = write.update.name;
         const current = docs.get(name);
@@ -629,4 +630,93 @@ test('rejects counterfactual outcomes that do not match the persisted decision d
     (error: unknown) => error instanceof FirestorePredictionJournalError && error.status === 400,
   );
   assert.equal(fake.counts().commitCalls, 1);
+});
+
+function judgeDecisionInput(decisionId = 'a'.repeat(64)): CommitteeJudgeDecisionSnapshotInput {
+  return {
+    decisionId, candidateId: 'c'.repeat(64), assetClass: 'STOCK', symbol: 'AAPL',
+    direction: 'BULLISH', createdAt: 9_000, packId: 'pack-test', packSha256: 'd'.repeat(64),
+    asOf: 8_000, sourceCount: 1, committeeGeneratedAt: 8_500,
+    committeeDecision: 'VETO', committeeRiskMultiplierCeiling: 0,
+    committeeReasons: ['Fixture veto reason.'], committeeAssessments: [], judge: null,
+    model: 'test-model', promptVersion: 'test-prompt-v1',
+    outcomeContext: { schemaVersion: '1.0.0', assetClass: 'STOCK', signalTimestamp: 8_000,
+      signalDate: '1970-01-01', direction: 'long', entryReferencePrice: 100, stopPrice: 98,
+      atr: 2, policyVersion: 'X1_fixed_v1' },
+  };
+}
+
+test('collapses concurrent label attempts into the single stored attempt', async () => {
+  let markBlocked!: () => void;
+  const blocked = new Promise<void>((resolve) => { markBlocked = resolve; });
+  let releaseFirst!: () => void;
+  const firstCommitGate = new Promise<void>((resolve) => { releaseFirst = resolve; });
+  const fake = fakeFirestore({
+    beforeCommit: async (eventType, commitIndex) => {
+      // Hold the first attempt's commit so the second request reads a journal
+      // without it and computes the same attempt number against a later clock.
+      if (eventType !== 'COMMITTEE_JUDGE_LABEL_ATTEMPT_RECORDED' || commitIndex !== 2) return;
+      markBlocked();
+      await firstCommitGate;
+    },
+  });
+  let clock = 20_000;
+  const journal = createFirestorePredictionJournal({
+    projectId: 'demo-project', serviceAccountJson, fetchImpl: fake.fetchImpl, now: () => clock,
+  });
+  const decision = judgeDecisionInput();
+  await journal.recordCommitteeJudgeDecision('owner_1', decision);
+
+  const first = journal.recordCommitteeJudgeLabelAttempt('owner_1', decision.decisionId, 'HISTORICAL_DATA_UNAVAILABLE');
+  await blocked;
+  clock += 5_000;
+  const second = await journal.recordCommitteeJudgeLabelAttempt('owner_1', decision.decisionId, 'HISTORICAL_DATA_UNAVAILABLE');
+  releaseFirst();
+  const firstResult = await first;
+
+  assert.equal(second.replayed, false);
+  if (second.event.eventType !== 'COMMITTEE_JUDGE_LABEL_ATTEMPT_RECORDED') {
+    throw new Error('expected a recorded attempt event');
+  }
+  assert.equal(second.event.attempt.attempt, 1);
+  assert.equal(firstResult.replayed, true);
+  assert.equal(firstResult.event.eventHash, second.event.eventHash);
+  const events = await journal.readEvents('owner_1');
+  assert.deepEqual(events.map(event => event.eventType), [
+    'COMMITTEE_JUDGE_DECISION_RECORDED',
+    'COMMITTEE_JUDGE_LABEL_ATTEMPT_RECORDED',
+  ]);
+  const verification = await journal.verify('owner_1');
+  assert.equal(verification.valid, true);
+  assert.equal(verification.headMatches, true);
+});
+
+test('refuses label attempts for unknown or closed decisions without writing', async () => {
+  const fake = fakeFirestore();
+  const journal = createFirestorePredictionJournal({
+    projectId: 'demo-project', serviceAccountJson, fetchImpl: fake.fetchImpl, now: () => 20_000,
+  });
+  const decision = judgeDecisionInput();
+  await assert.rejects(
+    () => journal.recordCommitteeJudgeLabelAttempt('owner_1', decision.decisionId, 'HISTORICAL_DATA_UNAVAILABLE'),
+    (error: unknown) => error instanceof FirestorePredictionJournalError && error.status === 409 &&
+      error.message.includes('COMMITTEE_JUDGE_DECISION_NOT_FOUND'),
+  );
+  await journal.recordCommitteeJudgeDecision('owner_1', decision);
+  await assert.rejects(
+    () => journal.recordCommitteeJudgeLabelAttempt('owner_1', decision.decisionId, 'OTHER_REASON' as any),
+    (error: unknown) => error instanceof FirestorePredictionJournalError && error.status === 400,
+  );
+  await journal.skipCommitteeJudgeDecisionOutcome('owner_1', decision.decisionId, 'MARKET_DATA_UNAVAILABLE');
+  await assert.rejects(
+    () => journal.recordCommitteeJudgeLabelAttempt('owner_1', decision.decisionId, 'HISTORICAL_DATA_UNAVAILABLE'),
+    (error: unknown) => error instanceof FirestorePredictionJournalError && error.status === 409 &&
+      error.message.includes('COMMITTEE_JUDGE_DECISION_SKIPPED'),
+  );
+  const events = await journal.readEvents('owner_1');
+  assert.deepEqual(events.map(event => event.eventType), [
+    'COMMITTEE_JUDGE_DECISION_RECORDED',
+    'COMMITTEE_JUDGE_OUTCOME_SKIPPED',
+  ]);
+  assert.equal(fake.counts().commitCalls, 2);
 });

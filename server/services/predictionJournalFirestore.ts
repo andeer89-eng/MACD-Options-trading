@@ -700,12 +700,29 @@ export function createFirestorePredictionJournal(options: {
       }
       throw new FirestorePredictionJournalError('Prediction journal semantic validation failed; Committee/Judge label attempt is blocked.', 409);
     }
+    // The attempt number is the identity of the event, so a retry that read the
+    // journal before its own attempt landed resolves to that attempt even when the
+    // clock advanced in between.
     const existing = events.find(event => event.eventType === 'COMMITTEE_JUDGE_LABEL_ATTEMPT_RECORDED' &&
-      event.attempt.decisionId === decisionId && event.attempt.attemptedAt === attempt.attemptedAt);
+      event.attempt.decisionId === decisionId && event.attempt.attempt === attempt.attempt);
     if (existing && existing.eventType === 'COMMITTEE_JUDGE_LABEL_ATTEMPT_RECORDED') {
       return { event: existing, replayed: true };
     }
-    return appendEvent(ownerId, { eventType: 'COMMITTEE_JUDGE_LABEL_ATTEMPT_RECORDED', attempt });
+    try {
+      return await appendEvent(ownerId, { eventType: 'COMMITTEE_JUDGE_LABEL_ATTEMPT_RECORDED', attempt });
+    } catch (error) {
+      if (!(error instanceof FirestorePredictionJournalError) || error.status !== 409) throw error;
+      // A concurrent pass may have recorded this attempt number first. Both calls
+      // describe the same failed lookup, so the loser reports the stored attempt
+      // instead of a spurious conflict; any other difference stays a conflict.
+      const latest = await readEvents(ownerId);
+      const winner = latest.find(event => event.eventType === 'COMMITTEE_JUDGE_LABEL_ATTEMPT_RECORDED' &&
+        event.attempt.decisionId === decisionId && event.attempt.attempt === attempt.attempt &&
+        event.attempt.candidateId === attempt.candidateId && event.attempt.symbol === attempt.symbol &&
+        event.attempt.reason === attempt.reason);
+      if (!winner || winner.eventType !== 'COMMITTEE_JUDGE_LABEL_ATTEMPT_RECORDED') throw error;
+      return { event: winner, replayed: true };
+    }
   }
 
   async function labelBotDecisionOutcome(

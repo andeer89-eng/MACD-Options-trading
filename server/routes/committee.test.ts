@@ -1681,6 +1681,38 @@ test('judge outcome maturation does not count attempts while the provider is fai
   });
 });
 
+test('judge outcome maturation reports a failed attempt recording without settling the decision', async () => {
+  const decisions = [
+    buildPendingJudgeDecision('d5'.repeat(32), 'AAPL'),
+    buildPendingJudgeDecision('d6'.repeat(32), 'MSFT'),
+  ];
+  const { journal } = buildJudgeLabelJournal({ decisions });
+  journal.recordCommitteeJudgeLabelAttempt = async () => { throw new Error('journal unavailable'); };
+
+  await withCommitteeServer({
+    marketData: createCommitteeTestMarketDataService({
+      fetchYahooDataOverride: async (symbol: string) => (
+        symbol === 'MSFT' ? buildJudgeLabelCandles([100, 101, 103, 106]) : []
+      ),
+    }),
+    verifyToken: async () => ({ uid: 'committee_owner' }),
+    journal,
+    now: () => JUDGE_LABEL_OBSERVED_AT,
+  }, async (baseUrl) => {
+    const res = await fetch(`${baseUrl}/api/research/committee/decisions/outcomes/label-matured`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer valid-token' },
+      body: JSON.stringify({}),
+    });
+    const body = (await res.json()) as any;
+    assert.equal(res.status, 200, JSON.stringify(body));
+    assert.equal(body.attemptFailures, 1);
+    assert.equal(body.skipped, 0);
+    assert.equal(body.unavailable, 1);
+    assert.notEqual(body.errors[0].terminal, true);
+  });
+});
+
 test('judge outcome maturation retries a failed symbol only after the backoff', async () => {
   const decision = buildPendingJudgeDecision('c9'.repeat(32), 'AAPL');
   const fetched: string[] = [];
