@@ -160,6 +160,8 @@ export interface OptionsPortfolioAccount {
   profitTakePercent: number; // 60% to 90%
   minDte: number; // 4 to 14 days
   maxOpenPositions: number; // default 2
+  /** Broker commission per contract per execution leg; defaults to 0.65. */
+  commissionPerContract?: number;
   tradingWarzStrictFilter: boolean;
   lastUpdated: string;
   activeMemory: OptionsActiveMemoryState;
@@ -202,10 +204,34 @@ const STORAGE_KEY = 'rich_sp500_options_portfolio_v1';
  */
 export const OPTIONS_COMMISSION_PER_CONTRACT = 0.65;
 
-export function optionsLegCommission(contracts: number): number {
+/**
+ * Resolves a usable commission rate.
+ *
+ * Accounts may override the default (some brokers charge $0, others $1.30 per
+ * contract). An empty or unusable input keeps the previous rate (or the
+ * default) instead of silently becoming a commission-free broker; an explicit
+ * 0 stays 0, because that is a real fee schedule.
+ */
+export function resolveOptionsCommissionPerContract(
+  value: unknown,
+  fallback: number = OPTIONS_COMMISSION_PER_CONTRACT,
+): number {
+  const candidate = typeof value === 'number'
+    ? value
+    : typeof value === 'string' && value.trim() !== '' ? Number(value) : Number.NaN;
+  if (Number.isFinite(candidate) && candidate >= 0) return candidate;
+  const previous = Number(fallback);
+  return Number.isFinite(previous) && previous >= 0 ? previous : OPTIONS_COMMISSION_PER_CONTRACT;
+}
+
+/** Commission for the execution legs of one exit at the account's own rate. */
+export function optionsLegCommission(
+  contracts: number,
+  commissionPerContract: number = OPTIONS_COMMISSION_PER_CONTRACT,
+): number {
   const count = Math.abs(Number(contracts));
   if (!Number.isFinite(count) || count <= 0) return 0;
-  return Number((count * OPTIONS_COMMISSION_PER_CONTRACT).toFixed(2));
+  return Number((count * resolveOptionsCommissionPerContract(commissionPerContract)).toFixed(2));
 }
 
 let optionsIdSeq = 0;
@@ -365,6 +391,7 @@ export function initDefaultOptionsPortfolio(startingCapital: number = 2000): Opt
     profitTakePercent: 75.0,
     minDte: 5,
     maxOpenPositions: 2,
+    commissionPerContract: OPTIONS_COMMISSION_PER_CONTRACT,
     tradingWarzStrictFilter: true,
     lastUpdated: new Date().toISOString(),
     activeMemory: defaultMemory,
@@ -639,7 +666,10 @@ export function processOptionsAutonomousCycle(
       // An expiry has a single commissioned leg (the entry); an early take-profit
       // pays the entry leg plus the buy-to-close leg.
       const commissionLegs = isExpired ? 1 : 2;
-      const commissions = optionsLegCommission(pos.contractsCount * commissionLegs);
+      const commissions = optionsLegCommission(
+        pos.contractsCount * commissionLegs,
+        account.commissionPerContract,
+      );
       const grossPnL = isExpired
         ? Number(expiryPnL.toFixed(2))
         : Number(unrealizedPnL.toFixed(2));
@@ -890,7 +920,7 @@ export function manualCloseOptionsPosition(
   const multiplier = 100;
   const costToClose = buyBackPremium * target.contractsCount * multiplier;
   // A manual close is a round trip: the entry leg and this buy-to-close leg.
-  const commissions = optionsLegCommission(target.contractsCount * 2);
+  const commissions = optionsLegCommission(target.contractsCount * 2, account.commissionPerContract);
   const pnl = Number((target.totalPremiumCollected - costToClose - commissions).toFixed(2));
   // Percentages must describe the same money as profitDollars: net of
   // commissions against the premium at risk, exactly as the autonomous exit
@@ -972,6 +1002,16 @@ export function loadOptionsPortfolio(): OptionsPortfolioAccount {
           // Legacy localStorage must never re-arm an autonomous options bot.
           if (parsed.isAutoPilotActive !== false) {
             parsed.isAutoPilotActive = false;
+            dirty = true;
+          }
+
+          // Accounts saved before the rate was configurable keep the default.
+          if (
+            typeof parsed.commissionPerContract !== 'number' ||
+            !Number.isFinite(parsed.commissionPerContract) ||
+            parsed.commissionPerContract < 0
+          ) {
+            parsed.commissionPerContract = OPTIONS_COMMISSION_PER_CONTRACT;
             dirty = true;
           }
 
@@ -1099,6 +1139,8 @@ export function resetOptionsPortfolio(capital: number = 2000): OptionsPortfolioA
   );
 
   const fresh = initDefaultOptionsPortfolio(capital);
+  // A reset clears the journal, not the broker's fee schedule the user set.
+  fresh.commissionPerContract = resolveOptionsCommissionPerContract(current.commissionPerContract);
   if (realEpisodes.length > 0) {
     fresh.activeMemory = {
       ...fresh.activeMemory,

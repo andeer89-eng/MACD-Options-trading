@@ -55,6 +55,8 @@ import {
   relearnOptionsMemoryFromHistory,
   exportOptionsMemoryJSON,
   OptionsTradeRecord,
+  OPTIONS_COMMISSION_PER_CONTRACT,
+  resolveOptionsCommissionPerContract,
 } from '../utils/optionsAutomatedPortfolio';
 import { analyzeTradingWarzSetup, CandleOHLC } from '../utils/tradingWarzEngine';
 import { analyzeMarketStructuralContext } from '../utils/marketStructuralContext';
@@ -760,6 +762,9 @@ export const OptionsAutomatedPortfolioManager: React.FC<OptionsAutomatedPortfoli
   const [tempProfitTake, setTempProfitTake] = useState(account.profitTakePercent || 75);
   const [tempMinDte, setTempMinDte] = useState(account.minDte || 5);
   const [tempMaxPositions, setTempMaxPositions] = useState(account.maxOpenPositions || 4);
+  const [tempCommission, setTempCommission] = useState(
+    account.commissionPerContract ?? OPTIONS_COMMISSION_PER_CONTRACT
+  );
   const [tempStrictFilter, setTempStrictFilter] = useState(account.tradingWarzStrictFilter ?? true);
 
   // Manual Close Modal State
@@ -1071,16 +1076,24 @@ export const OptionsAutomatedPortfolioManager: React.FC<OptionsAutomatedPortfoli
   // Save Settings Modal
   const handleSaveSettings = (e: React.FormEvent) => {
     e.preventDefault();
+    // An emptied or invalid field keeps the configured rate instead of saving
+    // 0, which would silently mean a commission-free broker.
+    const commissionPerContract = resolveOptionsCommissionPerContract(
+      tempCommission,
+      account.commissionPerContract
+    );
     const updated: OptionsPortfolioAccount = {
       ...account,
       targetDelta: Number(tempDelta),
       profitTakePercent: Number(tempProfitTake),
       minDte: Number(tempMinDte),
       maxOpenPositions: Number(tempMaxPositions),
+      commissionPerContract,
       tradingWarzStrictFilter: tempStrictFilter,
       lastUpdated: new Date().toISOString(),
     };
     setAccount(updated);
+    setTempCommission(commissionPerContract);
     saveOptionsPortfolio(updated);
     setShowSettingsModal(false);
     setCycleFeedbackMessage('Options Risk & Strike Selection Parameters saved.');
@@ -2342,6 +2355,24 @@ export const OptionsAutomatedPortfolioManager: React.FC<OptionsAutomatedPortfoli
                   onChange={(e) => setTempMaxPositions(parseInt(e.target.value, 10))}
                   className="w-full bg-zinc-950 border border-zinc-800 rounded-lg p-2 text-white font-mono"
                 />
+              </div>
+
+              <div>
+                <label className="block text-zinc-300 font-medium mb-1">
+                  Commission per Contract per Leg ($):
+                </label>
+                <input
+                  type="number"
+                  step="0.05"
+                  min="0"
+                  max="5"
+                  value={tempCommission}
+                  onChange={(e) => setTempCommission(parseFloat(e.target.value))}
+                  className="w-full bg-zinc-950 border border-zinc-800 rounded-lg p-2 text-white font-mono"
+                />
+                <span className="text-[11px] text-zinc-500 mt-1 block">
+                  Charged on every execution leg: once at expiry, twice on an early or manual close.
+                </span>
               </div>
 
               <div className="flex items-center space-x-2 pt-2">
