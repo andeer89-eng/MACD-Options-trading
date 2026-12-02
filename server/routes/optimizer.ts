@@ -249,6 +249,13 @@ export function createOptimizerRouter(
 
       const cleanSymbol = symbol.trim().toUpperCase();
       let candles: Awaited<ReturnType<MarketDataService['fetchYahooData']>>;
+      let sourceProvider: string;
+      let sourceSnapshotId: string;
+      let sourceRetrievedAt: string;
+      let sourceComplete: boolean;
+      let sourceLastBarAt: string;
+      let sourceStale: boolean;
+      const optimizerStartedAt = new Date();
       const alpacaStatus = alpaca ? await alpaca.getStatus() : null;
       if (timeframe === '1d' && alpacaStatus?.configured === true) {
         const now = new Date();
@@ -275,11 +282,32 @@ export function createOptimizerRouter(
           dateStr: new Date(bar.timestampMs).toISOString().slice(0, 10),
           open: bar.open, high: bar.high, low: bar.low, close: bar.close, volume: bar.volume,
         }));
+        const canonicalDataset = candles.map(candle => [
+          candle.timestamp, candle.open, candle.high, candle.low, candle.close, candle.volume,
+        ]);
+        sourceProvider = 'ALPACA_PAPER_IEX';
+        sourceSnapshotId = createHash('sha256').update(JSON.stringify(canonicalDataset)).digest('hex');
+        sourceRetrievedAt = historical.fetchedAt;
+        sourceComplete = historical.complete;
+        sourceLastBarAt = new Date(candles[candles.length - 1].timestamp).toISOString();
+        sourceStale = Date.parse(optimizerStartedAt.toISOString()) - Date.parse(sourceLastBarAt) > 5 * 86_400_000;
       } else {
         candles = dropFormingBar(
           await marketData.fetchYahooData(cleanSymbol, timeframe, range, 25),
           timeframe,
         );
+        const canonicalDataset = candles.map(candle => [
+          candle.timestamp, candle.open, candle.high, candle.low, candle.close, candle.volume,
+        ]);
+        sourceProvider = 'YAHOO_CHART_UNVERIFIED';
+        sourceSnapshotId = createHash('sha256').update(JSON.stringify(canonicalDataset)).digest('hex');
+        sourceRetrievedAt = optimizerStartedAt.toISOString();
+        sourceComplete = false;
+        sourceLastBarAt = candles.length > 0
+          ? new Date(candles[candles.length - 1].timestamp).toISOString()
+          : '';
+        sourceStale = !sourceLastBarAt ||
+          Date.parse(sourceRetrievedAt) - Date.parse(sourceLastBarAt) > 5 * 86_400_000;
       }
       if (candles.length < 25) {
         return res.status(503).json({
@@ -298,7 +326,25 @@ export function createOptimizerRouter(
       };
 
       const optimizationReport = optimizeStrategyParameters(candles, config);
-      res.json(optimizationReport);
+      const dataQualityReasons: string[] = [];
+      if (sourceProvider !== 'ALPACA_PAPER_IEX') dataQualityReasons.push('MARKET_DATA_PROVIDER_NOT_ALPACA_PAPER_IEX');
+      if (!sourceComplete) dataQualityReasons.push('MARKET_DATA_HISTORY_INCOMPLETE_OR_UNVERIFIED');
+      if (sourceStale) dataQualityReasons.push('MARKET_DATA_SNAPSHOT_STALE');
+      res.json({
+        ...optimizationReport,
+        mode: 'PAPER',
+        dataProvenance: {
+          provider: sourceProvider,
+          snapshotId: sourceSnapshotId,
+          retrievedAt: sourceRetrievedAt,
+          lastBarAt: sourceLastBarAt,
+          isComplete: sourceComplete,
+          isStale: sourceStale,
+          adjustmentMode: sourceProvider === 'ALPACA_PAPER_IEX' ? 'TOTAL_RETURN' : 'RAW',
+        },
+        dataQualityEligible: dataQualityReasons.length === 0,
+        dataQualityReasons,
+      });
     } catch (err: any) {
       console.error('[Strategy Optimizer API Error]:', err);
       res.status(500).json({ error: 'Failed to run strategy optimization', message: err.message });
