@@ -2,8 +2,10 @@ import { Router, Request, Response } from 'express';
 import { validateBacktestParams } from '../../src/utils/serverSecurity.ts';
 import {
   runBacktest,
+  resolveBacktestCostModel,
   BacktestConfig,
   BacktestStrategyMode,
+  type BacktestCostModel,
 } from '../../src/utils/backtestEngine.ts';
 import { optimizeStrategyParameters } from '../../src/utils/strategyOptimizer.ts';
 import { dropFormingBar } from '../../src/utils/closedBarGuard.ts';
@@ -32,6 +34,7 @@ export function createOptimizerRouter(marketData: MarketDataService): Router {
         targetMode = 'tranches',
         minQualityScore = 55,
         strategyMode = 'trullas_divergence',
+        costModel,
       } = req.body || {};
 
       if (typeof symbol !== 'string' || !VALID_SYMBOL_REGEX.test(symbol.trim())) {
@@ -53,6 +56,17 @@ export function createOptimizerRouter(marketData: MarketDataService): Router {
       });
       if (!validation.ok) {
         return res.status(400).json({ error: validation.error });
+      }
+
+      // Broker commissions and spread change the edge, so the caller may replace
+      // the default 5 bps assumption instead of silently inheriting it.
+      let resolvedCostModel: BacktestCostModel | undefined;
+      if (costModel !== undefined) {
+        try {
+          resolvedCostModel = resolveBacktestCostModel(costModel);
+        } catch (err: any) {
+          return res.status(400).json({ error: err.message });
+        }
       }
 
       const cleanSymbol = symbol.trim().toUpperCase();
@@ -77,6 +91,7 @@ export function createOptimizerRouter(marketData: MarketDataService): Router {
         targetMode,
         minQualityScore: validation.values.minQualityScore,
         strategyMode,
+        costModel: resolvedCostModel,
       };
 
       const result = runBacktest(candles, config);

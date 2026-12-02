@@ -89,6 +89,11 @@ export const DEFAULT_BACKTEST_COST_MODEL: BacktestCostModel = Object.freeze({
 });
 
 export function resolveBacktestCostModel(input?: BacktestCostModelInput): BacktestCostModel {
+  // Reject malformed shapes instead of silently falling back to the defaults:
+  // a caller that sends an array or a scalar has a bug worth surfacing.
+  if (input !== undefined && (typeof input !== 'object' || input === null || Array.isArray(input))) {
+    throw new Error('Backtest cost model must be an object of numeric cost fields.');
+  }
   const resolved: BacktestCostModel = {
     ...DEFAULT_BACKTEST_COST_MODEL,
     ...(input || {}),
