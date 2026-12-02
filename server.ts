@@ -13,7 +13,7 @@ import { createMarketRouter } from './server/routes/market.ts';
 import { createOptimizerRouter } from './server/routes/optimizer.ts';
 import { createHealthRouter } from './server/routes/health.ts';
 import { createPythonRouter } from './server/routes/python.ts';
-import { createStreamRouter } from './server/routes/stream.ts';
+import { createStreamRouter, createStreamStats, type StreamRejectionEvent } from './server/routes/stream.ts';
 import { createAlpacaRouter } from './server/routes/alpaca.ts';
 import { createWatchlistTriggerRouter } from './server/routes/watchlist.ts';
 import { createWatchlistEvaluationRouter } from './server/routes/watchlistEvaluation.ts';
@@ -24,6 +24,9 @@ import { createExecutionReconciliationWorker } from './server/services/execution
 import { createStockBotShadowStrategy } from './server/services/stockBotShadowStrategy.ts';
 import { createOptionBotShadowStrategy } from './server/services/optionBotShadowStrategy.ts';
 import { createTradingOrchestrator } from './server/services/tradingOrchestrator.ts';
+import { createRateLimiter } from './server/services/rateLimit.ts';
+import { createSecurityHeaders } from './server/services/securityHeaders.ts';
+import { resolveTrustProxySetting } from './server/services/clientAddress.ts';
 import { createFirestorePredictionJournal } from './server/services/predictionJournalFirestore.ts';
 import { createFirestoreCommitteeReviewJournal } from './server/services/committeeReviewJournal.ts';
 import { createFirebaseIdTokenVerifier } from './server/services/firebaseAuth.ts';
@@ -49,7 +52,15 @@ type PredictionJournalAdapter = Pick<ReturnType<typeof createFirestorePrediction
 
 export interface CreateAppOptions extends MarketDataServiceOptions {
   attachFrontend?: boolean;
+  /** Express `trust proxy` value; falls back to the TRUST_PROXY env var. */
+  trustProxyOverride?: string | number | boolean;
+  /** Forces the production branches (headers, ledger default, static SPA) regardless of NODE_ENV. */
+  productionOverride?: boolean;
   streamPulseIntervalMs?: number;
+  streamMaxConcurrentConnectionsOverride?: number;
+  streamMaxConcurrentConnectionsPerClientOverride?: number;
+  /** Sink for `/api/stream` capacity rejections; defaults to a JSON line on console.warn. */
+  streamLogOverride?: (event: StreamRejectionEvent) => void;
   alpacaFetchOverride?: FetchLike;
   alpacaEnvOverride?: Record<string, string | undefined>;
   firebaseProjectIdOverride?: string;
@@ -77,6 +88,25 @@ export interface CreateAppOptions extends MarketDataServiceOptions {
 
 export async function createApp(options: CreateAppOptions = {}): Promise<{ app: Express; startBackgroundWorkers: () => void }> {
   const app = express();
+  const production = options.productionOverride ?? isProduction;
+  app.disable('x-powered-by');
+  // Without this, every caller behind a reverse proxy shares the proxy socket address and
+  // therefore one rate-limit bucket. `true` is downgraded to a single hop on purpose.
+  app.set('trust proxy', resolveTrustProxySetting(options.trustProxyOverride ?? process.env.TRUST_PROXY));
+  app.use(createSecurityHeaders({ production }));
+
+  // Public endpoints that trigger full-universe scans or backtest simulations.
+  // Keyed per normalized client address with a short window: enough to stop a single
+  // caller from saturating the upstream feeds, loose enough for normal desk usage.
+  // Mounted before the JSON parser so a rejected request never buffers its body.
+  app.use('/api/scan', createRateLimiter({ windowMs: 60_000, max: 8 }));
+  app.use(
+    ['/api/backtest', '/api/luxalgo/pinets-run', '/api/optimize-strategy'],
+    createRateLimiter({ windowMs: 60_000, max: 20 })
+  );
+  // The SSE stream holds a response open, so it is limited by connection attempts per
+  // minute; the router itself caps how many streams may stay open at once.
+  app.use('/api/stream', createRateLimiter({ windowMs: 60_000, max: 10 }));
   app.use(express.json({ limit: '2mb' }));
 
   const marketData = createMarketDataService({
@@ -90,11 +120,19 @@ export async function createApp(options: CreateAppOptions = {}): Promise<{ app: 
     env: options.alpacaEnvOverride,
   });
 
+  const streamStats = createStreamStats();
+
   app.use(createMarketRouter(marketData));
   app.use(createOptimizerRouter(marketData));
-  app.use(createHealthRouter(marketData));
+  app.use(createHealthRouter(marketData, { streamStats }));
   app.use(createPythonRouter());
-  app.use(createStreamRouter(marketData, { pulseIntervalMs: options.streamPulseIntervalMs }));
+  app.use(createStreamRouter(marketData, {
+    pulseIntervalMs: options.streamPulseIntervalMs,
+    maxConcurrentConnections: options.streamMaxConcurrentConnectionsOverride,
+    maxConcurrentConnectionsPerClient: options.streamMaxConcurrentConnectionsPerClientOverride,
+    stats: streamStats,
+    log: options.streamLogOverride,
+  }));
   const allowedAlpacaUids = options.alpacaAllowedUidsOverride ??
     (process.env.ALPACA_ALLOWED_UIDS || '').split(',').map((uid) => uid.trim()).filter(Boolean);
   const firebaseProjectId = options.firebaseProjectIdOverride || process.env.FIREBASE_PROJECT_ID || firebaseConfig.projectId;
@@ -107,7 +145,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<{ app: 
       })
     : undefined);
   const executionLedgerRequired = options.executionLedgerRequiredOverride ??
-    (process.env.EXECUTION_LEDGER_REQUIRED === 'true' || (isProduction && process.env.EXECUTION_LEDGER_REQUIRED !== 'false'));
+    (process.env.EXECUTION_LEDGER_REQUIRED === 'true' || (production && process.env.EXECUTION_LEDGER_REQUIRED !== 'false'));
   const configuredInterval = Number(process.env.EXECUTION_RECONCILIATION_INTERVAL_MS);
   const configuredLease = Number(process.env.EXECUTION_RECONCILIATION_LEASE_MS);
   const reconciliationWorker = executionLedger
@@ -279,7 +317,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<{ app: 
   );
 
   if (options.attachFrontend) {
-    if (!isProduction) {
+    if (!production) {
       const vite = await createViteServer({
         server: { middlewareMode: true },
         appType: 'spa',

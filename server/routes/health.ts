@@ -1,7 +1,16 @@
 import { Router, Request, Response } from 'express';
 import type { MarketDataService } from '../services/marketData.ts';
+import type { StreamStats } from './stream.ts';
 
-export function createHealthRouter(marketData: MarketDataService): Router {
+export interface HealthRouterOptions {
+  /** Live SSE counters from the stream router, mutated in place. */
+  streamStats?: StreamStats;
+}
+
+export function createHealthRouter(
+  marketData: MarketDataService,
+  options: HealthRouterOptions = {}
+): Router {
   const router = Router();
 
   router.get('/api/system-health', (_req: Request, res: Response) => {
@@ -33,6 +42,12 @@ export function createHealthRouter(marketData: MarketDataService): Router {
     res.json({
       status,
       uptimeSeconds,
+      streams: {
+        openConnections: options.streamStats?.open ?? 0,
+        clients: options.streamStats?.clients ?? 0,
+        rejectedForClientCap: options.streamStats?.rejectedClientCap ?? 0,
+        rejectedForProcessCap: options.streamStats?.rejectedProcessCap ?? 0,
+      },
       scanLatencyMs: avgLatency,
       recentLatencies: t.recentScanLatencies,
       tickersPerSecond,

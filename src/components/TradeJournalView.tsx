@@ -189,9 +189,22 @@ export const TradeJournalView: React.FC<TradeJournalViewProps> = ({
   const [csvImportText, setCsvImportText] = useState('');
 
   const handleSyncAlpacaPaper = async (silent: boolean = false) => {
+    // /api/alpaca/overview is authenticated. The silent 30s poll used to fire without a
+    // session and log a 503 every cycle, so short-circuit before touching the network.
+    if (!user) {
+      setAlpacaSyncStatus('disconnected');
+      if (!silent) {
+        setExportToast('Sign in to sync Alpaca Paper — this endpoint requires an authenticated session.');
+        setTimeout(() => setExportToast(null), 5000);
+      }
+      return;
+    }
     if (!silent) setIsSyncingAlpaca(true);
     try {
-      const resp = await fetchJsonSafe<any>('/api/alpaca/overview');
+      const token = await user.getIdToken();
+      const resp = await fetchJsonSafe<any>('/api/alpaca/overview', {
+        headers: { Authorization: `Bearer ${token}` },
+      });
       const data = resp.ok ? resp.data : null;
       if (!data?.configured || !data?.account) {
         setAlpacaSyncStatus('disconnected');

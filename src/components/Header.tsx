@@ -376,8 +376,44 @@ interface HeaderProps {
   isRefreshingData?: boolean;
 }
 
+function describeSignInError(error: unknown): string {
+  const code = (error as { code?: string } | null)?.code ?? '';
+  switch (code) {
+    case 'auth/popup-closed-by-user':
+    case 'auth/cancelled-popup-request':
+      return 'Sign-in cancelled — the Google popup was closed before it finished.';
+    case 'auth/popup-blocked':
+      return 'The browser blocked the sign-in popup. Allow popups for this site and retry.';
+    case 'auth/unauthorized-domain':
+      return 'This domain is not authorized. Add it under Firebase → Authentication → Settings → Authorized domains.';
+    case 'auth/operation-not-allowed':
+      return 'Google sign-in is disabled for this Firebase project (Authentication → Sign-in method).';
+    case 'auth/network-request-failed':
+      return 'Network error while contacting Firebase. Check the connection and retry.';
+    default:
+      return error instanceof Error && error.message
+        ? `Sign-in failed: ${error.message}`
+        : 'Sign-in failed. Open the browser console for the underlying error.';
+  }
+}
+
 function AuthButton() {
   const { user } = useAuth();
+  const [signingIn, setSigningIn] = useState(false);
+  const [authError, setAuthError] = useState<string | null>(null);
+
+  const handleSignIn = async () => {
+    setSigningIn(true);
+    setAuthError(null);
+    try {
+      await signInWithGoogle();
+    } catch (error) {
+      setAuthError(describeSignInError(error));
+    } finally {
+      setSigningIn(false);
+    }
+  };
+
   return user ? (
     <button
       onClick={() => logout()}
@@ -388,14 +424,35 @@ function AuthButton() {
       <X className="w-3.5 h-3.5" />
     </button>
   ) : (
-    <button
-      onClick={() => signInWithGoogle()}
-      className="flex items-center space-x-1.5 px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-emerald-600 text-white hover:bg-emerald-500 transition-colors whitespace-nowrap shrink-0"
-      title="Sign in with Google"
-    >
-      <Layers className="w-3.5 h-3.5" />
-      <span>Login</span>
-    </button>
+    <div className="relative shrink-0">
+      <button
+        onClick={() => void handleSignIn()}
+        disabled={signingIn}
+        aria-busy={signingIn}
+        className="flex items-center space-x-1.5 px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-emerald-600 text-white hover:bg-emerald-500 disabled:opacity-70 disabled:cursor-wait transition-colors whitespace-nowrap shrink-0"
+        title="Sign in with Google"
+      >
+        <Layers className="w-3.5 h-3.5" />
+        <span>{signingIn ? 'Signing in…' : 'Login'}</span>
+      </button>
+      {authError && (
+        <div
+          role="alert"
+          className="absolute right-0 top-full z-50 mt-1.5 w-64 rounded-lg border border-rose-500/40 bg-zinc-900/95 px-3 py-2 text-[11px] leading-snug text-rose-200 shadow-xl"
+        >
+          <div className="flex items-start justify-between gap-2">
+            <span>{authError}</span>
+            <button
+              onClick={() => setAuthError(null)}
+              className="shrink-0 text-rose-300/70 hover:text-rose-100"
+              aria-label="Dismiss sign-in error"
+            >
+              <X className="w-3 h-3" />
+            </button>
+          </div>
+        </div>
+      )}
+    </div>
   );
 }
 

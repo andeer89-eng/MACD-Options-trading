@@ -1,8 +1,9 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Activity, AlertTriangle, Bell, CheckCircle2, Clock3, Copy, Check, Database, RefreshCw,
   ShieldCheck, TrendingUp, Wallet, Wifi, Download, Search, FileCheck2,
 } from 'lucide-react';
+import { onAuthStateChanged } from 'firebase/auth';
 import { auth } from '../lib/firebase';
 
 type AlertRow = {
@@ -53,6 +54,7 @@ export const ExecutionOperationsDashboard: React.FC = () => {
   const [integrityRunning, setIntegrityRunning] = useState(false);
   const [coverageRunning, setCoverageRunning] = useState(false);
   const [copiedUid, setCopiedUid] = useState(false);
+  const loadedUidRef = useRef<string | null>(null);
   const currentUid = auth.currentUser?.uid ?? null;
 
   const copyCurrentUid = () => {
@@ -77,6 +79,16 @@ export const ExecutionOperationsDashboard: React.FC = () => {
   }, []);
 
   const load = useCallback(async (quiet = false) => {
+    // Every Alpaca endpoint on this dashboard requires an ID token. Without a session
+    // there is nothing to fetch, so skip the network entirely instead of letting nine
+    // unauthenticated calls (and their 30s retries) pile up in the console.
+    if (!auth.currentUser) {
+      setData(prev => ({ ...prev, loadedAt: undefined }));
+      setError('Sign in is required to view Alpaca execution operations.');
+      setLoading(false);
+      setRefreshing(false);
+      return;
+    }
     if (quiet) setRefreshing(true); else setLoading(true);
     try {
       const [overview, alerts, worker, incidents, paperReleaseGate, runHistory, integrityHistory, coverageHistory] = await Promise.all([
@@ -110,7 +122,20 @@ export const ExecutionOperationsDashboard: React.FC = () => {
     }
   }, [api]);
 
-  useEffect(() => { void load(); }, [load]);
+  useEffect(() => {
+    loadedUidRef.current = auth.currentUser?.uid ?? null;
+    void load();
+  }, [load]);
+
+  // Reload only when the session identity actually changes: signing in from this panel
+  // fills it in, signing out clears the authenticated data. The guard keeps the initial
+  // Firebase callback from repeating the mount load.
+  useEffect(() => onAuthStateChanged(auth, (nextUser) => {
+    const uid = nextUser?.uid ?? null;
+    if (uid === loadedUidRef.current) return;
+    loadedUidRef.current = uid;
+    void load();
+  }), [load]);
 
   useEffect(() => {
     const timer = window.setInterval(() => {

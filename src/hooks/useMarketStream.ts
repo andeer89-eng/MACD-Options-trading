@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { createMarketStreamController } from '../utils/marketStream';
 
 export interface MarketPulsePayload {
   type: 'connected' | 'pulse';
@@ -16,30 +17,28 @@ export function useMarketStream(enabled: boolean = true) {
   const [lastPulse, setLastPulse] = useState<MarketPulsePayload | null>(null);
 
   useEffect(() => {
-    if (!enabled || typeof window === 'undefined' || typeof EventSource === 'undefined') {
+    if (!enabled || typeof window === 'undefined') {
       return;
     }
 
-    const source = new EventSource('/api/stream');
-
-    const handlePulse = (evt: MessageEvent) => {
-      try {
-        const parsed = JSON.parse(evt.data) as MarketPulsePayload;
-        setConnected(true);
-        setLastPulse(parsed);
-        window.dispatchEvent(new CustomEvent('market-stream-pulse', { detail: parsed }));
-      } catch {
-        // Ignore malformed frame
-      }
-    };
-
-    source.addEventListener('market-pulse', handlePulse as EventListener);
-    source.onopen = () => setConnected(true);
-    source.onerror = () => setConnected(false);
+    // Reads the stream with `fetch` so a 429/503 is visible and `Retry-After` is honoured;
+    // `EventSource` hides both and retries every ~3s, which burns the /api/stream budget.
+    const controller = createMarketStreamController({
+      url: '/api/stream',
+      onMessage: (event) => {
+        try {
+          const parsed = JSON.parse(event.data) as MarketPulsePayload;
+          setLastPulse(parsed);
+          window.dispatchEvent(new CustomEvent('market-stream-pulse', { detail: parsed }));
+        } catch {
+          // Ignore malformed frame
+        }
+      },
+      onConnectedChange: setConnected,
+    });
 
     return () => {
-      source.removeEventListener('market-pulse', handlePulse as EventListener);
-      source.close();
+      controller.dispose();
       setConnected(false);
     };
   }, [enabled]);
