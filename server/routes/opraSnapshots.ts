@@ -57,9 +57,27 @@ export function createAlpacaIexUnderlyingSpotProvider(
     // Keep the underlying reference on the same authenticated Alpaca market-data
     // boundary as the option snapshots. Yahoo fallback would silently mix feeds
     // and could distort moneyness, DTE calibration and Greeks.
-    const endMs = now();
+    // The daily-bars adapter rejects the current New York calendar day. Setting
+    // end to 00:00 UTC on the current NY date includes yesterday's completed bar
+    // while remaining in the previous NY calendar day (also across DST changes).
+    const nowMs = now();
+    const nyParts = new Intl.DateTimeFormat('en-US', {
+      timeZone: 'America/New_York',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).formatToParts(nowMs);
+    const nyPart = (type: string) => Number(nyParts.find((part) => part.type === type)?.value);
+    const nyYear = nyPart('year');
+    const nyMonth = nyPart('month');
+    const nyDay = nyPart('day');
+    if (![nyYear, nyMonth, nyDay].every(Number.isInteger) ||
+        nyYear < 1970 || nyMonth < 1 || nyMonth > 12 || nyDay < 1 || nyDay > 31) {
+      throw new Error('Unable to resolve the current New York trading date for Alpaca IEX underlying marks.');
+    }
+    const endMs = Date.UTC(nyYear, nyMonth - 1, nyDay);
     const start = new Date(endMs - 10 * 86_400_000).toISOString();
-    const end = new Date(endMs + 60_000).toISOString();
+    const end = new Date(endMs).toISOString();
     const result = await alpaca.getHistoricalEquityBars({ symbol, start, end, limit: 20 });
     const latest = [...(result.bars || [])]
       .filter((bar) => Number.isFinite(bar.timestampMs) && Number.isFinite(bar.close) && bar.close > 0)
