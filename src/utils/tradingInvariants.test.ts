@@ -507,6 +507,59 @@ test('risk: the drawdown breaker halts entries and zeroes sizing', () => {
   assert.equal(weeklyBreach.allowNewEntries, false, 'weekly drawdown above 5% must halt entries');
 });
 
+test('risk: the consecutive-losing-session halt is opt-in and counts only completed sessions', () => {
+  const now = new Date('2026-03-02T15:00:00Z');
+  const nowSec = Math.floor(now.getTime() / 1000);
+
+  // 40 daily closes, the last one from yesterday: today is still trading.
+  const equityPath = (tail: number[]): PortfolioEquityPoint[] => {
+    const equities = [...Array(40 - tail.length).fill(100_000), ...tail];
+    return equities.map((equity, index) => ({
+      timestamp: nowSec - 86_400 - (equities.length - 1 - index) * 86_400,
+      equity,
+    }));
+  };
+  const params = (equity: number, tail: number[], dayPnlPct = -1) => ({
+    account: { equity, day_pnl_pct: dayPnlPct, status: 'ACTIVE' },
+    positions: [],
+    openOrders: [],
+    equityHistory: equityPath(tail),
+    fetchedAt: new Date(now.getTime() - 1_000).toISOString(),
+    now,
+  });
+
+  const withRule = (equity: number, tail: number[], dayPnlPct = -1) =>
+    evaluatePortfolioRisk({ ...params(equity, tail, dayPnlPct), limits: { maxConsecutiveLosingDays: 2 } });
+
+  // The engine must not invent a streak policy: without the opt-in, a bleed that
+  // stays inside the daily/weekly limits keeps trading enabled.
+  assert.equal(
+    evaluatePortfolioRisk(params(99_000, [99_000, 98_000], 0.5)).allowNewEntries,
+    true,
+    'consecutive losing sessions must not halt anything until a caller opts in'
+  );
+
+  assert.equal(
+    withRule(99_000, []).allowNewEntries,
+    true,
+    'an intraday dip must not count as a completed losing session'
+  );
+
+  const streak = withRule(100_500, [99_000, 98_000], 0.5);
+  assert.equal(streak.allowNewEntries, false, 'completed losing sessions must halt once opted in');
+  assert.equal(streak.status, 'HALTED');
+  assert.ok(
+    streak.reasons.some((reason) => /consecutive sessions/.test(reason)),
+    'the halt must name the losing streak'
+  );
+
+  assert.equal(
+    withRule(100_200, [99_000, 98_000, 98_500], 0.5).allowNewEntries,
+    true,
+    'a higher close breaks the streak'
+  );
+});
+
 test('risk: the journal breaker and pre-trade gate refuse adverse sequences', () => {
   const now = new Date('2026-03-02T15:00:00Z');
   const entry = (realizedPnL: number, exitDate: string, id: string) => ({

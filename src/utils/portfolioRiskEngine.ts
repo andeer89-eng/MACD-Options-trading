@@ -60,6 +60,11 @@ export interface PortfolioRiskLimits {
   maxSectorDeltaPct: number;
   maxPortfolioStressLossPct: number;
   stressShockPct: number;
+  /**
+   * Opt-in: halt new entries after this many consecutive lower closes.
+   * Disabled unless a caller sets it; the engine never invents this policy.
+   */
+  maxConsecutiveLosingDays?: number | null;
 }
 
 export const DEFAULT_PORTFOLIO_RISK_LIMITS: PortfolioRiskLimits = {
@@ -75,6 +80,7 @@ export const DEFAULT_PORTFOLIO_RISK_LIMITS: PortfolioRiskLimits = {
   maxSectorDeltaPct: 80,
   maxPortfolioStressLossPct: 15,
   stressShockPct: -0.10,
+  maxConsecutiveLosingDays: null,
 };
 
 export interface UnderlyingConcentrationSummary {
@@ -388,6 +394,33 @@ function evaluateCrossBotConcentration(
   };
 }
 
+/**
+ * Counts completed sessions that closed lower than the session before. This is
+ * the slow-bleed pattern the percentage limits miss: every day can stay under
+ * the 2% daily limit while the account still grinds down.
+ *
+ * Only finished sessions count. Today's point is still moving, so an intraday
+ * dip that recovers by the close must not extend the streak (and the live
+ * equity is never folded in as if the day had already closed lower).
+ */
+function consecutiveLosingSessions(history: PortfolioEquityPoint[], now: Date): number {
+  const today = now.toISOString().slice(0, 10);
+  const lastEquityByDay = new Map<string, number>();
+  for (const point of [...history].sort((a, b) => a.timestamp - b.timestamp)) {
+    if (!Number.isFinite(point.timestamp) || !Number.isFinite(point.equity)) continue;
+    const day = new Date(point.timestamp * 1000).toISOString().slice(0, 10);
+    if (day >= today) continue;
+    lastEquityByDay.set(day, point.equity);
+  }
+  const sessions = [...lastEquityByDay.values()];
+  let streak = 0;
+  for (let index = sessions.length - 1; index > 0; index--) {
+    if (sessions[index] >= sessions[index - 1]) break;
+    streak++;
+  }
+  return streak;
+}
+
 export function evaluatePortfolioRisk(params: {
   account: PortfolioRiskAccount | null | undefined;
   positions: PortfolioRiskPosition[];
@@ -447,6 +480,19 @@ export function evaluatePortfolioRisk(params: {
   else if (weeklyDrawdownPct >= limits.weeklyLossLimitPct) reasons.push(`Weekly drawdown ${weeklyDrawdownPct.toFixed(2)}% reached ${limits.weeklyLossLimitPct}% limit.`);
   if (monthlyDrawdownPct === null) reasons.push('Monthly equity baseline unavailable; fail-closed for new entries.');
   else if (monthlyDrawdownPct >= limits.monthlyLossLimitPct) reasons.push(`Monthly drawdown ${monthlyDrawdownPct.toFixed(2)}% reached ${limits.monthlyLossLimitPct}% limit.`);
+
+  const losingDayLimit = limits.maxConsecutiveLosingDays;
+  const losingSessionStreak = consecutiveLosingSessions(history, now);
+  if (
+    typeof losingDayLimit === 'number' &&
+    Number.isFinite(losingDayLimit) &&
+    losingDayLimit > 0 &&
+    losingSessionStreak >= losingDayLimit
+  ) {
+    reasons.push(
+      `Equity closed lower on ${losingSessionStreak} consecutive sessions (limit ${losingDayLimit}); new entries are disabled until the streak breaks.`,
+    );
+  }
 
   const positions = Array.isArray(params.positions) ? params.positions : [];
   const openOrders = (Array.isArray(params.openOrders) ? params.openOrders : [])
