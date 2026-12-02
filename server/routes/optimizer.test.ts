@@ -47,6 +47,9 @@ test('daily stock backtests use Alpaca Paper IEX bars and return a verifiable pr
     },
   } as any;
   const alpaca = {
+    async getStatus() {
+      return { configured: true, mode: 'PAPER', paperEndpoint: 'https://paper-api.alpaca.markets' };
+    },
     async getHistoricalEquityBars(input: { symbol: string; start: string; end: string }) {
       assert.equal(input.symbol, 'AAPL');
       assert.ok(Date.parse(input.start) < Date.parse(input.end));
@@ -110,6 +113,9 @@ test('daily stock backtest blocks incomplete Alpaca history instead of silently 
     },
   } as any;
   const alpaca = {
+    async getStatus() {
+      return { configured: true, mode: 'PAPER', paperEndpoint: 'https://paper-api.alpaca.markets' };
+    },
     async getHistoricalEquityBars() {
       return {
         symbol: 'AAPL', timeframe: '1Day' as const, feed: 'iex' as const,
