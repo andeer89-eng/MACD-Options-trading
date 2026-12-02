@@ -121,7 +121,7 @@ test('historical option bars endpoint requires Firebase auth and preserves expli
     assert.equal(body.feed, 'indicative');
     assert.equal(body.readOnly, true);
     assert.equal(body.executionEligible, false);
-    const capturedRequest = received.input;
+    const capturedRequest = (received as any).input as any;
     assert.ok(capturedRequest, 'authenticated valid OCC request must reach the historical-data provider');
     assert.equal(capturedRequest.feed, 'indicative');
     assert.equal(capturedRequest.symbols[0], 'AAPL261218C00200000');
