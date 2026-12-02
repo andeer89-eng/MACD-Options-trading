@@ -55,7 +55,6 @@ import {
   relearnOptionsMemoryFromHistory,
   exportOptionsMemoryJSON,
   OptionsTradeRecord,
-  OPTIONS_COMMISSION_PER_CONTRACT_MAX,
   resolveOptionsCommissionPerContract,
 } from '../utils/optionsAutomatedPortfolio';
 import { analyzeTradingWarzSetup, CandleOHLC } from '../utils/tradingWarzEngine';
@@ -2364,8 +2363,6 @@ export const OptionsAutomatedPortfolioManager: React.FC<OptionsAutomatedPortfoli
                 <input
                   type="number"
                   step="0.05"
-                  min="0"
-                  max={OPTIONS_COMMISSION_PER_CONTRACT_MAX}
                   value={Number.isFinite(tempCommission) ? tempCommission : ''}
                   onChange={(e) => setTempCommission(parseFloat(e.target.value))}
                   className="w-full bg-zinc-950 border border-zinc-800 rounded-lg p-2 text-white font-mono"
