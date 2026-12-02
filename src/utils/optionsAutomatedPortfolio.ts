@@ -227,7 +227,7 @@ export function resolveOptionsCommissionPerContract(
 /** Commission for the execution legs of one exit at the account's own rate. */
 export function optionsLegCommission(
   contracts: number,
-  commissionPerContract: number = OPTIONS_COMMISSION_PER_CONTRACT,
+  commissionPerContract?: number,
 ): number {
   const count = Math.abs(Number(contracts));
   if (!Number.isFinite(count) || count <= 0) return 0;
@@ -1006,12 +1006,9 @@ export function loadOptionsPortfolio(): OptionsPortfolioAccount {
           }
 
           // Accounts saved before the rate was configurable keep the default.
-          if (
-            typeof parsed.commissionPerContract !== 'number' ||
-            !Number.isFinite(parsed.commissionPerContract) ||
-            parsed.commissionPerContract < 0
-          ) {
-            parsed.commissionPerContract = OPTIONS_COMMISSION_PER_CONTRACT;
+          const storedCommission = resolveOptionsCommissionPerContract(parsed.commissionPerContract);
+          if (parsed.commissionPerContract !== storedCommission) {
+            parsed.commissionPerContract = storedCommission;
             dirty = true;
           }
 

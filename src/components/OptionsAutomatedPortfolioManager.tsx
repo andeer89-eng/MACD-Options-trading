@@ -55,7 +55,6 @@ import {
   relearnOptionsMemoryFromHistory,
   exportOptionsMemoryJSON,
   OptionsTradeRecord,
-  OPTIONS_COMMISSION_PER_CONTRACT,
   resolveOptionsCommissionPerContract,
 } from '../utils/optionsAutomatedPortfolio';
 import { analyzeTradingWarzSetup, CandleOHLC } from '../utils/tradingWarzEngine';
@@ -763,7 +762,7 @@ export const OptionsAutomatedPortfolioManager: React.FC<OptionsAutomatedPortfoli
   const [tempMinDte, setTempMinDte] = useState(account.minDte || 5);
   const [tempMaxPositions, setTempMaxPositions] = useState(account.maxOpenPositions || 4);
   const [tempCommission, setTempCommission] = useState(
-    account.commissionPerContract ?? OPTIONS_COMMISSION_PER_CONTRACT
+    resolveOptionsCommissionPerContract(account.commissionPerContract)
   );
   const [tempStrictFilter, setTempStrictFilter] = useState(account.tradingWarzStrictFilter ?? true);
 
@@ -2366,7 +2365,7 @@ export const OptionsAutomatedPortfolioManager: React.FC<OptionsAutomatedPortfoli
                   step="0.05"
                   min="0"
                   max="5"
-                  value={tempCommission}
+                  value={Number.isFinite(tempCommission) ? tempCommission : ''}
                   onChange={(e) => setTempCommission(parseFloat(e.target.value))}
                   className="w-full bg-zinc-950 border border-zinc-800 rounded-lg p-2 text-white font-mono"
                 />
