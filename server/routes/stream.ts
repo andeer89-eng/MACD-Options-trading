@@ -63,6 +63,20 @@ export interface StreamSnapshot {
   status: 'OPTIMAL' | 'DEGRADED';
 }
 
+/** One open stream: it receives pulses and has to be ended by a shutdown. */
+interface StreamSubscriber {
+  send: (snapshot: StreamSnapshot) => void;
+  close: () => void;
+}
+
+export interface StreamRouter extends Router {
+  /**
+   * Ends every open stream. `server.close()` waits for all connections, so without this a
+   * single SSE client keeps a deploying process alive until its own timeout.
+   */
+  closeAllStreams: () => void;
+}
+
 export interface StreamRouterOptions {
   pulseIntervalMs?: number;
   /**
@@ -81,8 +95,8 @@ export interface StreamRouterOptions {
 export function createStreamRouter(
   marketData: MarketDataService,
   options: StreamRouterOptions = {}
-): Router {
-  const router = Router();
+): StreamRouter {
+  const router = Router() as StreamRouter;
   const pulseIntervalMs = options.pulseIntervalMs ?? 15_000;
   const maxConcurrentConnections = options.maxConcurrentConnections ?? 100;
   const maxConcurrentConnectionsPerClient = options.maxConcurrentConnectionsPerClient ?? 5;
@@ -95,7 +109,7 @@ export function createStreamRouter(
    * instead of one per connection: 100 open streams used to mean 100 timers and 100
    * telemetry reads every interval, each client seeing slightly different numbers.
    */
-  const subscribers = new Set<(snapshot: StreamSnapshot) => void>();
+  const subscribers = new Set<StreamSubscriber>();
   let pulseTimer: ReturnType<typeof setInterval> | null = null;
 
   const buildSnapshot = (kind: StreamSnapshot['type']): StreamSnapshot => {
@@ -114,7 +128,7 @@ export function createStreamRouter(
 
   const broadcastPulse = () => {
     const snapshot = buildSnapshot('pulse');
-    for (const send of subscribers) send(snapshot);
+    for (const subscriber of subscribers) subscriber.send(snapshot);
   };
 
   /**
@@ -173,8 +187,13 @@ export function createStreamRouter(
     const writeEvent = createStreamWriter(res);
     writeEvent('market-pulse', buildSnapshot('connected'));
 
-    const sendPulse = (snapshot: StreamSnapshot) => writeEvent('market-pulse', snapshot);
-    subscribers.add(sendPulse);
+    const subscriber: StreamSubscriber = {
+      send: (snapshot) => writeEvent('market-pulse', snapshot),
+      close: () => {
+        if (!res.writableEnded && !res.destroyed) res.end();
+      },
+    };
+    subscribers.add(subscriber);
     syncPulseTimer();
 
     // 'close' can arrive on both the request and the response, so the release has to be
@@ -188,7 +207,7 @@ export function createStreamRouter(
       if (remainingForClient === 0) openConnectionsByClient.delete(client);
       else openConnectionsByClient.set(client, remainingForClient);
       stats.clients = openConnectionsByClient.size;
-      subscribers.delete(sendPulse);
+      subscribers.delete(subscriber);
       syncPulseTimer();
       if (!res.writableEnded && !res.destroyed) {
         res.end();
@@ -199,6 +218,12 @@ export function createStreamRouter(
     req.on('aborted', cleanup);
     res.on('close', cleanup);
   });
+
+  router.closeAllStreams = () => {
+    // Snapshot the set: `close()` ends the response, whose 'close' handler removes the
+    // subscriber again. Each close is idempotent, so a double visit is harmless.
+    for (const subscriber of [...subscribers]) subscriber.close();
+  };
 
   return router;
 }

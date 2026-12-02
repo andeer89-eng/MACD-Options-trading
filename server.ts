@@ -86,7 +86,12 @@ export interface CreateAppOptions extends MarketDataServiceOptions {
   opraSnapshotStoreOverride?: OpraSnapshotStore;
 }
 
-export async function createApp(options: CreateAppOptions = {}): Promise<{ app: Express; startBackgroundWorkers: () => void }> {
+export async function createApp(options: CreateAppOptions = {}): Promise<{
+  app: Express;
+  startBackgroundWorkers: () => void;
+  /** Ends every open SSE stream so a shutdown is not held open by clients. */
+  closeStreams: () => void;
+}> {
   const app = express();
   const production = options.productionOverride ?? isProduction;
   app.disable('x-powered-by');
@@ -126,13 +131,14 @@ export async function createApp(options: CreateAppOptions = {}): Promise<{ app: 
   app.use(createOptimizerRouter(marketData));
   app.use(createHealthRouter(marketData, { streamStats }));
   app.use(createPythonRouter());
-  app.use(createStreamRouter(marketData, {
+  const streamRouter = createStreamRouter(marketData, {
     pulseIntervalMs: options.streamPulseIntervalMs,
     maxConcurrentConnections: options.streamMaxConcurrentConnectionsOverride,
     maxConcurrentConnectionsPerClient: options.streamMaxConcurrentConnectionsPerClientOverride,
     stats: streamStats,
     log: options.streamLogOverride,
-  }));
+  });
+  app.use(streamRouter);
   const allowedAlpacaUids = options.alpacaAllowedUidsOverride ??
     (process.env.ALPACA_ALLOWED_UIDS || '').split(',').map((uid) => uid.trim()).filter(Boolean);
   const firebaseProjectId = options.firebaseProjectIdOverride || process.env.FIREBASE_PROJECT_ID || firebaseConfig.projectId;
@@ -332,15 +338,66 @@ export async function createApp(options: CreateAppOptions = {}): Promise<{ app: 
     }
   }
 
-  return { app, startBackgroundWorkers: () => reconciliationWorker?.start() };
+  return {
+    app,
+    startBackgroundWorkers: () => reconciliationWorker?.start(),
+    closeStreams: streamRouter.closeAllStreams,
+  };
+}
+
+export interface GracefulShutdownOptions {
+  /** `close` stops accepting connections and calls back once they are all done. */
+  server: { close: (callback: () => void) => unknown; closeAllConnections?: () => void };
+  /** Ends the open SSE responses, which never finish on their own. */
+  closeStreams: () => void;
+  /** How long in-flight requests get before the remaining sockets are dropped. */
+  graceMs?: number;
+  exit?: (code: number) => void;
+  log?: (message: string) => void;
+}
+
+/**
+ * Builds the SIGTERM/SIGINT handler. `server.close()` alone waits for every connection,
+ * and an SSE response stays open until someone ends it, so a deploy with one browser tab
+ * open would hang until the platform kills the process. Ending the streams first lets
+ * `close()` finish and makes the clients reconnect right away.
+ */
+export function createGracefulShutdown(options: GracefulShutdownOptions) {
+  const graceMs = options.graceMs ?? 10_000;
+  const exit = options.exit ?? ((code: number) => process.exit(code));
+  const log = options.log ?? ((message: string) => console.log(message));
+  let shuttingDown = false;
+
+  return (signal: string) => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    log(`[Trullas Scanner Server] ${signal} received; ending streams and draining requests.`);
+
+    options.closeStreams();
+    const force = setTimeout(() => {
+      log('[Trullas Scanner Server] Shutdown grace period elapsed; dropping remaining connections.');
+      options.server.closeAllConnections?.();
+    }, graceMs);
+    force.unref?.();
+
+    options.server.close(() => {
+      clearTimeout(force);
+      log('[Trullas Scanner Server] Shutdown complete.');
+      exit(0);
+    });
+  };
 }
 
 async function startServer() {
-  const { app, startBackgroundWorkers } = await createApp({ attachFrontend: true });
+  const { app, startBackgroundWorkers, closeStreams } = await createApp({ attachFrontend: true });
   startBackgroundWorkers();
-  app.listen(PORT, '0.0.0.0', () => {
+  const server = app.listen(PORT, '0.0.0.0', () => {
     console.log(`[Trullas Scanner Server] Running on http://0.0.0.0:${PORT}`);
   });
+
+  const shutdown = createGracefulShutdown({ server, closeStreams });
+  process.on('SIGTERM', () => shutdown('SIGTERM'));
+  process.on('SIGINT', () => shutdown('SIGINT'));
 }
 
 const isDirectEntry = (() => {
