@@ -83,11 +83,11 @@ test('historical option bars endpoint requires Firebase auth and preserves expli
     if (token !== 'valid-paper-user-token') throw new Error('invalid token');
     return { uid: 'paper-user-1' };
   };
-  let received: any = null;
+  const received: { input?: any } = {};
   const research = {
     verifyToken: validToken,
     getHistoricalOptionBars: async (input: any) => {
-      received = input;
+      received.input = input;
       return {
         symbols: input.symbols,
         timeframe: input.timeframe,
@@ -110,7 +110,7 @@ test('historical option bars endpoint requires Firebase auth and preserves expli
       { headers: { Authorization: 'Bearer valid-paper-user-token' } },
     );
     assert.equal(invalidSymbolResponse.status, 400);
-    assert.equal(received, null, 'invalid non-OCC symbols must be rejected before provider access');
+    assert.equal(received.input, undefined, 'invalid non-OCC symbols must be rejected before provider access');
 
     const response = await fetch(baseUrl + path, {
       headers: { Authorization: 'Bearer valid-paper-user-token' },
