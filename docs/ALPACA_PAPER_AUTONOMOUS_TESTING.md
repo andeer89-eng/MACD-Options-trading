@@ -66,6 +66,10 @@ Stock and Options share the account-level risk reservations and unified portfoli
 - CBOE's public delayed-quotes chain is a delayed research/analytics source. Yahoo Finance is a fallback only and must be identified as such. Neither source is a substitute for an entitled OPRA NBBO when validating an order or calibrating quote-sensitive execution.
 - OPRA calibration requires fresh, valid OPRA quotes with usable bid/ask sizes and verified snapshot integrity. Indicative-only, stale, incomplete, crossed, or zero-size quotes are not promoted into the calibration set.
 - A CBOE/Yahoo dashboard snapshot is not an exchange-authoritative consolidated feed. It is not evidence of real-time quote entitlement, complete historical OPRA coverage, or executable liquidity.
+- Authenticated historical option-bar research is exposed at `GET /api/research/options/historical-bars`. It requires explicit OCC symbols, date range, timeframe, and `feed=indicative|opra`; it returns per-symbol bars, pagination completeness, and feed provenance. The endpoint is read-only and explicitly execution-ineligible.
+- Alpaca historical options coverage begins in February 2024. Indicative is a derived feed (including delayed trades and modified quotes); OPRA is consolidated BBO and requires entitlement. A 403/entitlement error is surfaced and never silently retried against Indicative.
+- Historical option bars are now available as a provider adapter and authenticated research endpoint. They are not yet a full options backtest engine: contract-universe selection, point-in-time chain membership, quote-based fills, corporate actions, and lifecycle settlement must be implemented before promotion.
+- Cboe DataShop Option Quotes offers historical interval NBBO summaries (1-minute or longer intervals) with optional Greeks and open interest; this is a separate licensed dataset path, not the public delayed-quotes endpoint and not yet imported by this application.
 
 ## Data and research provenance
 
