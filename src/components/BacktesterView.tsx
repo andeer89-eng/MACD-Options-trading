@@ -1274,7 +1274,7 @@ export const BacktesterView: React.FC<BacktesterViewProps> = ({
                       <div className="bg-zinc-900/60 border border-zinc-800 rounded-xl p-4 space-y-3" data-testid="optimizer-pbo-audit">
                         <div className="flex items-center justify-between gap-2">
                           <div className="flex items-center space-x-2 text-xs font-bold uppercase tracking-wider text-zinc-200">
-                            <ShieldCheck className="w-4 h-4 text-cyan-400" />
+                            <CheckCircle2 className="w-4 h-4 text-cyan-400" />
                             <span>Probability of Backtest Overfitting (CSCV)</span>
                           </div>
                           <span className={`px-2 py-0.5 rounded text-[10px] font-bold uppercase border ${optimizationReport.probabilityBacktestOverfitting.pbo <= 0.10 ? 'bg-emerald-500/15 text-emerald-400 border-emerald-500/30' : optimizationReport.probabilityBacktestOverfitting.pbo <= 0.25 ? 'bg-amber-500/15 text-amber-300 border-amber-500/30' : 'bg-rose-500/15 text-rose-400 border-rose-500/30'}`}>
