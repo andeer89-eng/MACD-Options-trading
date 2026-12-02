@@ -101,6 +101,63 @@ test('manualCloseOptionsPosition closes an option, updates realized income, and 
   assert.ok(csv.includes(targetPos.contract));
 });
 
+test('manual close reports percentages net of commissions, so they match the dollars', () => {
+  const base = initDefaultOptionsPortfolio(2000);
+  const position = {
+    id: 'manual-close-net-percent',
+    ticker: 'SPY',
+    contract: 'SPY261204P00100000',
+    boughtSold: 'Sold' as const,
+    optionType: 'PUT' as const,
+    strike: 100,
+    entryDate: '2026-11-30',
+    expirationDateStr: '2026-12-04',
+    expirationLabel: 'Friday, December 4, 2026',
+    dteDaysRemaining: 3,
+    contractsCount: 2,
+    entryPremiumPerContract: 2.5,
+    currentPremiumPerContract: 1,
+    totalPremiumCollected: 500,
+    underlyingPriceAtEntry: 105,
+    underlyingCurrentPrice: 105,
+    strikeDistancePercent: 4.76,
+    delta: -0.12,
+    gamma: 0.001,
+    dailyTheta: 1.5,
+    vega: -0.5,
+    ivRankPercent: 18,
+    unrealizedPnL: 300,
+    unrealizedPnLPercent: 60,
+    profitTargetPercent: 75,
+    status: 'Open' as const,
+    tradingWarzPattern: 'Inside Bar',
+    goldenZoneSupportLevel: 102,
+    setupGrade: 'A+' as const,
+    whyOpenedThesis: 'Manual close net percent fixture',
+  };
+
+  const updated = manualCloseOptionsPosition(
+    { ...base, positions: [position] },
+    position.id,
+    0.1,
+    'Roll down test'
+  );
+
+  const [trade] = updated.tradeHistory;
+  const [log] = updated.sessionLogs;
+  assert.ok(trade && log);
+
+  // 2 contracts: $500 collected - $20 buy-back - $2.60 commissions ($0.65 x 2 legs x 2 contracts).
+  assert.equal(trade.profitDollars, 477.4);
+  assert.equal(trade.profitPercent, 95.5, '477.40 / 500 premium at risk = 95.48%, not the 96% gross capture');
+  assert.equal(log.realizedPnLPercent, 95.48);
+  assert.match(log.reason, /Banked \+\$477\.40 after \$2\.60 commissions \(95\.5%\)/);
+  assert.equal(trade.outcomeReason, 'Early Take-Profit');
+  assert.equal(updated.positions.length, 0);
+  assert.equal(updated.cash, 2477.4);
+  assert.equal(updated.totalRealizedIncome, 477.4);
+});
+
 test('processOptionsAutonomousCycle does not mutate input account arrays and issues unique IDs on same-tick multi-exit', () => {
   const base = initDefaultOptionsPortfolio(2000);
   const sharedExpiringPos = (ticker: string, contract: string, strike: number) => ({

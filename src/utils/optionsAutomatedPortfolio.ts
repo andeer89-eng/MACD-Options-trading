@@ -892,7 +892,12 @@ export function manualCloseOptionsPosition(
   // A manual close is a round trip: the entry leg and this buy-to-close leg.
   const commissions = optionsLegCommission(target.contractsCount * 2);
   const pnl = Number((target.totalPremiumCollected - costToClose - commissions).toFixed(2));
-  const pnlPct = ((target.entryPremiumPerContract - buyBackPremium) / target.entryPremiumPerContract) * 100;
+  // Percentages must describe the same money as profitDollars: net of
+  // commissions against the premium at risk, exactly as the autonomous exit
+  // path does. A gross premium-capture figure would disagree with the dollars.
+  const pnlPct = Number(
+    ((pnl / Math.max(0.01, target.totalPremiumCollected)) * 100).toFixed(2)
+  );
 
   const now = new Date();
   const dateStr = now.toISOString().slice(0, 10);
@@ -924,7 +929,7 @@ export function manualCloseOptionsPosition(
     profitDollars: Number(pnl.toFixed(2)),
     profitPercent: Number(pnlPct.toFixed(1)),
     status: 'Closed',
-    outcomeReason: pnlPct >= 50 ? 'Early Take-Profit' : pnlPct <= 0 ? 'Break Even' : 'Early Take-Profit',
+    outcomeReason: pnlPct <= 0 ? 'Break Even' : 'Early Take-Profit',
     underlyingPriceAtEntry: target.underlyingPriceAtEntry,
     strikeDistancePercent: target.strikeDistancePercent,
     delta: Math.abs(target.delta),
