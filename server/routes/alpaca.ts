@@ -795,10 +795,18 @@ export function createAlpacaRouter(
       return;
     }
     try {
-      const [status, ownerControl] = await Promise.all([
+      const [rawStatus, ownerControl] = await Promise.all([
         alpaca.getStatus(true),
         executionLedger ? executionLedger.getTradingControl(ownerId) : Promise.resolve(null),
       ]);
+      const status = rawStatus as {
+        configured?: boolean;
+        verified?: boolean;
+        mode?: string;
+        paperEndpoint?: string;
+        paperViolation?: boolean;
+        message?: string;
+      };
       const runtime = evaluatePaperRuntimeStatus({
         brokerConfigured: status.configured === true,
         brokerVerified: status.verified === true,
