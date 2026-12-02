@@ -58,12 +58,12 @@ const ownerA = `emulator-a-${runId}`;
 const ownerB = `emulator-b-${runId}`;
 const decisionIdFor = (key) => createHash('sha256').update(`${runId}:${key}`).digest('hex');
 
-function createJournal() {
+function createJournal(clock = () => OBSERVED_AT) {
   return createFirestorePredictionJournal({
     projectId: PROJECT_ID,
     serviceAccountJson,
     fetchImpl: emulatorFetch,
-    now: () => OBSERVED_AT,
+    now: clock,
   });
 }
 
@@ -234,5 +234,66 @@ describe('Committee/Judge counterfactual journal in the Firestore emulator', () 
     assert.equal(skips.skips[0].reason, 'PRICE_BASIS_MISMATCH');
     const isolated = await journal.getCommitteeJudgeOutcomeSkips(`emulator-skip-other-${runId}`, { limit: 10 });
     assert.equal(isolated.total, 0);
+  });
+
+  it('counts label attempts, spaces them by the retry policy, and caps the budget', async () => {
+    let clock = OBSERVED_AT;
+    const journal = createJournal(() => clock);
+    const owner = `emulator-attempt-${runId}`;
+    const decision = buildDecision(decisionIdFor('attempt'), 'TSLA');
+    await journal.recordCommitteeJudgeDecision(owner, decision);
+
+    const first = await journal.recordCommitteeJudgeLabelAttempt(owner, decision.decisionId, 'HISTORICAL_DATA_UNAVAILABLE');
+    assert.equal(first.replayed, false);
+    assert.equal(first.event.eventType, 'COMMITTEE_JUDGE_LABEL_ATTEMPT_RECORDED');
+    assert.equal(first.event.attempt.attempt, 1);
+
+    // A retry inside the spacing replays the recorded attempt rather than
+    // spending another one on a symbol that just failed.
+    const replay = await journal.recordCommitteeJudgeLabelAttempt(owner, decision.decisionId, 'HISTORICAL_DATA_UNAVAILABLE');
+    assert.equal(replay.replayed, true);
+    assert.equal((await journal.verify(owner)).length, 2);
+
+    clock += 7 * 60 * 60_000;
+    const second = await journal.recordCommitteeJudgeLabelAttempt(owner, decision.decisionId, 'HISTORICAL_DATA_UNAVAILABLE');
+    assert.equal(second.replayed, false);
+    assert.equal(second.event.attempt.attempt, 2);
+    const pending = await journal.getPendingCommitteeJudgeOutcomes(owner);
+    assert.equal(pending.total, 1, 'a failed attempt keeps the decision pending');
+    assert.equal(pending.attempts[decision.decisionId].count, 2);
+    assert.equal(pending.attempts[decision.decisionId].lastAttemptedAt, clock);
+
+    clock += 7 * 60 * 60_000;
+    const third = await journal.recordCommitteeJudgeLabelAttempt(owner, decision.decisionId, 'HISTORICAL_DATA_UNAVAILABLE');
+    assert.equal(third.event.attempt.attempt, 3);
+
+    clock += 7 * 60 * 60_000;
+    await assert.rejects(
+      journal.recordCommitteeJudgeLabelAttempt(owner, decision.decisionId, 'HISTORICAL_DATA_UNAVAILABLE'),
+      (error) => {
+        assert.ok(error instanceof FirestorePredictionJournalError);
+        assert.equal(error.status, 400);
+        assert.match(error.message, /INVALID_COMMITTEE_JUDGE_ATTEMPT/);
+        return true;
+      },
+    );
+    assert.equal((await journal.verify(owner)).length, 4);
+
+    // The exhausted budget terminalizes the decision, and the closed decision
+    // stays unlabelable, so retries can never reopen it.
+    const skipped = await journal.skipCommitteeJudgeDecisionOutcome(owner, decision.decisionId, 'MARKET_DATA_UNAVAILABLE');
+    assert.equal(skipped.event.skip.reason, 'MARKET_DATA_UNAVAILABLE');
+    assert.equal((await journal.getPendingCommitteeJudgeOutcomes(owner)).total, 0);
+    await assert.rejects(
+      journal.labelCommitteeJudgeOutcome(owner, decision.decisionId, buildOutcome(decision)),
+      (error) => {
+        assert.ok(error instanceof FirestorePredictionJournalError);
+        assert.equal(error.status, 409);
+        assert.match(error.message, /COMMITTEE_JUDGE_DECISION_SKIPPED/);
+        return true;
+      },
+    );
+    const verify = await journal.verify(owner);
+    assert.equal(verify.length, 5);
   });
 });

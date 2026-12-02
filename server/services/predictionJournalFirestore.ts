@@ -1,5 +1,5 @@
 import { createHash, createSign } from 'node:crypto';
-import { calculateCohortCalibration, calculateWalkForwardCalibration, summarizeWalkForwardCalibration, InMemoryPredictionJournal, PredictionJournalError, verifyPredictionJournal, type WalkForwardFold, type PredictionEvent, type PredictionOutcome, type PredictionSnapshot, type PredictionSnapshotInput, type BotDecisionSnapshot, type BotDecisionSnapshotInput, type CommitteeJudgeDecisionSnapshot, type CommitteeJudgeDecisionSnapshotInput, type CommitteeJudgeDecisionOutcome, type CommitteeJudgeOutcomeSkip, type CommitteeJudgeOutcomeSkipReason } from './predictionJournal.ts';
+import { calculateCohortCalibration, calculateWalkForwardCalibration, summarizeWalkForwardCalibration, InMemoryPredictionJournal, PredictionJournalError, verifyPredictionJournal, type WalkForwardFold, type PredictionEvent, type PredictionOutcome, type PredictionSnapshot, type PredictionSnapshotInput, type BotDecisionSnapshot, type BotDecisionSnapshotInput, type CommitteeJudgeDecisionSnapshot, type CommitteeJudgeDecisionSnapshotInput, type CommitteeJudgeDecisionOutcome, type CommitteeJudgeOutcomeSkip, type CommitteeJudgeOutcomeSkipReason, type CommitteeJudgeLabelAttempt, type CommitteeJudgeLabelAttemptReason } from './predictionJournal.ts';
 
 type FetchLike = typeof fetch;
 type StockBotDecisionOutcome = Extract<PredictionEvent, { eventType: 'BOT_DECISION_OUTCOME_RECORDED' }>['outcome'];
@@ -11,7 +11,8 @@ type EventBody =
   | { eventType: 'BOT_DECISION_OUTCOME_RECORDED'; outcome: StockBotDecisionOutcome }
   | { eventType: 'COMMITTEE_JUDGE_DECISION_RECORDED'; decision: CommitteeJudgeDecisionSnapshot }
   | { eventType: 'COMMITTEE_JUDGE_OUTCOME_RECORDED'; outcome: CommitteeJudgeDecisionOutcome }
-  | { eventType: 'COMMITTEE_JUDGE_OUTCOME_SKIPPED'; skip: CommitteeJudgeOutcomeSkip };
+  | { eventType: 'COMMITTEE_JUDGE_OUTCOME_SKIPPED'; skip: CommitteeJudgeOutcomeSkip }
+  | { eventType: 'COMMITTEE_JUDGE_LABEL_ATTEMPT_RECORDED'; attempt: CommitteeJudgeLabelAttempt };
 
 export class FirestorePredictionJournalError extends Error {
   constructor(message: string, readonly status: number) {
@@ -106,7 +107,8 @@ export function createFirestorePredictionJournal(options: {
         (body.eventType === 'BOT_DECISION_OUTCOME_RECORDED' && body.outcome.schemaVersion !== '1.0.0') ||
         (body.eventType === 'COMMITTEE_JUDGE_DECISION_RECORDED' && body.decision.schemaVersion !== '1.0.0') ||
         (body.eventType === 'COMMITTEE_JUDGE_OUTCOME_RECORDED' && body.outcome.schemaVersion !== '1.0.0') ||
-        (body.eventType === 'COMMITTEE_JUDGE_OUTCOME_SKIPPED' && body.skip.schemaVersion !== '1.0.0')) {
+        (body.eventType === 'COMMITTEE_JUDGE_OUTCOME_SKIPPED' && body.skip.schemaVersion !== '1.0.0') ||
+        (body.eventType === 'COMMITTEE_JUDGE_LABEL_ATTEMPT_RECORDED' && body.attempt.schemaVersion !== '1.0.0')) {
       throw new FirestorePredictionJournalError('Invalid prediction journal append input.', 400);
     }
     const bodyJson = canonical(body);
@@ -126,7 +128,15 @@ export function createFirestorePredictionJournal(options: {
               ? { kind: 'committee-judge-decision', id: body.decision.decisionId, identitySha256: hash(canonical(body.decision)) }
               : body.eventType === 'COMMITTEE_JUDGE_OUTCOME_RECORDED'
                 ? { kind: 'committee-judge-outcome', id: body.outcome.decisionId, identitySha256: hash(canonical(body.outcome)) }
-                : { kind: 'committee-judge-skip', id: body.skip.decisionId, identitySha256: hash(canonical(body.skip)) };
+                : body.eventType === 'COMMITTEE_JUDGE_OUTCOME_SKIPPED'
+                  ? { kind: 'committee-judge-skip', id: body.skip.decisionId, identitySha256: hash(canonical(body.skip)) }
+                  : {
+                    kind: 'committee-judge-attempt',
+                    // One decision can record several attempts, so the identity
+                    // is the attempt number rather than the decision alone.
+                    id: `${body.attempt.decisionId}:${body.attempt.attempt}`,
+                    identitySha256: hash(canonical(body.attempt)),
+                  };
     const identityId = hash(`${identity.kind}:${identity.id}`);
     const identityPath = `${indexCollection(ownerId)}/${identityId}`;
     const identityName = `${resourceRoot}/${identityPath}`;
@@ -276,6 +286,8 @@ export function createFirestorePredictionJournal(options: {
           const { schemaVersion: _schemaVersion, recordedAt: _recordedAt, inputSha256: _inputSha256,
             snapshotSha256: _snapshotSha256, ...input } = event.decision;
           domain.recordCommitteeJudgeDecision(input as CommitteeJudgeDecisionSnapshotInput);
+        } else if (event.eventType === 'COMMITTEE_JUDGE_LABEL_ATTEMPT_RECORDED') {
+          domain.recordCommitteeJudgeLabelAttempt(event.attempt.decisionId, event.attempt.reason, event.attempt.attemptedAt);
         } else if (event.eventType === 'COMMITTEE_JUDGE_OUTCOME_SKIPPED') {
           domain.skipCommitteeJudgeOutcome(event.skip.decisionId, event.skip.reason, event.skip.skippedAt);
         } else {
@@ -371,6 +383,8 @@ export function createFirestorePredictionJournal(options: {
           const { schemaVersion: _schemaVersion, recordedAt: _recordedAt, inputSha256: _inputSha256,
             snapshotSha256: _snapshotSha256, ...input } = event.decision;
           domain.recordCommitteeJudgeDecision(input as CommitteeJudgeDecisionSnapshotInput);
+        } else if (event.eventType === 'COMMITTEE_JUDGE_LABEL_ATTEMPT_RECORDED') {
+          domain.recordCommitteeJudgeLabelAttempt(event.attempt.decisionId, event.attempt.reason, event.attempt.attemptedAt);
         } else if (event.eventType === 'COMMITTEE_JUDGE_OUTCOME_SKIPPED') {
           domain.skipCommitteeJudgeOutcome(event.skip.decisionId, event.skip.reason, event.skip.skippedAt);
         } else {
@@ -419,6 +433,8 @@ export function createFirestorePredictionJournal(options: {
         const { schemaVersion: _schemaVersion, recordedAt: _recordedAt, inputSha256: _inputSha256,
           snapshotSha256: _snapshotSha256, ...input } = event.decision;
         domain.recordCommitteeJudgeDecision(input as CommitteeJudgeDecisionSnapshotInput);
+      } else if (event.eventType === 'COMMITTEE_JUDGE_LABEL_ATTEMPT_RECORDED') {
+        domain.recordCommitteeJudgeLabelAttempt(event.attempt.decisionId, event.attempt.reason, event.attempt.attemptedAt);
       } else if (event.eventType === 'COMMITTEE_JUDGE_OUTCOME_SKIPPED') {
         domain.skipCommitteeJudgeOutcome(event.skip.decisionId, event.skip.reason, event.skip.skippedAt);
       } else {
@@ -483,6 +499,8 @@ export function createFirestorePredictionJournal(options: {
           const { schemaVersion: _schemaVersion, recordedAt: _recordedAt, inputSha256: _inputSha256,
             snapshotSha256: _snapshotSha256, ...savedInput } = event.decision;
           fullDomain.recordCommitteeJudgeDecision(savedInput as CommitteeJudgeDecisionSnapshotInput);
+        } else if (event.eventType === 'COMMITTEE_JUDGE_LABEL_ATTEMPT_RECORDED') {
+          fullDomain.recordCommitteeJudgeLabelAttempt(event.attempt.decisionId, event.attempt.reason, event.attempt.attemptedAt);
         } else if (event.eventType === 'COMMITTEE_JUDGE_OUTCOME_SKIPPED') {
           fullDomain.skipCommitteeJudgeOutcome(event.skip.decisionId, event.skip.reason, event.skip.skippedAt);
         } else {
@@ -536,6 +554,8 @@ export function createFirestorePredictionJournal(options: {
           const { schemaVersion: _schemaVersion, recordedAt: _recordedAt, inputSha256: _inputSha256,
             snapshotSha256: _snapshotSha256, ...savedInput } = event.decision;
           domain.recordCommitteeJudgeDecision(savedInput as CommitteeJudgeDecisionSnapshotInput);
+        } else if (event.eventType === 'COMMITTEE_JUDGE_LABEL_ATTEMPT_RECORDED') {
+          domain.recordCommitteeJudgeLabelAttempt(event.attempt.decisionId, event.attempt.reason, event.attempt.attemptedAt);
         } else if (event.eventType === 'COMMITTEE_JUDGE_OUTCOME_SKIPPED') {
           domain.skipCommitteeJudgeOutcome(event.skip.decisionId, event.skip.reason, event.skip.skippedAt);
         } else {
@@ -567,7 +587,7 @@ export function createFirestorePredictionJournal(options: {
   ): Promise<{ event: PredictionEvent; replayed: boolean }> {
     if (!/^[A-Za-z0-9_-]{1,128}$/.test(ownerId) ||
         !/^[a-f0-9]{64}$/.test(decisionId) ||
-        reason !== 'PRICE_BASIS_MISMATCH') {
+        !['PRICE_BASIS_MISMATCH', 'MARKET_DATA_UNAVAILABLE'].includes(reason)) {
       throw new FirestorePredictionJournalError('Invalid Committee/Judge skip identity.', 400);
     }
     const events = await readEvents(ownerId);
@@ -603,6 +623,8 @@ export function createFirestorePredictionJournal(options: {
           const { schemaVersion: _schemaVersion, recordedAt: _recordedAt, inputSha256: _inputSha256,
             snapshotSha256: _snapshotSha256, ...savedInput } = event.decision;
           domain.recordCommitteeJudgeDecision(savedInput as CommitteeJudgeDecisionSnapshotInput);
+        } else if (event.eventType === 'COMMITTEE_JUDGE_LABEL_ATTEMPT_RECORDED') {
+          domain.recordCommitteeJudgeLabelAttempt(event.attempt.decisionId, event.attempt.reason, event.attempt.attemptedAt);
         } else if (event.eventType === 'COMMITTEE_JUDGE_OUTCOME_SKIPPED') {
           domain.skipCommitteeJudgeOutcome(event.skip.decisionId, event.skip.reason, event.skip.skippedAt);
         } else {
@@ -619,6 +641,71 @@ export function createFirestorePredictionJournal(options: {
       throw new FirestorePredictionJournalError('Prediction journal semantic validation failed; Committee/Judge decision skip is blocked.', 409);
     }
     return appendEvent(ownerId, { eventType: 'COMMITTEE_JUDGE_OUTCOME_SKIPPED', skip });
+  }
+
+  /**
+   * Records a failed market-data attempt. The domain enforces the retry spacing
+   * and the attempt cap, so a pass that retries the same decision cannot flood the
+   * chain, and a provider outage cannot exhaust the budget in one run.
+   */
+  async function recordCommitteeJudgeLabelAttempt(
+    ownerId: string,
+    decisionId: string,
+    reason: CommitteeJudgeLabelAttemptReason,
+  ): Promise<{ event: PredictionEvent; replayed: boolean }> {
+    if (!/^[A-Za-z0-9_-]{1,128}$/.test(ownerId) ||
+        !/^[a-f0-9]{64}$/.test(decisionId) ||
+        reason !== 'HISTORICAL_DATA_UNAVAILABLE') {
+      throw new FirestorePredictionJournalError('Invalid Committee/Judge label attempt identity.', 400);
+    }
+    const events = await readEvents(ownerId);
+    const chain = await verifyEventsForOwner(ownerId, events);
+    if (!chain.valid || !chain.headMatches) {
+      throw new FirestorePredictionJournalError('Prediction journal integrity verification failed; Committee/Judge label attempt is blocked.', 409);
+    }
+    const domain = new InMemoryPredictionJournal(() => Number.MAX_SAFE_INTEGER);
+    let attempt: CommitteeJudgeLabelAttempt;
+    try {
+      for (const event of events) {
+        if (event.eventType === 'PREDICTION_RECORDED') {
+          const { schemaVersion: _schemaVersion, recordedAt: _recordedAt, inputSha256: _inputSha256,
+            snapshotSha256: _snapshotSha256, ...savedInput } = event.prediction;
+          domain.record(savedInput as PredictionSnapshotInput);
+        } else if (event.eventType === 'OUTCOME_LABELED') {
+          domain.label(event.predictionId, event.outcome);
+        } else if (event.eventType === 'BOT_DECISION_RECORDED') {
+          const { schemaVersion: _schemaVersion, recordedAt: _recordedAt, inputSha256: _inputSha256,
+            snapshotSha256: _snapshotSha256, ...savedInput } = event.decision;
+          domain.recordBotDecision(savedInput as BotDecisionSnapshotInput);
+        } else if (event.eventType === 'BOT_DECISION_OUTCOME_RECORDED') {
+          domain.labelBotDecisionOutcome(event.outcome.decisionId, event.outcome);
+        } else if (event.eventType === 'COMMITTEE_JUDGE_DECISION_RECORDED') {
+          const { schemaVersion: _schemaVersion, recordedAt: _recordedAt, inputSha256: _inputSha256,
+            snapshotSha256: _snapshotSha256, ...savedInput } = event.decision;
+          domain.recordCommitteeJudgeDecision(savedInput as CommitteeJudgeDecisionSnapshotInput);
+        } else if (event.eventType === 'COMMITTEE_JUDGE_LABEL_ATTEMPT_RECORDED') {
+          domain.recordCommitteeJudgeLabelAttempt(event.attempt.decisionId, event.attempt.reason, event.attempt.attemptedAt);
+        } else if (event.eventType === 'COMMITTEE_JUDGE_OUTCOME_SKIPPED') {
+          domain.skipCommitteeJudgeOutcome(event.skip.decisionId, event.skip.reason, event.skip.skippedAt);
+        } else {
+          domain.labelCommitteeJudgeOutcome(event.outcome.decisionId, event.outcome);
+        }
+      }
+      attempt = domain.recordCommitteeJudgeLabelAttempt(decisionId, reason, now());
+    } catch (error) {
+      if (error instanceof PredictionJournalError) {
+        const status = ['COMMITTEE_JUDGE_DECISION_NOT_FOUND', 'COMMITTEE_JUDGE_OUTCOME_ALREADY_LABELED',
+          'COMMITTEE_JUDGE_DECISION_SKIPPED'].includes(error.code) ? 409 : 400;
+        throw new FirestorePredictionJournalError(`Committee/Judge label attempt validation failed: ${error.code}.`, status);
+      }
+      throw new FirestorePredictionJournalError('Prediction journal semantic validation failed; Committee/Judge label attempt is blocked.', 409);
+    }
+    const existing = events.find(event => event.eventType === 'COMMITTEE_JUDGE_LABEL_ATTEMPT_RECORDED' &&
+      event.attempt.decisionId === decisionId && event.attempt.attemptedAt === attempt.attemptedAt);
+    if (existing && existing.eventType === 'COMMITTEE_JUDGE_LABEL_ATTEMPT_RECORDED') {
+      return { event: existing, replayed: true };
+    }
+    return appendEvent(ownerId, { eventType: 'COMMITTEE_JUDGE_LABEL_ATTEMPT_RECORDED', attempt });
   }
 
   async function labelBotDecisionOutcome(
@@ -655,6 +742,8 @@ export function createFirestorePredictionJournal(options: {
           const { schemaVersion: _schemaVersion, recordedAt: _recordedAt, inputSha256: _inputSha256,
             snapshotSha256: _snapshotSha256, ...input } = event.decision;
           domain.recordCommitteeJudgeDecision(input as CommitteeJudgeDecisionSnapshotInput);
+        } else if (event.eventType === 'COMMITTEE_JUDGE_LABEL_ATTEMPT_RECORDED') {
+          domain.recordCommitteeJudgeLabelAttempt(event.attempt.decisionId, event.attempt.reason, event.attempt.attemptedAt);
         } else if (event.eventType === 'COMMITTEE_JUDGE_OUTCOME_SKIPPED') {
           domain.skipCommitteeJudgeOutcome(event.skip.decisionId, event.skip.reason, event.skip.skippedAt);
         } else {
@@ -768,6 +857,8 @@ export function createFirestorePredictionJournal(options: {
           const { schemaVersion: _schemaVersion, recordedAt: _recordedAt, inputSha256: _inputSha256,
             snapshotSha256: _snapshotSha256, ...input } = event.decision;
           domain.recordCommitteeJudgeDecision(input as CommitteeJudgeDecisionSnapshotInput);
+        } else if (event.eventType === 'COMMITTEE_JUDGE_LABEL_ATTEMPT_RECORDED') {
+          domain.recordCommitteeJudgeLabelAttempt(event.attempt.decisionId, event.attempt.reason, event.attempt.attemptedAt);
         } else if (event.eventType === 'COMMITTEE_JUDGE_OUTCOME_SKIPPED') {
           domain.skipCommitteeJudgeOutcome(event.skip.decisionId, event.skip.reason, event.skip.skippedAt);
         } else {
@@ -845,6 +936,8 @@ export function createFirestorePredictionJournal(options: {
           const { schemaVersion: _schemaVersion, recordedAt: _recordedAt, inputSha256: _inputSha256,
             snapshotSha256: _snapshotSha256, ...input } = event.decision;
           domain.recordCommitteeJudgeDecision(input as CommitteeJudgeDecisionSnapshotInput);
+        } else if (event.eventType === 'COMMITTEE_JUDGE_LABEL_ATTEMPT_RECORDED') {
+          domain.recordCommitteeJudgeLabelAttempt(event.attempt.decisionId, event.attempt.reason, event.attempt.attemptedAt);
         } else if (event.eventType === 'COMMITTEE_JUDGE_OUTCOME_SKIPPED') {
           domain.skipCommitteeJudgeOutcome(event.skip.decisionId, event.skip.reason, event.skip.skippedAt);
         } else {
@@ -911,6 +1004,8 @@ export function createFirestorePredictionJournal(options: {
           const { schemaVersion: _schemaVersion, recordedAt: _recordedAt, inputSha256: _inputSha256,
             snapshotSha256: _snapshotSha256, ...input } = event.decision;
           domain.recordCommitteeJudgeDecision(input as CommitteeJudgeDecisionSnapshotInput);
+        } else if (event.eventType === 'COMMITTEE_JUDGE_LABEL_ATTEMPT_RECORDED') {
+          domain.recordCommitteeJudgeLabelAttempt(event.attempt.decisionId, event.attempt.reason, event.attempt.attemptedAt);
         } else if (event.eventType === 'COMMITTEE_JUDGE_OUTCOME_SKIPPED') {
           domain.skipCommitteeJudgeOutcome(event.skip.decisionId, event.skip.reason, event.skip.skippedAt);
         } else {
@@ -964,6 +1059,7 @@ export function createFirestorePredictionJournal(options: {
     const decisions = new Map<string, CommitteeJudgeDecisionSnapshot>();
     const labeled = new Set<string>();
     const skipped = new Set<string>();
+    const attempts = new Map<string, { count: number; lastAttemptedAt: number }>();
     try {
       for (const event of events) {
         if (event.eventType === 'PREDICTION_RECORDED') {
@@ -983,6 +1079,12 @@ export function createFirestorePredictionJournal(options: {
             snapshotSha256: _snapshotSha256, ...savedInput } = event.decision;
           domain.recordCommitteeJudgeDecision(savedInput as CommitteeJudgeDecisionSnapshotInput);
           decisions.set(event.decision.decisionId, event.decision);
+        } else if (event.eventType === 'COMMITTEE_JUDGE_LABEL_ATTEMPT_RECORDED') {
+          domain.recordCommitteeJudgeLabelAttempt(event.attempt.decisionId, event.attempt.reason, event.attempt.attemptedAt);
+          attempts.set(event.attempt.decisionId, {
+            count: event.attempt.attempt,
+            lastAttemptedAt: event.attempt.attemptedAt,
+          });
         } else if (event.eventType === 'COMMITTEE_JUDGE_OUTCOME_SKIPPED') {
           domain.skipCommitteeJudgeOutcome(event.skip.decisionId, event.skip.reason, event.skip.skippedAt);
           skipped.add(event.skip.decisionId);
@@ -1007,6 +1109,7 @@ export function createFirestorePredictionJournal(options: {
       offset,
       hasMore: offset + limit < pending.length,
       decisions: pending.slice(offset, offset + limit),
+      attempts: Object.fromEntries(attempts),
     };
   }
 
@@ -1046,6 +1149,8 @@ export function createFirestorePredictionJournal(options: {
           const { schemaVersion: _schemaVersion, recordedAt: _recordedAt, inputSha256: _inputSha256,
             snapshotSha256: _snapshotSha256, ...savedInput } = event.decision;
           domain.recordCommitteeJudgeDecision(savedInput as CommitteeJudgeDecisionSnapshotInput);
+        } else if (event.eventType === 'COMMITTEE_JUDGE_LABEL_ATTEMPT_RECORDED') {
+          domain.recordCommitteeJudgeLabelAttempt(event.attempt.decisionId, event.attempt.reason, event.attempt.attemptedAt);
         } else if (event.eventType === 'COMMITTEE_JUDGE_OUTCOME_SKIPPED') {
           domain.skipCommitteeJudgeOutcome(event.skip.decisionId, event.skip.reason, event.skip.skippedAt);
         } else {
@@ -1103,6 +1208,8 @@ export function createFirestorePredictionJournal(options: {
           const { schemaVersion: _schemaVersion, recordedAt: _recordedAt, inputSha256: _inputSha256,
             snapshotSha256: _snapshotSha256, ...savedInput } = event.decision;
           domain.recordCommitteeJudgeDecision(savedInput as CommitteeJudgeDecisionSnapshotInput);
+        } else if (event.eventType === 'COMMITTEE_JUDGE_LABEL_ATTEMPT_RECORDED') {
+          domain.recordCommitteeJudgeLabelAttempt(event.attempt.decisionId, event.attempt.reason, event.attempt.attemptedAt);
         } else if (event.eventType === 'COMMITTEE_JUDGE_OUTCOME_SKIPPED') {
           domain.skipCommitteeJudgeOutcome(event.skip.decisionId, event.skip.reason, event.skip.skippedAt);
         } else {
@@ -1158,6 +1265,8 @@ export function createFirestorePredictionJournal(options: {
           const { schemaVersion: _schemaVersion, recordedAt: _recordedAt, inputSha256: _inputSha256,
             snapshotSha256: _snapshotSha256, ...input } = event.decision;
           domain.recordCommitteeJudgeDecision(input as CommitteeJudgeDecisionSnapshotInput);
+        } else if (event.eventType === 'COMMITTEE_JUDGE_LABEL_ATTEMPT_RECORDED') {
+          domain.recordCommitteeJudgeLabelAttempt(event.attempt.decisionId, event.attempt.reason, event.attempt.attemptedAt);
         } else if (event.eventType === 'COMMITTEE_JUDGE_OUTCOME_SKIPPED') {
           domain.skipCommitteeJudgeOutcome(event.skip.decisionId, event.skip.reason, event.skip.skippedAt);
         } else {
@@ -1214,6 +1323,8 @@ export function createFirestorePredictionJournal(options: {
           const { schemaVersion: _schemaVersion, recordedAt: _recordedAt, inputSha256: _inputSha256,
             snapshotSha256: _snapshotSha256, ...input } = event.decision;
           domain.recordCommitteeJudgeDecision(input as CommitteeJudgeDecisionSnapshotInput);
+        } else if (event.eventType === 'COMMITTEE_JUDGE_LABEL_ATTEMPT_RECORDED') {
+          domain.recordCommitteeJudgeLabelAttempt(event.attempt.decisionId, event.attempt.reason, event.attempt.attemptedAt);
         } else if (event.eventType === 'COMMITTEE_JUDGE_OUTCOME_SKIPPED') {
           domain.skipCommitteeJudgeOutcome(event.skip.decisionId, event.skip.reason, event.skip.skippedAt);
         } else {
@@ -1277,6 +1388,6 @@ export function createFirestorePredictionJournal(options: {
     };
   }
 
-  return { append, recordPrediction, recordBotPrediction, recordBotDecision, labelOutcome, labelBotDecisionOutcome, recordCommitteeJudgeDecision, labelCommitteeJudgeOutcome, skipCommitteeJudgeDecisionOutcome, getCommitteeJudgeOutcomeSkips, readEvents, verify, getPendingPredictions, getBotDecisions, getBotDecisionOutcomes, getPendingBotDecisionOutcomes, getCommitteeJudgeOutcomes, getPendingCommitteeJudgeOutcomes, getCalibrationReport, getWalkForwardCalibrationReport, getCalibrationSnapshot };
+  return { append, recordPrediction, recordBotPrediction, recordBotDecision, labelOutcome, labelBotDecisionOutcome, recordCommitteeJudgeDecision, labelCommitteeJudgeOutcome, skipCommitteeJudgeDecisionOutcome, recordCommitteeJudgeLabelAttempt, getCommitteeJudgeOutcomeSkips, readEvents, verify, getPendingPredictions, getBotDecisions, getBotDecisionOutcomes, getPendingBotDecisionOutcomes, getCommitteeJudgeOutcomes, getPendingCommitteeJudgeOutcomes, getCalibrationReport, getWalkForwardCalibrationReport, getCalibrationSnapshot };
 
 }

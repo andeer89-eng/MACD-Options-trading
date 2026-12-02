@@ -37,6 +37,10 @@ import {
   FirestorePredictionJournalError,
   createFirestorePredictionJournal,
 } from '../services/predictionJournalFirestore.ts';
+import {
+  COMMITTEE_JUDGE_ATTEMPT_POLICY,
+  type CommitteeJudgeOutcomeSkipReason,
+} from '../services/predictionJournal.ts';
 
 const VALID_SYMBOL_REGEX = /^[A-Z][A-Z0-9.\-]{0,14}$/;
 const OCC_OPTION_REGEX = /^([A-Z]{1,6})(\d{6})([CP])(\d{8})$/;
@@ -96,8 +100,12 @@ type CommitteeJournalAdapter = Pick<
 > & Partial<Pick<
   ReturnType<typeof createFirestorePredictionJournal>,
   'getPendingCommitteeJudgeOutcomes' | 'labelCommitteeJudgeOutcome' | 'skipCommitteeJudgeDecisionOutcome' |
-  'getCommitteeJudgeOutcomeSkips'
+  'getCommitteeJudgeOutcomeSkips' | 'recordCommitteeJudgeLabelAttempt'
 >>;
+
+/** A symbol that just failed is not retried for this long, across passes. */
+const SYMBOL_BACKOFF_MS = 15 * 60_000;
+const SYMBOL_BACKOFF_MAX_ENTRIES = 500;
 
 type TerminalSkipOutcome = 'WRITTEN' | 'UNSUPPORTED' | 'FAILED';
 
@@ -111,11 +119,12 @@ async function recordTerminalCommitteeJudgeSkip(
   journal: CommitteeJournalAdapter,
   uid: string,
   decisionId: string,
+  reason: CommitteeJudgeOutcomeSkipReason = 'PRICE_BASIS_MISMATCH',
 ): Promise<TerminalSkipOutcome> {
   const skip = journal.skipCommitteeJudgeDecisionOutcome;
   if (typeof skip !== 'function') return 'UNSUPPORTED';
   try {
-    await skip.call(journal, uid, decisionId, 'PRICE_BASIS_MISMATCH');
+    await skip.call(journal, uid, decisionId, reason);
     return 'WRITTEN';
   } catch {
     return 'FAILED';
@@ -155,6 +164,20 @@ function parseQueryInteger(raw: unknown, fallback: number, max: number): number 
   return Number.isSafeInteger(value) && value >= 0 && value <= max ? value : null;
 }
 
+/**
+ * Reads the paging window shared by every Committee listing route. Writes the
+ * 400 itself and returns null, so callers only need a single guard.
+ */
+function parsePagingQuery(req: Request, res: Response): { limit: number; offset: number } | null {
+  const limit = parseQueryInteger(req.query.limit, 50, 100);
+  const offset = parseQueryInteger(req.query.offset, 0, 100_000);
+  if (limit === null || limit < 1 || offset === null) {
+    res.status(400).json({ error: 'limit must be 1-100 and offset must be 0-100000.' });
+    return null;
+  }
+  return { limit, offset };
+}
+
 type CommitteeAuthFailure = { status: number; error: string };
 
 /**
@@ -165,13 +188,10 @@ type CommitteeAuthFailure = { status: number; error: string };
 async function authenticateCommitteeRequest(
   req: Request,
   verifyToken: VerifyCommitteeToken | undefined,
-  messages: { ineligible: string; notConfigured?: string },
+  ineligibleMessage: string,
 ): Promise<{ ok: true; uid: string } | { ok: false; failure: CommitteeAuthFailure }> {
   if (!verifyToken) {
-    return {
-      ok: false,
-      failure: { status: 503, error: messages.notConfigured ?? 'Firebase authentication is not configured.' },
-    };
+    return { ok: false, failure: { status: 503, error: 'Firebase authentication is not configured.' } };
   }
   const match = /^Bearer\s+([^\s]+)$/i.exec(req.header('authorization') || '');
   if (!match) {
@@ -189,7 +209,7 @@ async function authenticateCommitteeRequest(
     };
   }
   if (typeof uid !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(uid)) {
-    return { ok: false, failure: { status: 403, error: messages.ineligible } };
+    return { ok: false, failure: { status: 403, error: ineligibleMessage } };
   }
   return { ok: true, uid };
 }
@@ -197,6 +217,19 @@ async function authenticateCommitteeRequest(
 export function createCommitteeRouter(options: CommitteeRouterOptions): Router {
   const router = Router();
   const now = options.now ?? Date.now;
+  const symbolBackoff = new Map<string, number>();
+  const rememberSymbolFailure = (symbol: string) => {
+    symbolBackoff.set(symbol, now() + SYMBOL_BACKOFF_MS);
+    if (symbolBackoff.size <= SYMBOL_BACKOFF_MAX_ENTRIES) return;
+    for (const [key, retryAt] of symbolBackoff) {
+      if (retryAt <= now()) symbolBackoff.delete(key);
+    }
+    while (symbolBackoff.size > SYMBOL_BACKOFF_MAX_ENTRIES) {
+      const oldest = symbolBackoff.keys().next().value;
+      if (oldest === undefined) break;
+      symbolBackoff.delete(oldest);
+    }
+  };
   const verifyToken = options.verifyToken ?? (options.projectId
     ? createFirebaseIdTokenVerifier({ projectId: options.projectId })
     : undefined);
@@ -208,10 +241,11 @@ export function createCommitteeRouter(options: CommitteeRouterOptions): Router {
       res.status(503).json({ error: 'Authenticated Committee review journal is not configured.' });
       return;
     }
-    const auth = await authenticateCommitteeRequest(req, options.verifyToken, {
-      ineligible: 'Authenticated account is not eligible for Committee review data.',
-      notConfigured: 'Authenticated Committee review journal is not configured.',
-    });
+    const auth = await authenticateCommitteeRequest(
+      req,
+      options.verifyToken,
+      'Authenticated account is not eligible for Committee review data.',
+    );
     if (!auth.ok) {
       res.status(auth.failure.status).json({ error: auth.failure.error });
       return;
@@ -230,12 +264,9 @@ export function createCommitteeRouter(options: CommitteeRouterOptions): Router {
       res.status(400).json({ error: 'symbol must be a valid ticker symbol.' });
       return;
     }
-    const limit = parseQueryInteger(req.query.limit, 50, 100);
-    const offset = parseQueryInteger(req.query.offset, 0, 100_000);
-    if (limit === null || limit < 1 || offset === null) {
-      res.status(400).json({ error: 'limit must be 1-100 and offset must be 0-100000.' });
-      return;
-    }
+    const paging = parsePagingQuery(req, res);
+    if (!paging) return;
+    const { limit, offset } = paging;
 
     try {
       const result = await options.reviewJournal.getCommitteeReviews(uid, {
@@ -943,20 +974,19 @@ export function createCommitteeRouter(options: CommitteeRouterOptions): Router {
       res.status(503).json({ error: 'Committee/Judge decision skip listing is not configured.' });
       return;
     }
-    const auth = await authenticateCommitteeRequest(req, verifyToken, {
-      ineligible: 'Authenticated account is not eligible for Committee/Judge counterfactual outcomes.',
-    });
+    const auth = await authenticateCommitteeRequest(
+      req,
+      verifyToken,
+      'Authenticated account is not eligible for Committee/Judge counterfactual outcomes.',
+    );
     if (!auth.ok) {
       res.status(auth.failure.status).json({ error: auth.failure.error });
       return;
     }
     const uid = auth.uid;
-    const limit = parseQueryInteger(req.query.limit, 50, 100);
-    const offset = parseQueryInteger(req.query.offset, 0, 100_000);
-    if (limit === null || limit < 1 || offset === null) {
-      res.status(400).json({ error: 'limit must be 1-100 and offset must be 0-100000.' });
-      return;
-    }
+    const paging = parsePagingQuery(req, res);
+    if (!paging) return;
+    const { limit, offset } = paging;
     try {
       const skips = await journal.getCommitteeJudgeOutcomeSkips(uid, { limit, offset });
       res.status(200).json({
@@ -984,9 +1014,11 @@ export function createCommitteeRouter(options: CommitteeRouterOptions): Router {
       res.status(503).json({ error: 'Committee/Judge counterfactual outcome journal is not configured.' });
       return;
     }
-    const auth = await authenticateCommitteeRequest(req, verifyToken, {
-      ineligible: 'Authenticated account is not eligible for Committee/Judge counterfactual outcomes.',
-    });
+    const auth = await authenticateCommitteeRequest(
+      req,
+      verifyToken,
+      'Authenticated account is not eligible for Committee/Judge counterfactual outcomes.',
+    );
     if (!auth.ok) {
       res.status(auth.failure.status).json({ error: auth.failure.error });
       return;
@@ -1026,7 +1058,15 @@ export function createCommitteeRouter(options: CommitteeRouterOptions): Router {
       let unavailable = 0;
       let skipped = 0;
       let skipFailures = 0;
+      let attemptFailures = 0;
       let scanned = 0;
+      const unavailableCandidates: Array<{
+        decisionId: string;
+        errorIndex: number;
+        count: number;
+        lastAttemptedAt: number;
+      }> = [];
+      let anySymbolSucceeded = false;
 
       for (const decision of pending.decisions) {
         if (labeled.length >= resultLimit) break;
@@ -1038,18 +1078,39 @@ export function createCommitteeRouter(options: CommitteeRouterOptions): Router {
           errors.push({ decisionId: decision.decisionId, symbol: decision.symbol, code: 'UNSUPPORTED_ASSET_CLASS' });
           continue;
         }
+        let fetchedThisPass = false;
         let candles = candlesBySymbol.get(decision.symbol);
         if (!candles) {
-          try {
-            candles = await options.marketData.fetchYahooData(decision.symbol, '1d', '1y', 60);
-          } catch {
+          if ((symbolBackoff.get(decision.symbol) ?? 0) > now()) {
+            // This symbol failed recently: report it without another request and
+            // without spending an attempt on a lookup known to be failing.
             candles = [];
+            candlesBySymbol.set(decision.symbol, candles);
+          } else {
+            fetchedThisPass = true;
+            try {
+              candles = await options.marketData.fetchYahooData(decision.symbol, '1d', '1y', 60);
+            } catch {
+              candles = [];
+            }
+            candlesBySymbol.set(decision.symbol, candles);
+            if (Array.isArray(candles) && candles.length > 0) anySymbolSucceeded = true;
+            else rememberSymbolFailure(decision.symbol);
           }
-          candlesBySymbol.set(decision.symbol, candles);
         }
         if (!Array.isArray(candles) || candles.length === 0) {
           errors.push({ decisionId: decision.decisionId, symbol: decision.symbol, code: 'HISTORICAL_DATA_UNAVAILABLE' });
+          const errorIndex = errors.length - 1;
           unavailable++;
+          if (fetchedThisPass) {
+            const previous = pending.attempts?.[decision.decisionId];
+            unavailableCandidates.push({
+              decisionId: decision.decisionId,
+              errorIndex,
+              count: previous?.count ?? 0,
+              lastAttemptedAt: previous?.lastAttemptedAt ?? 0,
+            });
+          }
           continue;
         }
         if (counterfactualPriceBasis({ decision, candles }) === 'MISMATCH') {
@@ -1096,6 +1157,37 @@ export function createCommitteeRouter(options: CommitteeRouterOptions): Router {
         }
       }
 
+      // Attempts are counted only when the provider answered for at least one
+      // symbol: an outage must not terminalize decisions that are still
+      // labelable. Tries are spaced by the retry policy, and the last one becomes
+      // a terminal skip so a symbol that never resolves cannot hold the window.
+      if (anySymbolSucceeded) {
+        for (const candidate of unavailableCandidates) {
+          if (now() - candidate.lastAttemptedAt < COMMITTEE_JUDGE_ATTEMPT_POLICY.retryBackoffMs) continue;
+          if (candidate.count + 1 >= COMMITTEE_JUDGE_ATTEMPT_POLICY.maxAttempts) {
+            const terminalSkip = await recordTerminalCommitteeJudgeSkip(
+              journal,
+              uid,
+              candidate.decisionId,
+              'MARKET_DATA_UNAVAILABLE',
+            );
+            if (terminalSkip === 'WRITTEN') {
+              skipped++;
+              errors[candidate.errorIndex].terminal = true;
+            }
+            if (terminalSkip === 'FAILED') skipFailures++;
+            continue;
+          }
+          const recordAttempt = journal.recordCommitteeJudgeLabelAttempt;
+          if (typeof recordAttempt !== 'function') continue;
+          try {
+            await recordAttempt.call(journal, uid, candidate.decisionId, 'HISTORICAL_DATA_UNAVAILABLE');
+          } catch {
+            attemptFailures++;
+          }
+        }
+      }
+
       res.status(200).json({
         readOnly: true,
         counterfactualOnly: true,
@@ -1121,6 +1213,7 @@ export function createCommitteeRouter(options: CommitteeRouterOptions): Router {
         // A non-zero value means the refusal could not be made terminal and the
         // decision will keep occupying the pending window.
         skipFailures,
+        attemptFailures,
         labeledDecisions: labeled,
         errors,
         dataProvider: 'YAHOO_FINANCE_DAILY',

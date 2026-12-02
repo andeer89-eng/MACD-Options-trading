@@ -213,7 +213,26 @@ export interface CommitteeJudgeDecisionOutcome {
  * pass would only keep it in the pending window forever. Transient causes (missing
  * or delayed market data) must stay pending and be retried.
  */
-export type CommitteeJudgeOutcomeSkipReason = 'PRICE_BASIS_MISMATCH';
+export type CommitteeJudgeOutcomeSkipReason = 'PRICE_BASIS_MISMATCH' | 'MARKET_DATA_UNAVAILABLE';
+/**
+ * Retry policy for decisions whose daily series cannot be fetched. Attempts are
+ * spaced so a provider outage cannot burn the whole budget in one pass, and the
+ * count is capped because a symbol that never resolves will not start resolving.
+ */
+export const COMMITTEE_JUDGE_ATTEMPT_POLICY = {
+  maxAttempts: 3,
+  retryBackoffMs: 6 * 60 * 60_000,
+} as const;
+export type CommitteeJudgeLabelAttemptReason = 'HISTORICAL_DATA_UNAVAILABLE';
+export interface CommitteeJudgeLabelAttempt {
+  schemaVersion: '1.0.0';
+  decisionId: string;
+  candidateId: string;
+  symbol: string;
+  reason: CommitteeJudgeLabelAttemptReason;
+  attempt: number;
+  attemptedAt: number;
+}
 export interface CommitteeJudgeOutcomeSkip {
   schemaVersion: '1.0.0';
   decisionId: string;
@@ -231,9 +250,10 @@ export type PredictionEvent =
   | { sequence: number; eventType: 'BOT_DECISION_OUTCOME_RECORDED'; outcome: StockBotDecisionOutcome; prevHash: string; eventHash: string }
   | { sequence: number; eventType: 'COMMITTEE_JUDGE_DECISION_RECORDED'; decision: CommitteeJudgeDecisionSnapshot; prevHash: string; eventHash: string }
   | { sequence: number; eventType: 'COMMITTEE_JUDGE_OUTCOME_RECORDED'; outcome: CommitteeJudgeDecisionOutcome; prevHash: string; eventHash: string }
-  | { sequence: number; eventType: 'COMMITTEE_JUDGE_OUTCOME_SKIPPED'; skip: CommitteeJudgeOutcomeSkip; prevHash: string; eventHash: string };
+  | { sequence: number; eventType: 'COMMITTEE_JUDGE_OUTCOME_SKIPPED'; skip: CommitteeJudgeOutcomeSkip; prevHash: string; eventHash: string }
+  | { sequence: number; eventType: 'COMMITTEE_JUDGE_LABEL_ATTEMPT_RECORDED'; attempt: CommitteeJudgeLabelAttempt; prevHash: string; eventHash: string };
 type PredictionEventBody = PredictionEvent extends infer E ? E extends PredictionEvent ? Omit<E, 'sequence' | 'prevHash' | 'eventHash'> : never : never;
-export type JournalErrorCode = 'INVALID_PREDICTION' | 'PREDICTION_ID_COLLISION' | 'INVALID_BOT_DECISION' | 'BOT_DECISION_ID_COLLISION' | 'PREDICTION_NOT_FOUND' | 'OUTCOME_ASSET_CLASS_MISMATCH' | 'OUTCOME_BEFORE_TARGET' | 'OUTCOME_ALREADY_LABELED' | 'INVALID_OUTCOME' | 'BOT_DECISION_NOT_FOUND' | 'BOT_DECISION_OUTCOME_ALREADY_LABELED' | 'INVALID_BOT_DECISION_OUTCOME' | 'COMMITTEE_JUDGE_DECISION_NOT_FOUND' | 'COMMITTEE_JUDGE_DECISION_ID_COLLISION' | 'INVALID_COMMITTEE_JUDGE_DECISION' | 'COMMITTEE_JUDGE_OUTCOME_ALREADY_LABELED' | 'INVALID_COMMITTEE_JUDGE_OUTCOME' | 'COMMITTEE_JUDGE_DECISION_SKIPPED' | 'COMMITTEE_JUDGE_SKIP_CONFLICT' | 'INVALID_COMMITTEE_JUDGE_SKIP' | 'JOURNAL_CHAIN_INVALID';
+export type JournalErrorCode = 'INVALID_PREDICTION' | 'PREDICTION_ID_COLLISION' | 'INVALID_BOT_DECISION' | 'BOT_DECISION_ID_COLLISION' | 'PREDICTION_NOT_FOUND' | 'OUTCOME_ASSET_CLASS_MISMATCH' | 'OUTCOME_BEFORE_TARGET' | 'OUTCOME_ALREADY_LABELED' | 'INVALID_OUTCOME' | 'BOT_DECISION_NOT_FOUND' | 'BOT_DECISION_OUTCOME_ALREADY_LABELED' | 'INVALID_BOT_DECISION_OUTCOME' | 'COMMITTEE_JUDGE_DECISION_NOT_FOUND' | 'COMMITTEE_JUDGE_DECISION_ID_COLLISION' | 'INVALID_COMMITTEE_JUDGE_DECISION' | 'COMMITTEE_JUDGE_OUTCOME_ALREADY_LABELED' | 'INVALID_COMMITTEE_JUDGE_OUTCOME' | 'COMMITTEE_JUDGE_DECISION_SKIPPED' | 'COMMITTEE_JUDGE_SKIP_CONFLICT' | 'INVALID_COMMITTEE_JUDGE_SKIP' | 'INVALID_COMMITTEE_JUDGE_ATTEMPT' | 'JOURNAL_CHAIN_INVALID';
 export class PredictionJournalError extends Error {
   constructor(readonly code: JournalErrorCode) { super(code); this.name = 'PredictionJournalError'; }
 }
@@ -505,10 +525,29 @@ function validateCommitteeJudgeSkip(
       skip.schemaVersion !== '1.0.0' || skip.decisionId !== decision.decisionId ||
       skip.candidateId !== decision.candidateId || skip.symbol !== decision.symbol ||
       skip.assetClass !== 'STOCK' ||
-      !['PRICE_BASIS_MISMATCH'].includes(skip.reason) ||
+      !['PRICE_BASIS_MISMATCH', 'MARKET_DATA_UNAVAILABLE'].includes(skip.reason) ||
       skip.policyVersion !== 'X1_fixed_v1' ||
       !finite(skip.skippedAt) || skip.skippedAt <= decision.createdAt || skip.skippedAt > now) {
     throw new PredictionJournalError('INVALID_COMMITTEE_JUDGE_SKIP');
+  }
+}
+
+function validateCommitteeJudgeAttempt(
+  attempt: CommitteeJudgeLabelAttempt,
+  decision: CommitteeJudgeDecisionSnapshot,
+  previous: CommitteeJudgeLabelAttempt | undefined,
+  now: number,
+): void {
+  if (!attempt || decision.assetClass !== 'STOCK' || !decision.outcomeContext ||
+      attempt.schemaVersion !== '1.0.0' || attempt.decisionId !== decision.decisionId ||
+      attempt.candidateId !== decision.candidateId || attempt.symbol !== decision.symbol ||
+      attempt.reason !== 'HISTORICAL_DATA_UNAVAILABLE' ||
+      !Number.isSafeInteger(attempt.attempt) || attempt.attempt !== (previous?.attempt ?? 0) + 1 ||
+      attempt.attempt > COMMITTEE_JUDGE_ATTEMPT_POLICY.maxAttempts ||
+      !finite(attempt.attemptedAt) || attempt.attemptedAt <= decision.createdAt || attempt.attemptedAt > now ||
+      (previous !== undefined &&
+        attempt.attemptedAt - previous.attemptedAt < COMMITTEE_JUDGE_ATTEMPT_POLICY.retryBackoffMs)) {
+    throw new PredictionJournalError('INVALID_COMMITTEE_JUDGE_ATTEMPT');
   }
 }
 
@@ -545,6 +584,7 @@ export class InMemoryPredictionJournal {
   private committeeJudgeDecisions = new Map<string, CommitteeJudgeDecisionSnapshot>();
   private committeeJudgeOutcomes = new Map<string, CommitteeJudgeDecisionOutcome>();
   private committeeJudgeSkips = new Map<string, CommitteeJudgeOutcomeSkip>();
+  private committeeJudgeAttempts = new Map<string, CommitteeJudgeLabelAttempt[]>();
   constructor(private readonly now: () => number = Date.now) {}
   listEvents(): PredictionEvent[] { return structuredClone(this.events); }
   getPrediction(id: string): PredictionSnapshot | null { const p = this.predictions.get(id); return p ? structuredClone(p) : null; }
@@ -579,6 +619,16 @@ export class InMemoryPredictionJournal {
   }
   listCommitteeJudgeSkips(): CommitteeJudgeOutcomeSkip[] {
     return structuredClone([...this.committeeJudgeSkips.values()]);
+  }
+  listCommitteeJudgeAttempts(decisionId: string): CommitteeJudgeLabelAttempt[] {
+    return structuredClone(this.committeeJudgeAttempts.get(decisionId) ?? []);
+  }
+  getCommitteeJudgeAttemptCount(decisionId: string): number {
+    return this.committeeJudgeAttempts.get(decisionId)?.length ?? 0;
+  }
+  getLastCommitteeJudgeAttempt(decisionId: string): CommitteeJudgeLabelAttempt | null {
+    const last = this.committeeJudgeAttempts.get(decisionId)?.at(-1);
+    return last ? structuredClone(last) : null;
   }
   record(input: PredictionSnapshotInput): PredictionSnapshot {
     const now = this.now(); validatePrediction(input, now);
@@ -626,6 +676,39 @@ export class InMemoryPredictionJournal {
     this.append({ eventType: 'COMMITTEE_JUDGE_DECISION_RECORDED', decision: snapshot });
     this.committeeJudgeDecisions.set(input.decisionId, snapshot);
     return structuredClone(snapshot);
+  }
+  /**
+   * Records a failed market-data attempt. Repeating it inside the retry backoff
+   * is idempotent and returns the stored attempt instead of appending an event,
+   * so a caller that retries every pass cannot flood the chain.
+   */
+  recordCommitteeJudgeLabelAttempt(
+    decisionId: string,
+    reason: CommitteeJudgeLabelAttemptReason,
+    attemptedAt: number = this.now(),
+  ): CommitteeJudgeLabelAttempt {
+    const decision = this.committeeJudgeDecisions.get(decisionId);
+    if (!decision) throw new PredictionJournalError('COMMITTEE_JUDGE_DECISION_NOT_FOUND');
+    if (this.committeeJudgeOutcomes.has(decisionId)) throw new PredictionJournalError('COMMITTEE_JUDGE_OUTCOME_ALREADY_LABELED');
+    if (this.committeeJudgeSkips.has(decisionId)) throw new PredictionJournalError('COMMITTEE_JUDGE_DECISION_SKIPPED');
+    const history = this.committeeJudgeAttempts.get(decisionId) ?? [];
+    const previous = history.at(-1);
+    if (previous && attemptedAt - previous.attemptedAt < COMMITTEE_JUDGE_ATTEMPT_POLICY.retryBackoffMs) {
+      return structuredClone(previous);
+    }
+    const attempt: CommitteeJudgeLabelAttempt = {
+      schemaVersion: '1.0.0',
+      decisionId,
+      candidateId: decision.candidateId,
+      symbol: decision.symbol,
+      reason,
+      attempt: (previous?.attempt ?? 0) + 1,
+      attemptedAt,
+    };
+    validateCommitteeJudgeAttempt(attempt, decision, previous, this.now());
+    this.append({ eventType: 'COMMITTEE_JUDGE_LABEL_ATTEMPT_RECORDED', attempt });
+    this.committeeJudgeAttempts.set(decisionId, [...history, attempt]);
+    return structuredClone(attempt);
   }
   labelCommitteeJudgeOutcome(decisionId: string, outcome: CommitteeJudgeDecisionOutcome): CommitteeJudgeDecisionOutcome {
     const decision = this.committeeJudgeDecisions.get(decisionId);
