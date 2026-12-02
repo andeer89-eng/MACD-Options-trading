@@ -122,8 +122,9 @@ test('historical option bars endpoint requires Firebase auth and preserves expli
     assert.equal(body.readOnly, true);
     assert.equal(body.executionEligible, false);
     assert.ok(received, 'authenticated valid OCC request must reach the historical-data provider');
-    assert.equal(received.feed, 'indicative');
-    assert.equal(received.symbols[0], 'AAPL261218C00200000');
+    const capturedRequest = received as any;
+    assert.equal(capturedRequest.feed, 'indicative');
+    assert.equal(capturedRequest.symbols[0], 'AAPL261218C00200000');
     assert.equal(body.barsBySymbol['AAPL261218C00200000'][0].close, 2.1);
   }, [], research);
 });
