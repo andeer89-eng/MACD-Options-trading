@@ -15,13 +15,13 @@ import { OPTIONS_COMMISSION_PER_CONTRACT_MAX } from './optionsCommissionPolicy.t
 
 export const OPTIONS_REPLAY_SCHEMA_VERSION = '1.0.0' as const;
 
-export const OPTIONS_REPLAY_DEFAULT_COMMISSION_PER_CONTRACT = 0.65;
-export const OPTIONS_REPLAY_DEFAULT_SLIPPAGE_PER_SHARE = 0.01;
-export const OPTIONS_REPLAY_DEFAULT_MAX_SPREAD_PERCENT = 12;
-export const OPTIONS_REPLAY_DEFAULT_MAX_QUOTE_AGE_MS = 90_000;
+const OPTIONS_REPLAY_DEFAULT_COMMISSION_PER_CONTRACT = 0.65;
+const OPTIONS_REPLAY_DEFAULT_SLIPPAGE_PER_SHARE = 0.01;
+const OPTIONS_REPLAY_DEFAULT_MAX_SPREAD_PERCENT = 12;
+const OPTIONS_REPLAY_DEFAULT_MAX_QUOTE_AGE_MS = 90_000;
 
 export type OptionsReplayEntrySide = 'BUY' | 'SELL';
-export type OptionsReplayQuoteFeed = 'opra' | 'indicative' | 'MIXED';
+export type OptionsReplayQuoteFeed = 'opra' | 'indicative';
 export type OptionsReplayQuoteStatus = 'FRESH' | 'STALE' | 'INVALID' | 'MISSING';
 export type OptionsReplayStatus = 'FILLED' | 'INELIGIBLE';
 
@@ -110,9 +110,18 @@ export interface OptionsReplayResult {
   netPnlPercentOfEntryPremium: number | null;
 }
 
+const DEFAULT_POLICY: Omit<ResolvedOptionsReplayPolicy, 'contracts'> = {
+  multiplier: 100,
+  commissionPerContract: OPTIONS_REPLAY_DEFAULT_COMMISSION_PER_CONTRACT,
+  slippagePerShare: OPTIONS_REPLAY_DEFAULT_SLIPPAGE_PER_SHARE,
+  maxSpreadPercent: OPTIONS_REPLAY_DEFAULT_MAX_SPREAD_PERCENT,
+  maxQuoteAgeMs: OPTIONS_REPLAY_DEFAULT_MAX_QUOTE_AGE_MS,
+  requireDepth: true,
+};
+
 const MIN_MULTIPLIER = 1;
 const MAX_MULTIPLIER = 1000;
-const MAX_CONTRACTS = 10_000;
+const MAX_CONTRACTS = 100;
 const MAX_SLIPPAGE_PER_SHARE = 0.5;
 const MIN_SPREAD_LIMIT_PERCENT = 0.5;
 const MAX_SPREAD_LIMIT_PERCENT = 100;
@@ -273,13 +282,9 @@ export function buildOptionsHistoricalReplay(params: {
   const resolved = resolvePolicy(params.policy);
   const fallbackPolicy: ResolvedOptionsReplayPolicy = {
     contracts: Number.isInteger(Number(params.policy?.contracts)) ? Number(params.policy.contracts) : 0,
-    multiplier: 100,
-    commissionPerContract: OPTIONS_REPLAY_DEFAULT_COMMISSION_PER_CONTRACT,
-    slippagePerShare: OPTIONS_REPLAY_DEFAULT_SLIPPAGE_PER_SHARE,
-    maxSpreadPercent: OPTIONS_REPLAY_DEFAULT_MAX_SPREAD_PERCENT,
-    maxQuoteAgeMs: OPTIONS_REPLAY_DEFAULT_MAX_QUOTE_AGE_MS,
-    requireDepth: true,
+    ...DEFAULT_POLICY,
   };
+
   const policy = 'policy' in resolved ? resolved.policy : fallbackPolicy;
   const entrySide = params.entrySide;
   const exitSide: OptionsReplayEntrySide = entrySide === 'BUY' ? 'SELL' : 'BUY';

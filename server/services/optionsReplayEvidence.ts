@@ -1,6 +1,7 @@
 import {
   buildOptionsHistoricalReplay,
   type OptionsReplayEntrySide,
+  type OptionsReplayIneligibilityReason,
   type OptionsReplayPolicyInput,
   type OptionsReplayQuote,
   type OptionsReplayResult,
@@ -22,6 +23,7 @@ export const OPTIONS_REPLAY_EVIDENCE_SCHEMA_VERSION = '1.0.0' as const;
 export const DEFAULT_OPTIONS_REPLAY_MAX_CAPTURE_DISTANCE_MS = 15 * 60_000;
 
 export type OptionsReplayEvidenceFailureReason =
+  | OptionsReplayIneligibilityReason
   | 'ENTRY_QUOTE_UNAVAILABLE'
   | 'EXIT_QUOTE_UNAVAILABLE'
   | 'HISTORY_WINDOW_EXHAUSTED';
@@ -38,7 +40,6 @@ export interface OptionsReplayEvidenceRequest {
 
 export interface OptionsReplayEvidenceReference {
   recordId: string;
-  nyDate: string;
   sessionSlot: string;
   capturedAt: string;
   quoteTimestamp: string | null;
@@ -49,7 +50,6 @@ export interface OptionsReplayEvidenceReference {
   ask: number | null;
   bidSize: number;
   askSize: number;
-  calibrationEligible: boolean;
 }
 
 export interface OptionsReplayEvidenceResult {
@@ -78,7 +78,6 @@ function toEvidenceReference(selection: SelectedQuote): OptionsReplayEvidenceRef
   const { record, contract } = selection;
   return {
     recordId: record.recordId,
-    nyDate: record.nyDate,
     sessionSlot: record.sessionSlot,
     capturedAt: record.capturedAt,
     quoteTimestamp: contract.quoteTimestamp,
@@ -89,7 +88,6 @@ function toEvidenceReference(selection: SelectedQuote): OptionsReplayEvidenceRef
     ask: contract.askPrice,
     bidSize: contract.bidSize,
     askSize: contract.askSize,
-    calibrationEligible: contract.calibrationEligible,
   };
 }
 
@@ -204,7 +202,7 @@ export function buildOptionsReplayEvidence(params: {
   return {
     ...base,
     status: replay.status,
-    failureReason: null,
+    failureReason: replay.status === 'INELIGIBLE' ? replay.ineligibilityReason : null,
     replay,
     entryEvidence: toEvidenceReference(entrySelection),
     exitEvidence: toEvidenceReference(exitSelection),

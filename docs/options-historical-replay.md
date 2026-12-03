@@ -43,10 +43,10 @@ A replay is `INELIGIBLE` (no fill, no P&L) when any of these holds:
 | `ENTRY_NOT_BEFORE_EXIT` | Entry timestamp not strictly before exit |
 | `INVALID_*` | Contracts, multiplier, commission, slippage, spread or age limit invalid |
 
-Evidence-level failures keep the replay empty and report the reason:
-`ENTRY_QUOTE_UNAVAILABLE`, `EXIT_QUOTE_UNAVAILABLE` or
+`failureReason` reports both engine refusals (for example `FEED_NOT_OPRA`) and
+evidence-level failures: `ENTRY_QUOTE_UNAVAILABLE`, `EXIT_QUOTE_UNAVAILABLE` or
 `HISTORY_WINDOW_EXHAUSTED` (the requested time predates the loaded record
-window).
+window); evidence-level failures keep `replay` empty.
 
 ## Endpoint
 
