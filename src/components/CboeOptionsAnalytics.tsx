@@ -251,6 +251,10 @@ export const CboeOptionsAnalytics: React.FC<CboeOptionsAnalyticsProps> = ({
 
               <span className="text-[10px] text-zinc-500 font-mono hidden sm:inline">
                 Source: {marketOverview.dataSource}
+                {marketOverview.sourceTimestamps?.VIX && (
+                  <span className="ml-2">· VIX source time: {new Date(marketOverview.sourceTimestamps.VIX).toLocaleTimeString()}</span>
+                )}
+                · Research only / no order eligibility
               </span>
               {optionsDataProvenance && (
                 <span className="text-[10px] text-amber-300 font-mono" title={optionsDataProvenance.note}>
