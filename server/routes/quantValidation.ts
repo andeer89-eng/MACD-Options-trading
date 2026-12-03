@@ -9,6 +9,11 @@ import {
 } from '../services/opraIvHistory.ts';
 import { auditOpraSnapshotHistory } from '../services/opraDataQualityAudit.ts';
 import {
+  buildOptionsReplayEvidence,
+  DEFAULT_OPTIONS_REPLAY_MAX_CAPTURE_DISTANCE_MS,
+} from '../services/optionsReplayEvidence.ts';
+import type { OptionsReplayPolicyInput } from '../../src/utils/optionsHistoricalReplay.ts';
+import {
   buildHistoricalStockCounterfactualBenchmark,
   evaluateOptionCounterfactualOutcomes,
   evaluateStockCommitteeAblation,
@@ -169,6 +174,107 @@ export function createQuantValidationRouter(options: QuantValidationRouterOption
     } catch (error) {
       const status = typeof (error as any)?.status === 'number' ? (error as any).status : 502;
       res.status(status).json({ error: error instanceof Error ? error.message : 'Historical options request failed.' });
+    }
+  });
+
+  router.post('/api/research/options/replay', async (req: Request, res: Response) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('Vary', 'Authorization');
+    if (!options.verifyToken) {
+      res.status(503).json({ error: 'Firebase authentication is not configured.' });
+      return;
+    }
+    const { token } = extractFirebaseIdToken(req);
+    if (!token) {
+      res.status(401).json({ error: 'Firebase authentication required.' });
+      return;
+    }
+    try {
+      const identity = await options.verifyToken(token);
+      if (!identity?.uid || !/^[A-Za-z0-9_-]{1,128}$/.test(identity.uid)) {
+        res.status(403).json({ error: 'Authenticated account is not eligible for options replay.' });
+        return;
+      }
+    } catch (error) {
+      if (error instanceof FirebaseAuthUnavailableError) {
+        res.status(503).json({ error: 'Authentication service temporarily unavailable.' });
+      } else {
+        res.status(401).json({ error: 'Invalid or expired Firebase ID token.' });
+      }
+      return;
+    }
+
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const occSymbol = String(body.occSymbol ?? '').trim().toUpperCase();
+    if (!/^[A-Z]{1,6}\d{6}[CP]\d{8}$/.test(occSymbol)) {
+      res.status(400).json({ error: 'occSymbol must be a full OCC option symbol.', code: 'INVALID_OPTION_SYMBOL' });
+      return;
+    }
+    const entrySide = body.entrySide === 'BUY' || body.entrySide === 'SELL' ? body.entrySide : null;
+    if (!entrySide) {
+      res.status(400).json({ error: 'entrySide must be BUY or SELL.', code: 'INVALID_ENTRY_SIDE' });
+      return;
+    }
+    const contracts = Number(body.contracts);
+    if (!Number.isInteger(contracts) || contracts < 1 || contracts > 100) {
+      res.status(400).json({ error: 'contracts must be an integer between 1 and 100.', code: 'INVALID_CONTRACT_COUNT' });
+      return;
+    }
+    const entryAtMs = Date.parse(String(body.entryAt ?? ''));
+    const exitAtMs = Date.parse(String(body.exitAt ?? ''));
+    if (!Number.isFinite(entryAtMs) || !Number.isFinite(exitAtMs) || entryAtMs >= exitAtMs) {
+      res.status(400).json({ error: 'entryAt and exitAt must be valid ISO timestamps with entry before exit.', code: 'INVALID_REPLAY_WINDOW' });
+      return;
+    }
+    const nowMs = now();
+    if (exitAtMs > nowMs) {
+      res.status(400).json({ error: 'exitAt cannot be in the future.', code: 'EXIT_IN_FUTURE' });
+      return;
+    }
+    if (entryAtMs < nowMs - 730 * 86_400_000) {
+      res.status(400).json({ error: 'entryAt is outside the supported 730-day replay history.', code: 'ENTRY_OUTSIDE_REPLAY_HISTORY' });
+      return;
+    }
+    let maxCaptureDistanceMs = DEFAULT_OPTIONS_REPLAY_MAX_CAPTURE_DISTANCE_MS;
+    if (body.maxCaptureDistanceMs !== undefined) {
+      const parsed = Number(body.maxCaptureDistanceMs);
+      if (!Number.isInteger(parsed) || parsed < 60_000 || parsed > 3_600_000) {
+        res.status(400).json({ error: 'maxCaptureDistanceMs must be an integer between 60000 and 3600000.', code: 'INVALID_CAPTURE_DISTANCE' });
+        return;
+      }
+      maxCaptureDistanceMs = parsed;
+    }
+    const policyRaw = body.policy;
+    if (policyRaw !== undefined && (policyRaw === null || typeof policyRaw !== 'object' || Array.isArray(policyRaw))) {
+      res.status(400).json({ error: 'policy must be an object when provided.', code: 'INVALID_REPLAY_POLICY' });
+      return;
+    }
+
+    try {
+      const records = await options.opraSnapshotStore.listRecords(1000);
+      const result = buildOptionsReplayEvidence({
+        records,
+        request: {
+          occSymbol,
+          entrySide,
+          entryAtMs,
+          exitAtMs,
+          contracts,
+          policy: policyRaw as Omit<OptionsReplayPolicyInput, 'contracts'> | undefined,
+          maxCaptureDistanceMs,
+        },
+      });
+      res.status(200).json({
+        ...result,
+        provider: 'OPRA_PERSISTED_SNAPSHOTS',
+        note: result.status === 'FILLED'
+          ? 'Fills simulated from executable OPRA bid/ask only, including spread, adverse slippage and commissions; no bar close is used.'
+          : 'Replay refused to infer a fill from non-executable evidence; inspect failureReason and evidence.',
+      });
+    } catch (error) {
+      res.status(503).json({
+        error: error instanceof Error ? error.message : 'Options replay evidence is unavailable.',
+      });
     }
   });
 

@@ -6,6 +6,10 @@
  * Includes Continual Learning / Active Memory for Autonomous Strike Calibration and Theta Management
  */
 
+import { OPTIONS_COMMISSION_PER_CONTRACT_MAX } from './optionsCommissionPolicy.ts';
+
+export { OPTIONS_COMMISSION_PER_CONTRACT_MAX } from './optionsCommissionPolicy.ts';
+
 export interface OptionsTradeRecord {
   id: string;
   date: string;
@@ -213,8 +217,6 @@ const STORAGE_KEY = 'rich_sp500_options_portfolio_v1';
  * realized P&L when the position closes.
  */
 export const OPTIONS_COMMISSION_PER_CONTRACT = 0.65;
-/** Upper bound of the rate the settings field offers and the resolver accepts. */
-export const OPTIONS_COMMISSION_PER_CONTRACT_MAX = 5;
 
 /**
  * Resolves a usable commission rate.

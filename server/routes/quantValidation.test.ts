@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import http from 'node:http';
 import express from 'express';
 import test from 'node:test';
@@ -36,6 +37,7 @@ async function withServer(
     verifyToken?: (token: string) => Promise<{ uid: string }>;
     fetchYahooData?: (symbol: string, timeframe?: string, range?: string, minCandles?: number) => Promise<Candle[]>;
     getHistoricalOptionBars?: (params: any) => Promise<any>;
+    opraRecords?: any[];
   } = {},
 ) {
   const app = express();
@@ -43,6 +45,9 @@ async function withServer(
   const nowMs = Date.parse('2026-06-15T15:00:00.000Z');
   const startMs = nowMs - 180 * 86_400_000;
   const store = createInMemoryOpraSnapshotStore();
+  for (const record of research.opraRecords ?? []) {
+    await store.saveIfAbsent(record);
+  }
 
   app.use(
     createQuantValidationRouter({
@@ -77,6 +82,126 @@ async function withServer(
     );
   }
 }
+
+function opraReplayRecord(capturedAt: string, bid: number, ask: number): any {
+  const occSymbol = 'AAPL261218C00200000';
+  return {
+    schemaVersion: '1.0.0',
+    recordId: `rec-${capturedAt}`,
+    nyDate: capturedAt.slice(0, 10),
+    sessionSlot: 'OPEN',
+    capturedAt,
+    feed: 'opra',
+    requestedUnderlyings: ['AAPL'],
+    dteRange: { min: 7, max: 60 },
+    moneynessBandPct: 10,
+    calibrationEligible: true,
+    calibrationExclusionReasons: [],
+    dataQualityStatus: 'OK',
+    snapshotCount: 1,
+    batchCount: 1,
+    contracts: [{
+      occSymbol,
+      underlyingSymbol: 'AAPL',
+      optionType: 'CALL',
+      expirationDate: '2026-12-18',
+      strikePrice: 200,
+      dte: 28,
+      moneynessPct: 0,
+      feed: 'opra',
+      calibrationEligible: true,
+      bidPrice: bid,
+      askPrice: ask,
+      bidSize: 25,
+      askSize: 25,
+      spreadPercent: Number((((ask - bid) / ((ask + bid) / 2)) * 100).toFixed(2)),
+      quoteTimestamp: capturedAt,
+      quoteAgeMs: 1_500,
+      quoteStatus: 'FRESH',
+      impliedVolatility: 0.31,
+      delta: 0.52,
+      gamma: 0.01,
+      theta: -0.05,
+      vega: 0.11,
+      openInterest: 1_200,
+      closePrice: 2.05,
+      tradable: true,
+      contractMetadataTimestamp: capturedAt,
+      underlyingPrice: 205,
+      underlyingSource: 'ALPACA_IEX_LATEST_TRADE',
+      underlyingTimestamp: capturedAt,
+    }],
+    errors: [],
+    duplicateOfDigest: null,
+    canonicalSha256: createHash('sha256').update(occSymbol + capturedAt).digest('hex'),
+  };
+}
+
+test('options historical replay endpoint fills from persisted OPRA bid/ask and refuses missing evidence', async () => {
+  const records = [
+    opraReplayRecord('2026-06-10T15:00:00.000Z', 2, 2.1),
+    opraReplayRecord('2026-06-12T18:00:00.000Z', 3, 3.1),
+  ];
+  await withServer(async (baseUrl) => {
+    const requestBody = {
+      occSymbol: 'AAPL261218C00200000',
+      entrySide: 'BUY',
+      contracts: 1,
+      entryAt: '2026-06-10T15:00:00.000Z',
+      exitAt: '2026-06-12T18:00:00.000Z',
+    };
+    const unauthenticated = await fetch(`${baseUrl}/api/research/options/replay`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(requestBody),
+    });
+    assert.equal(unauthenticated.status, 401);
+
+    const response = await fetch(`${baseUrl}/api/research/options/replay`, {
+      method: 'POST',
+      headers: { Authorization: 'Bearer replay-token', 'Content-Type': 'application/json' },
+      body: JSON.stringify(requestBody),
+    });
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get('cache-control'), 'no-store');
+    const body = await response.json() as any;
+    assert.equal(body.status, 'FILLED');
+    assert.equal(body.provider, 'OPRA_PERSISTED_SNAPSHOTS');
+    assert.equal(body.readOnly, true);
+    assert.equal(body.executionEligible, false);
+    assert.equal(body.replay.executionBasis, 'QUOTE_BID_ASK');
+    assert.equal(body.replay.barCloseUsed, false);
+    assert.equal(body.replay.entryFillPrice, 2.11);
+    assert.equal(body.replay.exitFillPrice, 2.99);
+    assert.equal(body.replay.netPnlDollars, 86.7);
+    assert.equal(body.entryEvidence.recordId, 'rec-2026-06-10T15:00:00.000Z');
+    assert.equal(body.exitEvidence.feed, 'opra');
+
+    const missing = await fetch(`${baseUrl}/api/research/options/replay`, {
+      method: 'POST',
+      headers: { Authorization: 'Bearer replay-token', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ...requestBody, exitAt: '2026-06-14T18:00:00.000Z' }),
+    });
+    assert.equal(missing.status, 200);
+    const missingBody = await missing.json() as any;
+    assert.equal(missingBody.status, 'INELIGIBLE');
+    assert.equal(missingBody.failureReason, 'EXIT_QUOTE_UNAVAILABLE');
+    assert.equal(missingBody.replay, null);
+
+    const future = await fetch(`${baseUrl}/api/research/options/replay`, {
+      method: 'POST',
+      headers: { Authorization: 'Bearer replay-token', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ...requestBody, exitAt: '2026-06-16T18:00:00.000Z' }),
+    });
+    assert.equal(future.status, 400);
+  }, [], {
+    opraRecords: records,
+    verifyToken: async (token) => {
+      if (token !== 'replay-token') throw new Error('invalid token');
+      return { uid: 'replay-owner-1' };
+    },
+  });
+});
 
 test('historical option bars endpoint requires Firebase auth and preserves explicit provider feed provenance', async () => {
   const validToken = async (token: string) => {
