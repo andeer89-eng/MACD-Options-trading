@@ -33,6 +33,22 @@ Cboe's commercial All Access APIs are a separate product. Live/delayed options p
 - **Max Pain:** a mechanical open-interest payout calculation, not a predictive price target.
 - **Underlying synchronization:** Cboe public chain underlying marks are not asserted to be synchronized with Alpaca OPRA snapshots or executable NBBO.
 
+## Historical OPRA IV Rank/Percentile
+
+The authenticated endpoint `GET /api/research/options/iv-history` builds a time series from persisted, immutable OPRA forward snapshots. Query dimensions are:
+
+- underlying symbol;
+- CALL or PUT;
+- DTE bucket;
+- absolute-delta bucket;
+- calendar lookback (30–730 days).
+
+The service uses only records with OPRA feed, eligible calibration status, `OK` record quality, fresh quote status and a valid IV. For each New York session date it keeps the latest capture and computes the median IV across contracts in the requested surface bucket. This avoids counting multiple captures from one session as independent trading days.
+
+IV Rank is calculated from the observed minimum and maximum IV; IV Percentile is the fraction of observed session medians at or below the latest median. Both remain null until the minimum observation count is reached and a non-flat range exists. Status is `PARTIAL_HISTORY` until at least 200 observations span 300 calendar days; only then is it labeled `ONE_YEAR_COVERAGE`. The report includes its date coverage and a SHA-256 digest.
+
+This is still a historical surface bucket proxy, not a fully interpolated constant-maturity/constant-delta surface. It is read-only and never execution eligible. If no OPRA history has been collected, the endpoint returns `INSUFFICIENT_HISTORY`, not a synthetic rank.
+
 ## Remaining work
 
 1. Capture and retain consistent option-surface snapshots by symbol, expiration, strike and timestamp; calculate true IV Rank/Percentile only after sufficient coverage.

@@ -129,6 +129,33 @@ test('historical option bars endpoint requires Firebase auth and preserves expli
   }, [], research);
 });
 
+test('historical OPRA IV endpoint requires auth and returns explicit insufficient-history state', async () => {
+  const verifyToken = async (token: string) => {
+    if (token !== 'valid-paper-user-token') throw new Error('invalid token');
+    return { uid: 'paper-user-1' };
+  };
+  await withServer(async (baseUrl) => {
+    const path = '/api/research/options/iv-history?underlying=AAPL&optionType=CALL&dteBucket=31-60&deltaBucket=25-40';
+    const unauthenticated = await fetch(baseUrl + path);
+    assert.equal(unauthenticated.status, 401);
+    const invalid = await fetch(baseUrl + '/api/research/options/iv-history?underlying=AAPL&optionType=CALL&dteBucket=bad&deltaBucket=25-40', {
+      headers: { Authorization: 'Bearer valid-paper-user-token' },
+    });
+    assert.equal(invalid.status, 400);
+    const response = await fetch(baseUrl + path, {
+      headers: { Authorization: 'Bearer valid-paper-user-token' },
+    });
+    assert.equal(response.status, 200);
+    const body = await response.json() as any;
+    assert.equal(body.status, 'INSUFFICIENT_HISTORY');
+    assert.equal(body.ivRankPct, null);
+    assert.equal(body.ivPercentilePct, null);
+    assert.equal(body.feed, 'opra');
+    assert.equal(body.executionEligible, false);
+    assert.equal(body.readOnly, true);
+  }, [], { verifyToken });
+});
+
 test('quantValidation router serves summary, parity audit, stress suite, triple barrier ablation, and shortfall monitor', async () => {
   const baseOrderTs = Date.parse('2026-06-15T14:00:00.000Z');
   await withServer(

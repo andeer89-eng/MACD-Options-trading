@@ -2,6 +2,11 @@ import { Router, type Request, type Response } from 'express';
 import type { AlpacaOrderItem } from '../services/alpaca.ts';
 import type { MarketDataService } from '../services/marketData.ts';
 import type { OpraSnapshotStore } from '../services/opraSnapshotRecorder.ts';
+import {
+  buildOpraIvHistoryReport,
+  type OpraIvDeltaBucket,
+  type OpraIvDteBucket,
+} from '../services/opraIvHistory.ts';
 import { auditOpraSnapshotHistory } from '../services/opraDataQualityAudit.ts';
 import {
   buildHistoricalStockCounterfactualBenchmark,
@@ -164,6 +169,79 @@ export function createQuantValidationRouter(options: QuantValidationRouterOption
     } catch (error) {
       const status = typeof (error as any)?.status === 'number' ? (error as any).status : 502;
       res.status(status).json({ error: error instanceof Error ? error.message : 'Historical options request failed.' });
+    }
+  });
+
+  router.get('/api/research/options/iv-history', async (req: Request, res: Response) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('Vary', 'Authorization');
+    if (!options.verifyToken) {
+      res.status(503).json({ error: 'Firebase authentication is not configured.' });
+      return;
+    }
+    const { token } = extractFirebaseIdToken(req);
+    if (!token) {
+      res.status(401).json({ error: 'Firebase authentication required.' });
+      return;
+    }
+    try {
+      const identity = await options.verifyToken(token);
+      if (!identity?.uid || !/^[A-Za-z0-9_-]{1,128}$/.test(identity.uid)) {
+        res.status(403).json({ error: 'Authenticated account is not eligible for Options IV history.' });
+        return;
+      }
+    } catch (error) {
+      if (error instanceof FirebaseAuthUnavailableError) {
+        res.status(503).json({ error: 'Authentication service temporarily unavailable.' });
+      } else {
+        res.status(401).json({ error: 'Invalid or expired Firebase ID token.' });
+      }
+      return;
+    }
+
+    const underlying = typeof req.query.underlying === 'string'
+      ? req.query.underlying.trim().toUpperCase()
+      : '';
+    const optionType = typeof req.query.optionType === 'string'
+      ? req.query.optionType.toUpperCase()
+      : '';
+    const dteBucket = typeof req.query.dteBucket === 'string' ? req.query.dteBucket : '';
+    const deltaBucket = typeof req.query.deltaBucket === 'string' ? req.query.deltaBucket : '';
+    const dteBuckets = new Set(['7-30', '31-60', '61-90', '91-180', '181-365']);
+    const deltaBuckets = new Set(['10-25', '25-40', '40-60', '60-75', '75-100']);
+    if (!/^[A-Z][A-Z0-9.\\-]{0,9}$/.test(underlying) ||
+        (optionType !== 'CALL' && optionType !== 'PUT') ||
+        !dteBuckets.has(dteBucket) || !deltaBuckets.has(deltaBucket)) {
+      res.status(400).json({
+        error: 'Provide underlying, optionType=CALL|PUT, dteBucket and deltaBucket from the supported buckets.',
+        code: 'INVALID_IV_SURFACE_QUERY',
+      });
+      return;
+    }
+    const lookbackCalendarDays = req.query.lookbackCalendarDays === undefined
+      ? 365
+      : Number(req.query.lookbackCalendarDays);
+    if (!Number.isInteger(lookbackCalendarDays) || lookbackCalendarDays < 30 || lookbackCalendarDays > 730) {
+      res.status(400).json({ error: 'lookbackCalendarDays must be an integer between 30 and 730.' });
+      return;
+    }
+
+    try {
+      const records = await options.opraSnapshotStore.listRecords(1000);
+      const report = buildOpraIvHistoryReport({
+        records,
+        underlying,
+        optionType: optionType as 'CALL' | 'PUT',
+        dteBucket: dteBucket as OpraIvDteBucket,
+        deltaBucket: deltaBucket as OpraIvDeltaBucket,
+        asOfMs: now(),
+        lookbackCalendarDays,
+      });
+      res.status(200).json({ ...report, readOnly: true });
+    } catch (error) {
+      res.status(500).json({
+        error: error instanceof Error ? error.message : 'Unable to build historical OPRA IV report.',
+      });
     }
   });
 

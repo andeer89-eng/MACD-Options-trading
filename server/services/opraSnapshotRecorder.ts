@@ -260,7 +260,7 @@ export function createInMemoryOpraSnapshotStore(): OpraSnapshotStore {
       return { saved: true, duplicate: false, record: frozen };
     },
     async listRecords(limit = 30) {
-      const safeLimit = Math.max(1, Math.min(200, Math.floor(limit)));
+      const safeLimit = Math.max(1, Math.min(1000, Math.floor(limit)));
       return orderedIds.slice(0, safeLimit).map((id) => structuredClone(byId.get(id)!));
     },
     async getRecord(recordId) {
@@ -393,8 +393,8 @@ export function createFirestoreOpraSnapshotStore(options: {
       return { saved: true, duplicate: false, record };
     },
     async listRecords(limit = 30) {
-      const safeLimit = Math.max(1, Math.min(100, Math.floor(limit)));
-      const res = await firestoreRequest(`/opraForwardSnapshots?pageSize=${safeLimit}`);
+      const safeLimit = Math.max(1, Math.min(1000, Math.floor(limit)));
+      const res = await firestoreRequest(`/opraForwardSnapshots?pageSize=${safeLimit}&orderBy=capturedAt%20desc`);
       if (!res.ok) return [];
       const json = (await res.json()) as {
         documents?: Array<{ fields?: { recordJson?: { stringValue?: string } } }>;
