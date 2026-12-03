@@ -110,6 +110,8 @@ export interface MarketDataServiceOptions {
     rawOptions: RawCboeOptionRecord[];
     currentPrice: number | null;
     sourceProvider: 'cboe' | 'yahoo_options';
+    sourceTimestamp?: string | null;
+    retrievedAt?: string;
   } | null>;
   fetchCboeIndexQuoteOverride?: (symbol: CboeIndexSymbol) => Promise<CboeDelayedIndexQuote | null>;
 }
@@ -140,6 +142,8 @@ export function createMarketDataService(options: MarketDataServiceOptions = {}) 
       rawOptions: RawCboeOptionRecord[];
       currentPrice: number | null;
       sourceProvider: 'cboe' | 'yahoo_options';
+      sourceTimestamp?: string | null;
+      retrievedAt?: string;
     }
   >({ maxEntries: 200, ttlMs: 60_000 });
   const heatmapCache = new BoundedTtlCache<string, { timestamp: number; items: HeatmapItem[] }>({
@@ -574,6 +578,8 @@ export function createMarketDataService(options: MarketDataServiceOptions = {}) 
     rawOptions: RawCboeOptionRecord[];
     currentPrice: number | null;
     sourceProvider: 'cboe' | 'yahoo_options';
+    sourceTimestamp?: string | null;
+    retrievedAt?: string;
   } | null> {
     if (options.fetchCboeRawChainOverride) {
       return options.fetchCboeRawChainOverride(symbol, forceRefresh);
@@ -590,6 +596,8 @@ export function createMarketDataService(options: MarketDataServiceOptions = {}) 
         rawOptions: cached.rawOptions,
         currentPrice: cached.currentPrice,
         sourceProvider: cached.sourceProvider,
+        sourceTimestamp: cached.sourceTimestamp ?? null,
+        retrievedAt: cached.retrievedAt,
       };
     }
 
@@ -612,6 +620,12 @@ export function createMarketDataService(options: MarketDataServiceOptions = {}) 
           typeof json?.data?.current_price === 'number' && Number.isFinite(json.data.current_price)
             ? json.data.current_price
             : null;
+        const rawSourceTimestamp = json?.data?.last_trade_time ?? json?.data?.timestamp ?? null;
+        const parsedSourceTimestamp = rawSourceTimestamp ? new Date(rawSourceTimestamp) : null;
+        const sourceTimestamp = parsedSourceTimestamp && Number.isFinite(parsedSourceTimestamp.getTime())
+          ? parsedSourceTimestamp.toISOString()
+          : null;
+        const retrievedAt = new Date(now).toISOString();
 
         if (optionsList.length > 0) {
           cboeChainCache.set(cboeSym, {
@@ -619,8 +633,10 @@ export function createMarketDataService(options: MarketDataServiceOptions = {}) 
             rawOptions: optionsList,
             currentPrice,
             sourceProvider: 'cboe',
+            sourceTimestamp,
+            retrievedAt,
           });
-          return { rawOptions: optionsList, currentPrice, sourceProvider: 'cboe' };
+          return { rawOptions: optionsList, currentPrice, sourceProvider: 'cboe', sourceTimestamp, retrievedAt };
         }
       }
     } catch {
@@ -634,8 +650,10 @@ export function createMarketDataService(options: MarketDataServiceOptions = {}) 
         rawOptions: yahooChain.rawOptions,
         currentPrice: yahooChain.currentPrice,
         sourceProvider: 'yahoo_options',
+        sourceTimestamp: null,
+        retrievedAt: new Date(now).toISOString(),
       });
-      return yahooChain;
+      return { ...yahooChain, sourceTimestamp: null, retrievedAt: new Date(now).toISOString() };
     }
 
     return null;
