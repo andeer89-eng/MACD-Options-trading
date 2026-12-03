@@ -54,6 +54,10 @@ export interface CboeMarketOverview {
   lastFetchedAt?: string;
   isLive: boolean;
   dataSource: string;
+  quoteLatencyClass?: 'CBOE_PUBLIC_DELAYED' | 'UNAVAILABLE';
+  executionEligible?: false;
+  sourceTimestamps?: Partial<Record<'VIX' | 'VIX9D' | 'VIX3M' | 'SKEW', string | null>>;
+  gexMethodology?: 'OPEN_INTEREST_WEIGHTED_PROXY' | 'UNAVAILABLE';
 }
 
 export interface TickerOptionsSummary {
