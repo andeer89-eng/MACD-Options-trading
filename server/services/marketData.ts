@@ -27,6 +27,7 @@ import { HeatmapItem } from '../../src/utils/heatmapEngine.ts';
 import { UniverseStageItem } from '../../src/utils/trendSpiderUniverse.ts';
 import { fetchPublicBreadthSnapshot } from '../../src/utils/publicBreadthFeed.ts';
 import { buildWatchlistSignalMarketData } from './watchlistMarketData.ts';
+import { fetchCboeDelayedIndexQuote, type CboeDelayedIndexQuote, type CboeIndexSymbol } from './cboeDelayedData.ts';
 import { createSecCompanyFactsFetcher, type SecCompanyFactsReport } from './secCompanyFacts.ts';
 
 export const USER_AGENT =
@@ -109,7 +110,10 @@ export interface MarketDataServiceOptions {
     rawOptions: RawCboeOptionRecord[];
     currentPrice: number | null;
     sourceProvider: 'cboe' | 'yahoo_options';
+    sourceTimestamp?: string | null;
+    retrievedAt?: string;
   } | null>;
+  fetchCboeIndexQuoteOverride?: (symbol: CboeIndexSymbol) => Promise<CboeDelayedIndexQuote | null>;
 }
 
 export function createMarketDataService(options: MarketDataServiceOptions = {}) {
@@ -138,6 +142,8 @@ export function createMarketDataService(options: MarketDataServiceOptions = {}) 
       rawOptions: RawCboeOptionRecord[];
       currentPrice: number | null;
       sourceProvider: 'cboe' | 'yahoo_options';
+      sourceTimestamp?: string | null;
+      retrievedAt?: string;
     }
   >({ maxEntries: 200, ttlMs: 60_000 });
   const heatmapCache = new BoundedTtlCache<string, { timestamp: number; items: HeatmapItem[] }>({
@@ -572,6 +578,8 @@ export function createMarketDataService(options: MarketDataServiceOptions = {}) 
     rawOptions: RawCboeOptionRecord[];
     currentPrice: number | null;
     sourceProvider: 'cboe' | 'yahoo_options';
+    sourceTimestamp?: string | null;
+    retrievedAt?: string;
   } | null> {
     if (options.fetchCboeRawChainOverride) {
       return options.fetchCboeRawChainOverride(symbol, forceRefresh);
@@ -588,6 +596,8 @@ export function createMarketDataService(options: MarketDataServiceOptions = {}) 
         rawOptions: cached.rawOptions,
         currentPrice: cached.currentPrice,
         sourceProvider: cached.sourceProvider,
+        sourceTimestamp: cached.sourceTimestamp ?? null,
+        retrievedAt: cached.retrievedAt,
       };
     }
 
@@ -610,6 +620,12 @@ export function createMarketDataService(options: MarketDataServiceOptions = {}) 
           typeof json?.data?.current_price === 'number' && Number.isFinite(json.data.current_price)
             ? json.data.current_price
             : null;
+        const rawSourceTimestamp = json?.data?.last_trade_time ?? json?.data?.timestamp ?? null;
+        const parsedSourceTimestamp = rawSourceTimestamp ? new Date(rawSourceTimestamp) : null;
+        const sourceTimestamp = parsedSourceTimestamp && Number.isFinite(parsedSourceTimestamp.getTime())
+          ? parsedSourceTimestamp.toISOString()
+          : null;
+        const retrievedAt = new Date(now).toISOString();
 
         if (optionsList.length > 0) {
           cboeChainCache.set(cboeSym, {
@@ -617,8 +633,10 @@ export function createMarketDataService(options: MarketDataServiceOptions = {}) 
             rawOptions: optionsList,
             currentPrice,
             sourceProvider: 'cboe',
+            sourceTimestamp,
+            retrievedAt,
           });
-          return { rawOptions: optionsList, currentPrice, sourceProvider: 'cboe' };
+          return { rawOptions: optionsList, currentPrice, sourceProvider: 'cboe', sourceTimestamp, retrievedAt };
         }
       }
     } catch {
@@ -632,8 +650,10 @@ export function createMarketDataService(options: MarketDataServiceOptions = {}) 
         rawOptions: yahooChain.rawOptions,
         currentPrice: yahooChain.currentPrice,
         sourceProvider: 'yahoo_options',
+        sourceTimestamp: null,
+        retrievedAt: new Date(now).toISOString(),
       });
-      return yahooChain;
+      return { ...yahooChain, sourceTimestamp: null, retrievedAt: new Date(now).toISOString() };
     }
 
     return null;
@@ -737,11 +757,15 @@ export function createMarketDataService(options: MarketDataServiceOptions = {}) 
     }
 
     try {
-      const [vixMeta, vix9dMeta, vix3mMeta, skewMeta, spxChain] = await Promise.all([
-        fetchYahooMeta('^VIX'),
-        fetchYahooMeta('^VIX9D'),
-        fetchYahooMeta('^VIX3M'),
-        fetchYahooMeta('^SKEW'),
+      const getIndexQuote = (symbol: CboeIndexSymbol) =>
+        options.fetchCboeIndexQuoteOverride
+          ? options.fetchCboeIndexQuoteOverride(symbol)
+          : fetchCboeDelayedIndexQuote(symbol);
+      const [vixQuote, vix9dQuote, vix3mQuote, skewQuote, spxChain] = await Promise.all([
+        getIndexQuote('VIX'),
+        getIndexQuote('VIX9D'),
+        getIndexQuote('VIX3M'),
+        getIndexQuote('SKEW'),
         fetchCboeRawChain('SPX', forceRefresh),
       ]);
 
@@ -756,28 +780,15 @@ export function createMarketDataService(options: MarketDataServiceOptions = {}) 
         });
       }
 
-      const hasAnyLiveFeed = Boolean(vixMeta?.price || spxSummary?.chainAvailable);
-      if (!hasAnyLiveFeed) {
-        return createUnavailableCboeOverview('Live CBOE SPX chain and Yahoo ^VIX feeds are currently unavailable');
+      const hasAnyCboeFeed = Boolean(vixQuote || vix9dQuote || vix3mQuote || skewQuote || (spxChain?.sourceProvider === 'cboe' && spxSummary?.chainAvailable));
+      if (!hasAnyCboeFeed) {
+        return createUnavailableCboeOverview('CBOE public delayed index quotes and SPX chain are unavailable');
       }
 
       const totalMarketGexMillions = spxSummary?.totalGexMillions ?? null;
-      let marketMakerGammaRegime: CboeMarketOverview['marketMakerGammaRegime'] = 'UNAVAILABLE';
-      if (totalMarketGexMillions !== null) {
-        marketMakerGammaRegime =
-          totalMarketGexMillions >= 300
-            ? 'LONG_GAMMA_SUPPRESSION'
-            : totalMarketGexMillions <= -300
-            ? 'SHORT_GAMMA_EXPANSION'
-            : 'NEUTRAL_FLIP';
-      } else if (vixMeta?.price !== null && vixMeta?.price !== undefined) {
-        marketMakerGammaRegime =
-          vixMeta.price < 20
-            ? 'LONG_GAMMA_SUPPRESSION'
-            : vixMeta.price < 28
-            ? 'NEUTRAL_FLIP'
-            : 'SHORT_GAMMA_EXPANSION';
-      }
+      // Open interest does not reveal customer/dealer positioning. The engine's
+      // call-minus-put OI calculation is an exposure proxy, not dealer net gamma.
+      const marketMakerGammaRegime: CboeMarketOverview['marketMakerGammaRegime'] = 'UNAVAILABLE';
 
       const sourceParts: string[] = [];
       if (spxSummary?.chainAvailable) {
@@ -787,34 +798,46 @@ export function createMarketDataService(options: MarketDataServiceOptions = {}) 
             : 'Yahoo Finance Live SPX Options Chain'
         );
       }
-      if (vixMeta?.price !== null) sourceParts.push('Yahoo Finance ^VIX / ^VIX9D / ^VIX3M / ^SKEW');
+      const indexSources = [vixQuote, vix9dQuote, vix3mQuote, skewQuote].filter(Boolean);
+      if (indexSources.length > 0) sourceParts.push('CBOE Public Delayed Index Quotes');
 
       const liveOverview: CboeMarketOverview = {
-        vixIndex: vixMeta?.price ?? null,
-        vixChangePct: vixMeta?.changePct ?? null,
-        vixChangeNominal: vixMeta?.changeNominal ?? null,
-        vixDayHigh: vixMeta?.dayHigh ?? null,
-        vixDayLow: vixMeta?.dayLow ?? null,
-        vixPrevClose: vixMeta?.prevClose ?? null,
-        vix9dIndex: vix9dMeta?.price ?? null,
-        vix3mIndex: vix3mMeta?.price ?? null,
+        vixIndex: vixQuote?.price ?? null,
+        vixChangePct: vixQuote?.changePct ?? null,
+        vixChangeNominal: vixQuote?.changeNominal ?? null,
+        vixDayHigh: vixQuote?.dayHigh ?? null,
+        vixDayLow: vixQuote?.dayLow ?? null,
+        vixPrevClose: vixQuote?.previousClose ?? null,
+        vix9dIndex: vix9dQuote?.price ?? null,
+        vix3mIndex: vix3mQuote?.price ?? null,
         totalMarketGexMillions,
         marketMakerGammaRegime,
         putCallVolumeRatio: spxSummary?.putCallRatio ?? null,
         putCallOpenInterestRatio: spxSummary?.putCallOiRatio ?? null,
-        cboeSkewIndex: skewMeta?.price ?? null,
-        skewChangePct: skewMeta?.changePct ?? null,
+        cboeSkewIndex: skewQuote?.price ?? null,
+        skewChangePct: skewQuote?.changePct ?? null,
         timestamp: new Date().toISOString(),
         lastFetchedAt: new Date().toISOString(),
         isLive: true,
         dataSource: sourceParts.join(' + '),
+        quoteLatencyClass: 'CBOE_PUBLIC_DELAYED',
+        executionEligible: false,
+        sourceTimestamps: {
+          VIX: vixQuote?.sourceTimestamp ?? null,
+          VIX9D: vix9dQuote?.sourceTimestamp ?? null,
+          VIX3M: vix3mQuote?.sourceTimestamp ?? null,
+          SKEW: skewQuote?.sourceTimestamp ?? null,
+        },
+        gexMethodology: spxSummary?.totalGexMillions !== null && spxSummary?.totalGexMillions !== undefined
+          ? 'OPEN_INTEREST_WEIGHTED_PROXY'
+          : 'UNAVAILABLE',
       };
 
       cachedCboeData = { timestamp: now, data: liveOverview };
       return liveOverview;
     } catch (err) {
       console.warn('[CBOE Fetcher] Upstream error:', err);
-      return createUnavailableCboeOverview('Failed to connect to CBOE & Yahoo volatility feeds');
+      return createUnavailableCboeOverview('Failed to connect to CBOE public delayed volatility feeds');
     }
   }
 

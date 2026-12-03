@@ -113,6 +113,8 @@ test('summarizeCboeOptionsChain computes real GEX, Max Pain, Put/Call and ATM Gr
   assert.ok(summary.putCallRatio !== null && summary.putCallRatio > 0);
   assert.ok(summary.totalGexMillions !== null && summary.totalGexMillions > 0);
   assert.ok(summary.historicalVol30dPct !== null);
+  assert.equal(summary.ivRankPct, null, 'historical IV rank is unavailable without a historical IV series');
+  assert.equal(summary.ivPercentilePct, null, 'historical IV percentile is unavailable without a historical IV series');
 });
 
 test('createUnavailableCboeOverview marks unavailable state explicitly without fake defaults', () => {

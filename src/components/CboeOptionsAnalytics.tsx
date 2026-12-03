@@ -205,7 +205,7 @@ export const CboeOptionsAnalytics: React.FC<CboeOptionsAnalyticsProps> = ({
                     marketOverview.isLive ? 'bg-emerald-400 animate-pulse' : 'bg-rose-400'
                   }`}
                 ></span>
-                <span>{marketOverview.isLive ? 'CBOE Delayed / Yahoo Snapshot' : 'Feed Unavailable'}</span>
+                <span>{marketOverview.isLive ? 'CBOE Public Delayed · Research Only' : 'Feed Unavailable'}</span>
               </div>
 
               <div className="inline-flex items-center space-x-1 text-[11px] text-zinc-400 font-mono">
@@ -223,10 +223,10 @@ export const CboeOptionsAnalytics: React.FC<CboeOptionsAnalyticsProps> = ({
             </div>
 
             <h2 className="text-2xl sm:text-3xl font-extrabold text-white tracking-tight">
-              CBOE Market Volatility &amp; Option Greeks (Γ, Θ, ν, Δ)
+              CBOE Delayed Volatility &amp; Option Analytics
             </h2>
             <p className="mt-1 text-xs text-zinc-300 max-w-3xl leading-relaxed">
-              Options analytics sourced from CBOE delayed-quotes chains and Yahoo Finance volatility-index snapshots: Net Gamma Exposure (GEX), OCC contract Greeks, Implied Volatility, CBOE SKEW, and Max Pain strike pinning.
+              Exchange-published delayed CBOE index and options-chain data. Metrics are research-only; open interest does not reveal dealer positioning and public delayed quotes are not executable OPRA NBBO.
             </p>
 
             <div className="flex flex-wrap items-center gap-3 mt-3 pt-3 border-t border-indigo-500/20 text-xs">
@@ -251,6 +251,10 @@ export const CboeOptionsAnalytics: React.FC<CboeOptionsAnalyticsProps> = ({
 
               <span className="text-[10px] text-zinc-500 font-mono hidden sm:inline">
                 Source: {marketOverview.dataSource}
+                {marketOverview.sourceTimestamps?.VIX && (
+                  <span className="ml-2">· VIX source time: {new Date(marketOverview.sourceTimestamps.VIX).toLocaleTimeString()}</span>
+                )}
+                · Research only / no order eligibility
               </span>
               {optionsDataProvenance && (
                 <span className="text-[10px] text-amber-300 font-mono" title={optionsDataProvenance.note}>
@@ -304,7 +308,7 @@ export const CboeOptionsAnalytics: React.FC<CboeOptionsAnalyticsProps> = ({
             <div className="bg-zinc-950/90 border border-zinc-800 hover:border-emerald-500/60 p-3.5 rounded-xl relative group/gex cursor-help transition shadow-lg">
               <div className="flex items-center justify-between">
                 <span className="text-[10px] text-zinc-400 uppercase block font-sans font-semibold">
-                  SPX Net GEX
+                  SPX OI Gamma Proxy
                 </span>
                 <Zap className="w-3.5 h-3.5 text-emerald-400" />
               </div>
@@ -471,9 +475,10 @@ export const CboeOptionsAnalytics: React.FC<CboeOptionsAnalyticsProps> = ({
                   <strong className="text-white font-mono">
                     {fmtNum(optionsSummary.impliedVolatilityPct, 1, '', '%')}
                   </strong>{' '}
-                  &bull; IV Elevation:{' '}
+                  &bull; Historical IV Rank: <span className="text-zinc-500">not available</span>{' '}
+                  &bull; Chain IV Percentile:{' '}
                   <strong className="text-amber-400 font-mono">
-                    {fmtNum(optionsSummary.ivRankPct, 1, '', '%')}
+                    {fmtNum(optionsSummary.crossSectionalIvPercentilePct ?? null, 1, '', '%')}
                   </strong>{' '}
                   &bull; 30d Realized HV:{' '}
                   <strong className="text-zinc-300 font-mono">
@@ -573,7 +578,7 @@ export const CboeOptionsAnalytics: React.FC<CboeOptionsAnalyticsProps> = ({
 
                 <div className="bg-zinc-950 border border-purple-500/30 rounded-xl p-4">
                   <div className="text-[11px] text-purple-400 uppercase tracking-wider font-semibold font-sans flex items-center justify-between">
-                    <span>Net GEX ($M)</span>
+                    <span>OI Gamma Proxy ($M)</span>
                     <Activity className="w-3.5 h-3.5 text-purple-400" />
                   </div>
                   <div className="text-2xl font-bold text-purple-300 mt-1">
@@ -582,7 +587,7 @@ export const CboeOptionsAnalytics: React.FC<CboeOptionsAnalyticsProps> = ({
                       : '—'}
                   </div>
                   <div className="text-[10px] text-zinc-400 mt-1 font-sans">
-                    Aggregate open-interest Gamma exposure.
+                    Call-minus-put OI proxy; not verified dealer positioning.
                   </div>
                 </div>
               </div>

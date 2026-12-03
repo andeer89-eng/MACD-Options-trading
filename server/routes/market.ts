@@ -516,11 +516,14 @@ export function createMarketRouter(marketData: MarketDataService): Router {
             : cboeChain?.sourceProvider === 'yahoo_options'
               ? 'YAHOO_OPTIONS_UNVERIFIED_LATENCY'
               : 'UNAVAILABLE',
-          retrievedAt: new Date().toISOString(),
-          sourceTimestampAvailable: false,
+          retrievedAt: cboeChain?.retrievedAt || new Date().toISOString(),
+          sourceTimestamp: cboeChain?.sourceTimestamp ?? null,
+          sourceTimestampAvailable: Boolean(cboeChain?.sourceTimestamp),
           executionEligible: false,
           note: cboeChain?.sourceProvider === 'cboe'
-            ? 'CBOE public delayed chain; not a real-time OPRA NBBO.'
+            ? (cboeChain.sourceTimestamp
+              ? 'CBOE public delayed chain with source timestamp; not a real-time OPRA NBBO.'
+              : 'CBOE public delayed chain without a source timestamp; freshness cannot be independently verified.')
             : cboeChain?.sourceProvider === 'yahoo_options'
               ? 'Yahoo options fallback; quote latency and OPRA entitlement are not verified.'
               : 'No options chain returned.',
