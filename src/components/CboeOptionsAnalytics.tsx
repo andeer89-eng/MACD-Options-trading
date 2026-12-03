@@ -19,6 +19,7 @@ import { SP500_UNIVERSE } from '../data/sp500Universe';
 import { fetchJsonSafe } from '../utils/safeFetchJson';
 import { auth } from '../lib/firebase';
 import { buildFirebaseAuthHeaders } from '../utils/firebaseAuthHeaders';
+import { OptionsReplayPanel } from './OptionsReplayPanel';
 
 interface CboeOptionsAnalyticsProps {
   initialSymbol?: string;
@@ -837,6 +838,8 @@ export const CboeOptionsAnalytics: React.FC<CboeOptionsAnalyticsProps> = ({
           )}
         </>
       )}
+
+      <OptionsReplayPanel />
     </div>
   );
 };
