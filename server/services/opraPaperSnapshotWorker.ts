@@ -57,8 +57,11 @@ export function createOpraPaperSnapshotWorker(options: OpraPaperSnapshotWorkerOp
   const lastAttemptBySlot = new Map<string, number>();
   let timer: ReturnType<typeof setInterval> | null = null;
   let tickInFlight = false;
+  let startedAt: string | null = null;
+  let lastTickAt: string | null = null;
+  let lastTickResult: OpraWorkerTickResult | null = null;
 
-  async function tick(): Promise<OpraWorkerTickResult> {
+  async function collectTick(): Promise<OpraWorkerTickResult> {
     if (!options.isPaperConfigured()) return { status: 'DISABLED' };
     const clock = resolveNewYorkSessionSlot(now());
     if (!SLOT_KEYS.includes(clock.slot as typeof SLOT_KEYS[number])) {
@@ -105,6 +108,29 @@ export function createOpraPaperSnapshotWorker(options: OpraPaperSnapshotWorkerOp
     }
   }
 
+  async function tick(): Promise<OpraWorkerTickResult> {
+    const result = await collectTick();
+    lastTickAt = new Date(now()).toISOString();
+    lastTickResult = result;
+    return result;
+  }
+
+  function getStatus() {
+    let paperConfigured = false;
+    try { paperConfigured = options.isPaperConfigured(); } catch { paperConfigured = false; }
+    return {
+      running: timer !== null,
+      paperConfigured,
+      startedAt,
+      lastTickAt,
+      lastTickResult,
+      intervalMs,
+      retryMs,
+      readOnly: true as const,
+      executionEligible: false as const,
+    };
+  }
+
   function runScheduledTick(): void {
     if (tickInFlight) return;
     tickInFlight = true;
@@ -113,6 +139,7 @@ export function createOpraPaperSnapshotWorker(options: OpraPaperSnapshotWorkerOp
 
   function start(): void {
     if (timer) return;
+    startedAt = new Date(now()).toISOString();
     runScheduledTick();
     timer = setInterval(runScheduledTick, intervalMs);
   }
@@ -123,5 +150,5 @@ export function createOpraPaperSnapshotWorker(options: OpraPaperSnapshotWorkerOp
     timer = null;
   }
 
-  return { tick, start, stop };
+  return { tick, start, stop, getStatus };
 }
