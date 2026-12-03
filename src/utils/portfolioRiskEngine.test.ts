@@ -433,6 +433,104 @@ describe('portfolioRiskEngine', () => {
     assert.equal(etf?.thetaUsdPerDay, 8);
   });
 
+  it('sums gross Vega from absolute position contributions instead of netting within an underlying', () => {
+    const report = evaluatePortfolioRisk(baseParams({
+      positions: [
+        {
+          symbol: 'AAPL261218C00200000',
+          asset_class: 'us_option',
+          qty: 1,
+          side: 'long',
+          market_value: 300,
+          delta: 0.50,
+          gamma: 0.03,
+          vega: 0.10,
+          theta: -0.05,
+          deltaTimestampMs: now.getTime() - 5_000,
+          underlyingPrice: 200,
+          sector: 'Information Technology',
+        },
+        {
+          symbol: 'AAPL261218C00210000',
+          asset_class: 'us_option',
+          qty: 1,
+          side: 'short',
+          market_value: -200,
+          delta: 0.40,
+          gamma: 0.02,
+          vega: 0.10,
+          theta: -0.03,
+          deltaTimestampMs: now.getTime() - 5_000,
+          underlyingPrice: 200,
+          sector: 'Information Technology',
+        },
+      ],
+      limits: {
+        maxShortPutCollateralPct: 90,
+        maxUnderlyingDeltaPct: 100,
+        maxSectorDeltaPct: 100,
+        maxPortfolioStressLossPct: 100,
+      },
+    }));
+
+    // The two same-underlying contributions are +$10 and -$10. Net is zero,
+    // but gross must still report the $20 of absolute Vega at risk.
+    assert.equal(report.crossBotConcentration.netVegaUsdPerVolPoint, 0);
+    assert.equal(report.crossBotConcentration.grossVegaUsdPerVolPoint, 20);
+    assert.equal(report.crossBotConcentration.byUnderlying[0]?.vegaUsdPerVolPoint, 0);
+    assert.equal(report.crossBotConcentration.optionGreeksCoverage.status, 'COMPLETE');
+  });
+
+  it('does not let working close orders offset the held option Vega/Theta', () => {
+    const position = {
+      symbol: 'AAPL261218C00200000',
+      asset_class: 'us_option',
+      qty: 1,
+      side: 'long' as const,
+      market_value: 500,
+      delta: 0.50,
+      gamma: 0.03,
+      vega: 0.10,
+      theta: -0.05,
+      deltaTimestampMs: now.getTime() - 5_000,
+      underlyingPrice: 200,
+      sector: 'Information Technology',
+    };
+    const closingOrder = {
+      symbol: position.symbol,
+      asset_class: 'us_option',
+      side: 'sell' as const,
+      qty: 1,
+      status: 'new',
+    };
+
+    for (const order of [
+      closingOrder,
+      { ...closingOrder, vega: 0.10, theta: -0.05, deltaTimestampMs: now.getTime() - 5_000 },
+    ]) {
+      const report = evaluatePortfolioRisk(baseParams({
+        positions: [position],
+        openOrders: [order],
+        limits: {
+          maxShortPutCollateralPct: 90,
+          maxUnderlyingDeltaPct: 100,
+          maxSectorDeltaPct: 100,
+          maxPortfolioStressLossPct: 100,
+        },
+      }));
+
+      // The close order is still working and the position is still held until
+      // the fill, so the position's Vega/Theta must stand on their own.
+      assert.equal(report.crossBotConcentration.netVegaUsdPerVolPoint, 10);
+      assert.equal(report.crossBotConcentration.grossVegaUsdPerVolPoint, 10);
+      assert.equal(report.crossBotConcentration.netThetaUsdPerDay, -5);
+      assert.equal(report.crossBotConcentration.optionGreeksCoverage.optionOrderCount, 0);
+      assert.equal(report.crossBotConcentration.optionGreeksCoverage.status, 'COMPLETE');
+      assert.deepEqual(report.crossBotConcentration.optionGreeksCoverage.missingVegaSymbols, []);
+      assert.deepEqual(report.crossBotConcentration.optionGreeksCoverage.missingThetaSymbols, []);
+    }
+  });
+
   it('marks Vega/Theta coverage PARTIAL when one Greek is missing or stale and never fabricates it', () => {
     const report = evaluatePortfolioRisk(baseParams({
       positions: [

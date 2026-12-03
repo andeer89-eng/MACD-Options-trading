@@ -148,11 +148,11 @@ export interface CrossBotConcentrationReport {
   adverseStressLossPct: number;
   fallbackPositionCount: number;
   staleOrMissingDeltaSymbols: string[];
-  /** Signed portfolio Vega per 1.00 volatility point, from priced option positions only. */
+  /** Signed portfolio Vega per 1.00 volatility point, from priced option positions and opening working orders. */
   netVegaUsdPerVolPoint: number;
-  /** Absolute Vega summed across option positions, so long and short do not net out. */
+  /** Sum of absolute position/order Vega contributions, so long and short do not net out. */
   grossVegaUsdPerVolPoint: number;
-  /** Signed portfolio Theta per calendar day, from priced option positions only. */
+  /** Signed portfolio Theta per calendar day, from priced option positions and opening working orders. */
   netThetaUsdPerDay: number;
   optionGreeksCoverage: OptionGreeksCoverage;
   byUnderlying: UnderlyingConcentrationSummary[];
@@ -279,6 +279,11 @@ function evaluateCrossBotConcentration(
   let optionOrderCount = 0;
   let vegaPricedCount = 0;
   let thetaPricedCount = 0;
+  let grossVegaUsdPerVolPointRaw = 0;
+  // Remaining option quantity per held symbol, consumed by opposite-side
+  // working orders. A close order must not net away a position that is still
+  // held until the broker fills it.
+  const heldOptionQtyBySymbol = new Map<string, { side: 'long' | 'short'; remainingQty: number }>();
 
   const ensureUnderlying = (underlying: string, sector: string) => {
     let entry = underlyingMap.get(underlying);
@@ -337,6 +342,10 @@ function evaluateCrossBotConcentration(
     }
 
     entry.hasOption = true;
+    heldOptionQtyBySymbol.set(rawSym, {
+      side: isShort ? 'short' : 'long',
+      remainingQty: absQty,
+    });
     const optionType: 'CALL' | 'PUT' = occ.optionType ?? 'PUT';
     const multiplier = finitePositive(pos.multiplier) ?? 100;
     const spot = finitePositive(pos.underlyingPrice) ?? (occ.strike > 0 ? occ.strike : 0);
@@ -398,7 +407,9 @@ function evaluateCrossBotConcentration(
     optionPositionCount += 1;
     const rawVega = finiteNumber(pos.vega);
     if (rawVega !== null && deltaAgeOk) {
-      entry.vegaUsdPerVolPoint += signedQ * rawVega * multiplier;
+      const vegaContribution = signedQ * rawVega * multiplier;
+      entry.vegaUsdPerVolPoint += vegaContribution;
+      grossVegaUsdPerVolPointRaw += Math.abs(vegaContribution);
       vegaPricedCount += 1;
     } else {
       missingVegaSymbols.push(rawSym);
@@ -412,8 +423,10 @@ function evaluateCrossBotConcentration(
     }
   }
 
-  // Working option orders contribute Vega/Theta only. Delta for unfilled orders
-  // remains modeled through gross exposure and short-put collateral above.
+  // Opening option orders contribute Vega/Theta only. Working orders that close
+  // an existing position are excluded until the fill, so they cannot net away
+  // exposure that is still held. Delta for unfilled orders remains modeled
+  // through gross exposure and short-put collateral above.
   for (const order of orders) {
     const rawSym = String(order.symbol || '').trim().toUpperCase();
     if (!rawSym) continue;
@@ -422,7 +435,16 @@ function evaluateCrossBotConcentration(
     if (!isOption) continue;
     const absQty = Math.abs(Number(order.qty) || 0);
     if (absQty <= 0) continue;
-    const signedQ = order.side === 'sell' ? -absQty : absQty;
+    const orderSide: 'long' | 'short' = order.side === 'sell' ? 'short' : 'long';
+    const held = heldOptionQtyBySymbol.get(rawSym);
+    let effectiveQty = absQty;
+    if (held && held.side !== orderSide) {
+      const closingQty = Math.min(held.remainingQty, effectiveQty);
+      held.remainingQty -= closingQty;
+      effectiveQty -= closingQty;
+      if (effectiveQty <= 0) continue;
+    }
+    const signedQ = orderSide === 'short' ? -effectiveQty : effectiveQty;
     const underlying = occ.underlying || rawSym;
     const sector = SECTOR_BY_SYMBOL.get(underlying) || 'Unclassified';
     const entry = ensureUnderlying(underlying, sector);
@@ -436,7 +458,9 @@ function evaluateCrossBotConcentration(
     optionOrderCount += 1;
     const orderVega = finiteNumber(order.vega);
     if (orderVega !== null && ageOk) {
-      entry.vegaUsdPerVolPoint += signedQ * orderVega * 100;
+      const vegaContribution = signedQ * orderVega * 100;
+      entry.vegaUsdPerVolPoint += vegaContribution;
+      grossVegaUsdPerVolPointRaw += Math.abs(vegaContribution);
       vegaPricedCount += 1;
     } else {
       missingVegaSymbols.push(rawSym);
@@ -524,9 +548,7 @@ function evaluateCrossBotConcentration(
   const netVegaUsdPerVolPoint = Number(
     byUnderlying.reduce((sum, u) => sum + u.vegaUsdPerVolPoint, 0).toFixed(2),
   );
-  const grossVegaUsdPerVolPoint = Number(
-    byUnderlying.reduce((sum, u) => sum + Math.abs(u.vegaUsdPerVolPoint), 0).toFixed(2),
-  );
+  const grossVegaUsdPerVolPoint = Number(grossVegaUsdPerVolPointRaw.toFixed(2));
   const netThetaUsdPerDay = Number(
     byUnderlying.reduce((sum, u) => sum + u.thetaUsdPerDay, 0).toFixed(2),
   );

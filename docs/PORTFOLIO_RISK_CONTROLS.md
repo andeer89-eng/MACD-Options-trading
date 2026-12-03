@@ -43,8 +43,10 @@ provide with a position snapshot:
 
 - **Vega**: contract per-share USD change per `1.00` volatility point (`1%` IV),
   measured the same way as `calculateBlackScholesGreeks`. Position exposure is
-  `Q_signed × vega × multiplier`; the portfolio total is `netVegaUsdPerVolPoint`
-  with a separate `grossVegaUsdPerVolPoint` so long and short Vega do not net out.
+  `Q_signed × vega × multiplier`; the portfolio total is `netVegaUsdPerVolPoint`.
+  `grossVegaUsdPerVolPoint` is the sum of the absolute per-position and
+  per-order contributions, so offsetting long and short Vega on the same
+  underlying cannot reduce it.
 - **Theta**: contract per-share USD change per calendar day. Position exposure
   is `Q_signed × theta × multiplier`; `netThetaUsdPerDay` is positive when the
   book collects time decay and negative when it pays it.
@@ -60,10 +62,13 @@ that position out of the aggregate and reports it in `optionGreeksCoverage`
 the delta caps and the short-put collateral check, it does not add a new halt
 threshold.
 
-Working option orders that carry OPRA Greeks are included in the same Vega and
-Theta aggregates. Order delta deliberately stays out of the delta caps: pending
-orders are already represented through gross exposure and short-put collateral,
-and adding their delta would double count the same intent.
+Opening option orders that carry OPRA Greeks are included in the same Vega and
+Theta aggregates. Working orders that close an existing option position are
+excluded until the fill, because the position is still held and otherwise the
+close order would net it away before execution. Order delta deliberately stays
+out of the delta caps: pending orders are already represented through gross
+exposure and short-put collateral, and adding their delta would double count
+the same intent.
 
 In the browser options cycle, held OCC positions are enriched from one batched
 OPRA snapshot request before the risk gate runs, and the proposed short put or
