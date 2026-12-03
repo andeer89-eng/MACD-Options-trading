@@ -14,7 +14,7 @@ function record(day: number, iv: number, options: { feed?: 'opra' | 'indicative'
     optionType: 'CALL' as const,
     expirationDate: '2026-02-20',
     strikePrice: 200,
-    dte: 30,
+    dte: 35,
     moneynessPct: 0.02,
     feed,
     calibrationEligible: true,
