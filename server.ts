@@ -240,6 +240,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<{
     alpaca,
     marketData,
     store: opraSnapshotStore,
+    worker: opraPaperSnapshotWorker,
   }));
 
   app.use(createQuantValidationRouter({
