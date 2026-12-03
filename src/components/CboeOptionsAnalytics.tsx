@@ -93,6 +93,7 @@ export const CboeOptionsAnalytics: React.FC<CboeOptionsAnalyticsProps> = ({
     if (isManualRefresh) setRefreshing(true);
     else setLoading(true);
     setErrorMsg(null);
+    setHistoricalIvHistory(null);
 
     try {
       const params = new URLSearchParams({ symbol: sym });
