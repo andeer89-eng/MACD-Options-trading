@@ -380,6 +380,12 @@ export const OptionsAutomatedPortfolioManager: React.FC<OptionsAutomatedPortfoli
     if (!portfolioRisk.allowNewEntries) {
       actionsLog.push(`Portfolio risk gate ${portfolioRisk.status}: ${portfolioRisk.reasons.join(' ')} New option entries blocked; risk-reducing exits remain enabled.`);
     }
+    const greeks = portfolioRisk.crossBotConcentration;
+    const greeksExposureCount = greeks.optionGreeksCoverage.optionPositionCount + greeks.optionGreeksCoverage.optionOrderCount;
+    const signedUsd = (value: number) => `${value >= 0 ? '+' : '-'}$${Math.abs(value).toFixed(2)}`;
+    actionsLog.push(
+      `Option Greeks: net Vega ${signedUsd(greeks.netVegaUsdPerVolPoint)}/IV pt · net Theta ${signedUsd(greeks.netThetaUsdPerDay)}/day · coverage ${greeks.optionGreeksCoverage.status} (Vega ${greeks.optionGreeksCoverage.vegaPricedCount}/${greeksExposureCount}, Theta ${greeks.optionGreeksCoverage.thetaPricedCount}/${greeksExposureCount})`
+    );
 
     // 1. Evaluate open Alpaca OCC option positions for TP / expiration exits (Deterministic: #1 Cancel -> #2 Close)
     for (const pos of currentOpenPositions) {
