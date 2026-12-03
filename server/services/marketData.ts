@@ -768,15 +768,9 @@ export function createMarketDataService(options: MarketDataServiceOptions = {}) 
       }
 
       const totalMarketGexMillions = spxSummary?.totalGexMillions ?? null;
-      let marketMakerGammaRegime: CboeMarketOverview['marketMakerGammaRegime'] = 'UNAVAILABLE';
-      if (totalMarketGexMillions !== null) {
-        marketMakerGammaRegime =
-          totalMarketGexMillions >= 300
-            ? 'LONG_GAMMA_SUPPRESSION'
-            : totalMarketGexMillions <= -300
-            ? 'SHORT_GAMMA_EXPANSION'
-            : 'NEUTRAL_FLIP';
-      } // VIX level alone is not a dealer-gamma positioning measure.
+      // Open interest does not reveal customer/dealer positioning. The engine's
+      // call-minus-put OI calculation is an exposure proxy, not dealer net gamma.
+      const marketMakerGammaRegime: CboeMarketOverview['marketMakerGammaRegime'] = 'UNAVAILABLE';
 
       const sourceParts: string[] = [];
       if (spxSummary?.chainAvailable) {
@@ -808,13 +802,24 @@ export function createMarketDataService(options: MarketDataServiceOptions = {}) 
         lastFetchedAt: new Date().toISOString(),
         isLive: true,
         dataSource: sourceParts.join(' + '),
+        quoteLatencyClass: 'CBOE_PUBLIC_DELAYED',
+        executionEligible: false,
+        sourceTimestamps: {
+          VIX: vixQuote?.sourceTimestamp ?? null,
+          VIX9D: vix9dQuote?.sourceTimestamp ?? null,
+          VIX3M: vix3mQuote?.sourceTimestamp ?? null,
+          SKEW: skewQuote?.sourceTimestamp ?? null,
+        },
+        gexMethodology: spxSummary?.totalGexMillions !== null && spxSummary?.totalGexMillions !== undefined
+          ? 'OPEN_INTEREST_WEIGHTED_PROXY'
+          : 'UNAVAILABLE',
       };
 
       cachedCboeData = { timestamp: now, data: liveOverview };
       return liveOverview;
     } catch (err) {
       console.warn('[CBOE Fetcher] Upstream error:', err);
-      return createUnavailableCboeOverview('Failed to connect to CBOE & Yahoo volatility feeds');
+      return createUnavailableCboeOverview('Failed to connect to CBOE public delayed volatility feeds');
     }
   }
 
