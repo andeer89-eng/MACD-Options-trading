@@ -27,6 +27,7 @@ import { HeatmapItem } from '../../src/utils/heatmapEngine.ts';
 import { UniverseStageItem } from '../../src/utils/trendSpiderUniverse.ts';
 import { fetchPublicBreadthSnapshot } from '../../src/utils/publicBreadthFeed.ts';
 import { buildWatchlistSignalMarketData } from './watchlistMarketData.ts';
+import { fetchCboeDelayedIndexQuote, type CboeDelayedIndexQuote, type CboeIndexSymbol } from './cboeDelayedData.ts';
 import { createSecCompanyFactsFetcher, type SecCompanyFactsReport } from './secCompanyFacts.ts';
 
 export const USER_AGENT =
@@ -110,6 +111,7 @@ export interface MarketDataServiceOptions {
     currentPrice: number | null;
     sourceProvider: 'cboe' | 'yahoo_options';
   } | null>;
+  fetchCboeIndexQuoteOverride?: (symbol: CboeIndexSymbol) => Promise<CboeDelayedIndexQuote | null>;
 }
 
 export function createMarketDataService(options: MarketDataServiceOptions = {}) {
@@ -737,11 +739,15 @@ export function createMarketDataService(options: MarketDataServiceOptions = {}) 
     }
 
     try {
-      const [vixMeta, vix9dMeta, vix3mMeta, skewMeta, spxChain] = await Promise.all([
-        fetchYahooMeta('^VIX'),
-        fetchYahooMeta('^VIX9D'),
-        fetchYahooMeta('^VIX3M'),
-        fetchYahooMeta('^SKEW'),
+      const getIndexQuote = (symbol: CboeIndexSymbol) =>
+        options.fetchCboeIndexQuoteOverride
+          ? options.fetchCboeIndexQuoteOverride(symbol)
+          : fetchCboeDelayedIndexQuote(symbol);
+      const [vixQuote, vix9dQuote, vix3mQuote, skewQuote, spxChain] = await Promise.all([
+        getIndexQuote('VIX'),
+        getIndexQuote('VIX9D'),
+        getIndexQuote('VIX3M'),
+        getIndexQuote('SKEW'),
         fetchCboeRawChain('SPX', forceRefresh),
       ]);
 
@@ -756,9 +762,9 @@ export function createMarketDataService(options: MarketDataServiceOptions = {}) 
         });
       }
 
-      const hasAnyLiveFeed = Boolean(vixMeta?.price || spxSummary?.chainAvailable);
-      if (!hasAnyLiveFeed) {
-        return createUnavailableCboeOverview('Live CBOE SPX chain and Yahoo ^VIX feeds are currently unavailable');
+      const hasAnyCboeFeed = Boolean(vixQuote || vix9dQuote || vix3mQuote || skewQuote || (spxChain?.sourceProvider === 'cboe' && spxSummary?.chainAvailable));
+      if (!hasAnyCboeFeed) {
+        return createUnavailableCboeOverview('CBOE public delayed index quotes and SPX chain are unavailable');
       }
 
       const totalMarketGexMillions = spxSummary?.totalGexMillions ?? null;
@@ -770,14 +776,7 @@ export function createMarketDataService(options: MarketDataServiceOptions = {}) 
             : totalMarketGexMillions <= -300
             ? 'SHORT_GAMMA_EXPANSION'
             : 'NEUTRAL_FLIP';
-      } else if (vixMeta?.price !== null && vixMeta?.price !== undefined) {
-        marketMakerGammaRegime =
-          vixMeta.price < 20
-            ? 'LONG_GAMMA_SUPPRESSION'
-            : vixMeta.price < 28
-            ? 'NEUTRAL_FLIP'
-            : 'SHORT_GAMMA_EXPANSION';
-      }
+      } // VIX level alone is not a dealer-gamma positioning measure.
 
       const sourceParts: string[] = [];
       if (spxSummary?.chainAvailable) {
@@ -787,23 +786,24 @@ export function createMarketDataService(options: MarketDataServiceOptions = {}) 
             : 'Yahoo Finance Live SPX Options Chain'
         );
       }
-      if (vixMeta?.price !== null) sourceParts.push('Yahoo Finance ^VIX / ^VIX9D / ^VIX3M / ^SKEW');
+      const indexSources = [vixQuote, vix9dQuote, vix3mQuote, skewQuote].filter(Boolean);
+      if (indexSources.length > 0) sourceParts.push('CBOE Public Delayed Index Quotes');
 
       const liveOverview: CboeMarketOverview = {
-        vixIndex: vixMeta?.price ?? null,
-        vixChangePct: vixMeta?.changePct ?? null,
-        vixChangeNominal: vixMeta?.changeNominal ?? null,
-        vixDayHigh: vixMeta?.dayHigh ?? null,
-        vixDayLow: vixMeta?.dayLow ?? null,
-        vixPrevClose: vixMeta?.prevClose ?? null,
-        vix9dIndex: vix9dMeta?.price ?? null,
-        vix3mIndex: vix3mMeta?.price ?? null,
+        vixIndex: vixQuote?.price ?? null,
+        vixChangePct: vixQuote?.changePct ?? null,
+        vixChangeNominal: vixQuote?.changeNominal ?? null,
+        vixDayHigh: vixQuote?.dayHigh ?? null,
+        vixDayLow: vixQuote?.dayLow ?? null,
+        vixPrevClose: vixQuote?.previousClose ?? null,
+        vix9dIndex: vix9dQuote?.price ?? null,
+        vix3mIndex: vix3mQuote?.price ?? null,
         totalMarketGexMillions,
         marketMakerGammaRegime,
         putCallVolumeRatio: spxSummary?.putCallRatio ?? null,
         putCallOpenInterestRatio: spxSummary?.putCallOiRatio ?? null,
-        cboeSkewIndex: skewMeta?.price ?? null,
-        skewChangePct: skewMeta?.changePct ?? null,
+        cboeSkewIndex: skewQuote?.price ?? null,
+        skewChangePct: skewQuote?.changePct ?? null,
         timestamp: new Date().toISOString(),
         lastFetchedAt: new Date().toISOString(),
         isLive: true,
