@@ -49,6 +49,14 @@ IV Rank is calculated from the observed minimum and maximum IV; IV Percentile is
 
 This is still a historical surface bucket proxy, not a fully interpolated constant-maturity/constant-delta surface. It is read-only and never execution eligible. If no OPRA history has been collected, the endpoint returns `INSUFFICIENT_HISTORY`, not a synthetic rank.
 
+## Automatic Paper OPRA snapshot collection
+
+When the server has durable Firestore service-account configuration and Alpaca Paper credentials, it starts a read-only OPRA snapshot worker with the server background workers. During the New York session it attempts one capture in each OPEN, MIDDAY and CLOSE window for the default 15-underlying universe. It checks persisted session records before collecting, so restarts do not intentionally duplicate a completed session slot.
+
+The worker requests OPRA first. It falls back to Indicative only when Alpaca explicitly reports an OPRA entitlement/subscription error; other upstream failures remain failures and are retried after a bounded delay. Indicative snapshots are persisted with their feed label but are never eligible for OPRA IV history. The worker does not submit, cancel or modify broker orders.
+
+This collector is not a 24/7 quote recorder and does not guarantee every session slot will be captured. It runs only while the server process is alive and inside the defined New York market-session windows. Check `GET /api/research/opra-snapshots` and `GET /api/research/quant-validation/summary` for captured coverage and quality.
+
 ## Remaining work
 
 1. Capture and retain consistent option-surface snapshots by symbol, expiration, strike and timestamp; calculate true IV Rank/Percentile only after sufficient coverage.
