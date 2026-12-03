@@ -1,7 +1,6 @@
 import { Router, type Request, type Response } from 'express';
 import type { AlpacaOrderItem } from '../services/alpaca.ts';
 import type { MarketDataService } from '../services/marketData.ts';
-import type { OpraSnapshotStore } from '../services/opraSnapshotRecorder.ts';
 import {
   buildOpraIvHistoryReport,
   type OpraIvDeltaBucket,
