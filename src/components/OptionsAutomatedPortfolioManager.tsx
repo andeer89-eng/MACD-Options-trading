@@ -90,6 +90,7 @@ import {
   evaluatePortfolioRisk,
   evaluateShortPutOrderRisk,
 } from '../utils/portfolioRiskEngine';
+import { applyOpraGreeksToRiskPositions } from '../utils/portfolioRiskGreeks';
 import { resolveOptionsProfitTakePolicy, resolveOptionsTargetDeltaPolicy } from '../utils/optionsDeltaPolicy';
 import { compareOptionDecisionParity, createOptionDecisionInputDigest, type OptionDecisionParityReport } from '../utils/optionsDecisionParity';
 import { TradingControlBar } from './TradingControlBar';
@@ -359,6 +360,22 @@ export const OptionsAutomatedPortfolioManager: React.FC<OptionsAutomatedPortfoli
       );
     }
     const riskNowMs = Date.now();
+    const heldOptionSymbols = (activeOverview.optionPositions || [])
+      .map((position) => String(position.symbol || '').trim().toUpperCase())
+      .filter(Boolean);
+    const heldGreeks =
+      heldOptionSymbols.length > 0
+        ? await fetchAlpacaOptionSnapshots(heldOptionSymbols.slice(0, 100), 'opra')
+        : null;
+    if (heldGreeks && !heldGreeks.ok) {
+      actionsLog.push(
+        `Held option Greeks unavailable (${heldGreeks.error || 'feed error'}); Vega/Theta coverage will be partial.`
+      );
+    }
+    const riskPositions = applyOpraGreeksToRiskPositions(
+      [...(activeOverview.equityPositions || []), ...(activeOverview.optionPositions || [])],
+      heldGreeks?.ok ? heldGreeks.snapshots : []
+    );
     const currentOpenPositions = alpacaPositionsToOptionsPositions(
       activeOverview.optionPositions || [],
       activeOverview.orders || [],
@@ -366,10 +383,7 @@ export const OptionsAutomatedPortfolioManager: React.FC<OptionsAutomatedPortfoli
     );
     const portfolioRisk = evaluatePortfolioRisk({
       account: activeOverview.account,
-      positions: [
-        ...(activeOverview.equityPositions || []),
-        ...(activeOverview.optionPositions || []),
-      ],
+      positions: riskPositions,
       openOrders: activeOverview.orders || [],
       equityHistory: activeOverview.portfolioHistory || [],
       fetchedAt: activeOverview.fetchedAt,
@@ -378,6 +392,12 @@ export const OptionsAutomatedPortfolioManager: React.FC<OptionsAutomatedPortfoli
     if (!portfolioRisk.allowNewEntries) {
       actionsLog.push(`Portfolio risk gate ${portfolioRisk.status}: ${portfolioRisk.reasons.join(' ')} New option entries blocked; risk-reducing exits remain enabled.`);
     }
+    const greeks = portfolioRisk.crossBotConcentration;
+    const greeksExposureCount = greeks.optionGreeksCoverage.optionPositionCount + greeks.optionGreeksCoverage.optionOrderCount;
+    const signedUsd = (value: number) => `${value >= 0 ? '+' : '-'}$${Math.abs(value).toFixed(2)}`;
+    actionsLog.push(
+      `Option Greeks: net Vega ${signedUsd(greeks.netVegaUsdPerVolPoint)}/IV pt · net Theta ${signedUsd(greeks.netThetaUsdPerDay)}/day · coverage ${greeks.optionGreeksCoverage.status} (Vega ${greeks.optionGreeksCoverage.vegaPricedCount}/${greeksExposureCount}, Theta ${greeks.optionGreeksCoverage.thetaPricedCount}/${greeksExposureCount})`
+    );
 
     // 1. Evaluate open Alpaca OCC option positions for TP / expiration exits (Deterministic: #1 Cancel -> #2 Close)
     for (const pos of currentOpenPositions) {
@@ -538,13 +558,19 @@ export const OptionsAutomatedPortfolioManager: React.FC<OptionsAutomatedPortfoli
                     const chosenQuote = chosenCandidate.quote!;
                     const proposedPortfolioRisk = evaluatePortfolioRisk({
                       account: activeOverview.account,
-                      positions: [
-                        ...(activeOverview.equityPositions || []),
-                        ...(activeOverview.optionPositions || []),
-                      ],
+                      positions: riskPositions,
                       openOrders: [
                         ...(activeOverview.orders || []),
-                        { symbol: chosen.symbol, asset_class: 'us_option', side: 'sell' as const, qty: 1, status: 'new' },
+                        {
+                          symbol: chosen.symbol,
+                          asset_class: 'us_option',
+                          side: 'sell' as const,
+                          qty: 1,
+                          status: 'new',
+                          vega: chosenQuote.vega,
+                          theta: chosenQuote.theta,
+                          deltaTimestampMs: chosenQuote.quoteTimestamp ? Date.parse(chosenQuote.quoteTimestamp) : null,
+                        },
                       ],
                       equityHistory: activeOverview.portfolioHistory || [],
                       fetchedAt: activeOverview.fetchedAt,
@@ -653,10 +679,7 @@ export const OptionsAutomatedPortfolioManager: React.FC<OptionsAutomatedPortfoli
                   });
                   const proposedLongRisk = evaluatePortfolioRisk({
                     account: activeOverview.account,
-                    positions: [
-                      ...(activeOverview.equityPositions || []),
-                      ...(activeOverview.optionPositions || []),
-                    ],
+                    positions: riskPositions,
                     openOrders: [
                       ...(activeOverview.orders || []),
                       {
@@ -666,6 +689,9 @@ export const OptionsAutomatedPortfolioManager: React.FC<OptionsAutomatedPortfoli
                         qty: 1,
                         status: 'new',
                         estimated_exposure_usd: askLimit * 100,
+                        vega: quote.vega,
+                        theta: quote.theta,
+                        deltaTimestampMs: quote.quoteTimestamp ? Date.parse(quote.quoteTimestamp) : null,
                       },
                     ],
                     equityHistory: activeOverview.portfolioHistory || [],

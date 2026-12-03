@@ -37,13 +37,19 @@ function createSubmitOrderFixture(input: {
   quoteTimestamp?: string;
   postFailure?: boolean;
   workingOrders?: any[];
+  positions?: any[];
 } = {}) {
   const now = Date.now();
   const portfolioHistory = Array.from({ length: 40 }, (_, index) => ({
     timestamp: Math.floor((now - (39 - index) * 86_400_000) / 1000),
     equity: 100_000,
   }));
-  const counts = { brokerPosts: 0, optionSnapshotRequests: 0, events: [] as string[] };
+  const counts = {
+    brokerPosts: 0,
+    optionSnapshotRequests: 0,
+    optionSnapshotSymbols: [] as string[][],
+    events: [] as string[],
+  };
   const rawService = createAlpacaService({
     env: { ...env, APCA_API_BASE_URL: 'https://paper-api.alpaca.markets' },
     now: () => now,
@@ -75,27 +81,41 @@ function createSubmitOrderFixture(input: {
           trade_suspended_by_user: false,
         }), { status: 200 });
       }
-      if (url.endsWith('/v2/positions')) return new Response('[]', { status: 200 });
+      if (url.endsWith('/v2/positions')) {
+        return new Response(JSON.stringify(input.positions || []), { status: 200 });
+      }
       if (url.includes('/v2/orders?status=open')) return new Response(JSON.stringify(input.workingOrders || []), { status: 200 });
       if (url.startsWith('https://data.alpaca.markets/v1beta1/options/snapshots?')) {
         counts.optionSnapshotRequests++;
+        const parsed = new URL(url);
+        const requestedSymbols = String(parsed.searchParams.get('symbols') || '')
+          .split(',')
+          .map((symbol) => symbol.trim().toUpperCase())
+          .filter(Boolean);
+        counts.optionSnapshotSymbols.push(requestedSymbols);
         const ask = input.optionAsk ?? 5;
-        return new Response(JSON.stringify({
-          snapshots: {
-            AAPL261218C00180000: {
-              latestQuote: {
-                bp: Math.max(0.01, ask - 0.1),
-                ap: ask,
-                bs: 10,
-                as: 10,
-                t: input.quoteTimestamp || new Date(now - 1_000).toISOString(),
-              },
-              latestTrade: { p: ask, s: 1, t: new Date(now - 1_000).toISOString() },
-              greeks: { delta: 0.5, gamma: 0.01, theta: -0.05, vega: 0.1 },
-              impliedVolatility: 0.25,
+        const quoteTimestamp = input.quoteTimestamp || new Date(now - 1_000).toISOString();
+        const snapshots = Object.fromEntries(requestedSymbols.map((symbol) => {
+          const isPut = /P\d{8}$/.test(symbol);
+          return [symbol, {
+            latestQuote: {
+              bp: Math.max(0.01, ask - 0.1),
+              ap: ask,
+              bs: 10,
+              as: 10,
+              t: quoteTimestamp,
             },
-          },
-        }), { status: 200 });
+            latestTrade: { p: ask, s: 1, t: quoteTimestamp },
+            greeks: {
+              delta: isPut ? -0.1 : 0.5,
+              gamma: 0.01,
+              theta: isPut ? -0.04 : -0.05,
+              vega: isPut ? 0.08 : 0.1,
+            },
+            impliedVolatility: 0.25,
+          }];
+        }));
+        return new Response(JSON.stringify({ snapshots }), { status: 200 });
       }
       if (url.endsWith('/v2/orders') && method === 'POST') {
         counts.events.push('broker-order-post');
@@ -456,6 +476,120 @@ test('opening long option orders fail closed when OPRA is stale or premium loss 
     (error: unknown) => error instanceof AlpacaApiError && error.status === 409,
   );
   assert.equal(oversized.counts.brokerPosts, 0);
+});
+
+test('pre-order risk gate receives OPRA Vega/Theta for held options and the proposed order without duplicate snapshot requests', async () => {
+  const heldPut = 'AAPL261218P00170000';
+  const heldCall = 'AAPL261218C00180000';
+  const fixture = createSubmitOrderFixture({
+    positions: [
+      {
+        symbol: heldPut,
+        asset_class: 'us_option',
+        qty: '-1',
+        side: 'short',
+        market_value: '-200',
+        cost_basis: '-250',
+        current_price: 2,
+      },
+      {
+        symbol: heldCall,
+        asset_class: 'us_option',
+        qty: '1',
+        side: 'long',
+        market_value: '500',
+        cost_basis: '450',
+        current_price: 5,
+      },
+    ],
+  });
+  let gateInput: any = null;
+
+  const result = await fixture.service.submitOrder({
+    symbol: heldCall,
+    side: 'buy',
+    qty: 1,
+    type: 'market',
+    time_in_force: 'day',
+    client_order_id: 'greeks-gate-option-entry-001',
+  }, {
+    onRiskGateInput: (input) => {
+      gateInput = structuredClone(input);
+    },
+  });
+
+  assert.equal(result.order.id, 'paper-order-1');
+  assert.ok(gateInput, 'the risk gate must receive its enriched input');
+  // One OPRA request prices the proposed long call; the held call reuses that
+  // quote and only the held put needs the second, batched request.
+  assert.equal(fixture.counts.optionSnapshotRequests, 2);
+  assert.deepEqual(fixture.counts.optionSnapshotSymbols, [[heldCall], [heldPut]]);
+
+  const heldCallPosition = gateInput.positions.find((position: any) => position.symbol === heldCall);
+  const heldPutPosition = gateInput.positions.find((position: any) => position.symbol === heldPut);
+  assert.equal(heldCallPosition?.vega, 0.1);
+  assert.equal(heldCallPosition?.theta, -0.05);
+  assert.equal(heldPutPosition?.vega, 0.08);
+  assert.equal(heldPutPosition?.theta, -0.04);
+  assert.ok(Number.isFinite(heldCallPosition?.deltaTimestampMs));
+  assert.ok(Number.isFinite(heldPutPosition?.deltaTimestampMs));
+
+  const proposedOrder = gateInput.openOrders.find((order: any) => order.symbol === heldCall && order.status === 'new');
+  assert.equal(proposedOrder?.vega, 0.1);
+  assert.equal(proposedOrder?.theta, -0.05);
+  assert.ok(Number.isFinite(proposedOrder?.deltaTimestampMs));
+  assert.equal(fixture.counts.brokerPosts, 1);
+});
+
+test('short-put pre-order gate reuses the same OPRA batch for Vega/Theta and quote validation', async () => {
+  const heldPut = 'AAPL261218P00170000';
+  const proposedPut = 'AAPL261218P00010000';
+  const fixture = createSubmitOrderFixture({
+    positions: [{
+      symbol: heldPut,
+      asset_class: 'us_option',
+      qty: '-1',
+      side: 'short',
+      market_value: '-200',
+      cost_basis: '-250',
+      current_price: 2,
+    }],
+  });
+  let gateInput: any = null;
+
+  const result = await fixture.service.submitOrder({
+    symbol: proposedPut,
+    side: 'sell',
+    qty: 1,
+    type: 'limit',
+    limit_price: 4.95,
+    time_in_force: 'day',
+    client_order_id: 'greeks-gate-short-put-001',
+  }, {
+    onRiskGateInput: (input) => {
+      gateInput = structuredClone(input);
+    },
+  });
+
+  assert.equal(result.order.id, 'paper-order-1');
+  assert.ok(gateInput, 'the risk gate must receive its enriched input');
+  // A single OPRA batch covers the held put and the proposed short put; the
+  // quote policy must then reuse that snapshot instead of re-fetching it.
+  assert.equal(fixture.counts.optionSnapshotRequests, 1);
+  assert.deepEqual(fixture.counts.optionSnapshotSymbols, [[heldPut, proposedPut]]);
+
+  const heldPutPosition = gateInput.positions.find((position: any) => position.symbol === heldPut);
+  assert.equal(heldPutPosition?.vega, 0.08);
+  assert.equal(heldPutPosition?.theta, -0.04);
+  assert.ok(Number.isFinite(heldPutPosition?.deltaTimestampMs));
+
+  const proposedOrder = gateInput.openOrders.find((order: any) =>
+    order.symbol === proposedPut && order.side === 'sell' && order.status === 'new'
+  );
+  assert.equal(proposedOrder?.vega, 0.08);
+  assert.equal(proposedOrder?.theta, -0.04);
+  assert.ok(Number.isFinite(proposedOrder?.deltaTimestampMs));
+  assert.equal(fixture.counts.brokerPosts, 1);
 });
 
 test('opening short calls are rejected until covered-call risk is modeled', async () => {
