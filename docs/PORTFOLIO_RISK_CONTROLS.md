@@ -36,6 +36,41 @@ The in-tab lock is not a distributed lock across browsers/devices. Server-side a
 - Pending/working short-put sell orders are included in collateral before fills.
 - Per-contract short-put worst-case loss is strike notional less the submitted limit credit. Market orders receive no assumed premium credit for this conservative pre-trade check.
 
+## Option Greeks exposure (Vega/Theta)
+
+The cross-bot report also aggregates the two Greeks that the broker does not
+provide with a position snapshot:
+
+- **Vega**: contract per-share USD change per `1.00` volatility point (`1%` IV),
+  measured the same way as `calculateBlackScholesGreeks`. Position exposure is
+  `Q_signed × vega × multiplier`; the portfolio total is `netVegaUsdPerVolPoint`
+  with a separate `grossVegaUsdPerVolPoint` so long and short Vega do not net out.
+- **Theta**: contract per-share USD change per calendar day. Position exposure
+  is `Q_signed × theta × multiplier`; `netThetaUsdPerDay` is positive when the
+  book collects time decay and negative when it pays it.
+- Both are broken down per underlying (`vegaUsdPerVolPoint`, `thetaUsdPerDay`)
+  and per sector.
+
+Inputs are optional. Vega/Theta reuse the Greeks observation timestamp
+(`deltaTimestampMs`) and the `maxDeltaAgeMs` freshness limit. A missing, stale
+or non-finite Greek is never replaced by a synthetic value: the engine leaves
+that position out of the aggregate and reports it in `optionGreeksCoverage`
+(`missingVegaSymbols`, `missingThetaSymbols`, priced counts and a `status` of
+`COMPLETE`, `PARTIAL` or `NOT_AVAILABLE`). This is a reporting layer: unlike
+the delta caps and the short-put collateral check, it does not add a new halt
+threshold.
+
+Working option orders that carry OPRA Greeks are included in the same Vega and
+Theta aggregates. Order delta deliberately stays out of the delta caps: pending
+orders are already represented through gross exposure and short-put collateral,
+and adding their delta would double count the same intent.
+
+In the browser options cycle, held OCC positions are enriched from one batched
+OPRA snapshot request before the risk gate runs, and the proposed short put or
+long call carries its own snapshot Greeks on the synthetic working order. Only
+`feed === 'opra'` and `quoteStatus === 'FRESH'` quotes are used; any other quote
+leaves the position uncovered and the report `PARTIAL`/`NOT_AVAILABLE`.
+
 ## Validation
 
 Unit tests cover daily/weekly/monthly loss thresholds, missing history fail-closed behavior, short-put collateral, per-trade short-put loss, and cross-manager lock ownership. Server integration tests cover broker history ingestion and the server-side rejection of oversized short-put orders.

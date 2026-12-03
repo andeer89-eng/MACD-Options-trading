@@ -27,6 +27,16 @@ export interface PortfolioRiskPosition {
   delta?: number | null;
   /** Contract per-share option gamma (>= 0). */
   gamma?: number | null;
+  /**
+   * Contract per-share option vega in USD per 1.00 volatility point (1% IV).
+   * Optional: absent or stale values are reported as uncovered, never invented.
+   */
+  vega?: number | null;
+  /**
+   * Contract per-share option theta in USD per calendar day. Long options are
+   * normally negative; aggregation keeps the position sign.
+   */
+  theta?: number | null;
   /** Epoch ms timestamp when option Greeks were observed. */
   deltaTimestampMs?: number | null;
   /** Underlying spot price in USD for exact delta dollar exposure. */
@@ -45,6 +55,14 @@ export interface PortfolioRiskOrder {
   status: string;
   limit_price?: number | null;
   estimated_exposure_usd?: number;
+  /**
+   * Optional OPRA Greeks of a working option order. They feed the Vega/Theta
+   * aggregate only: order delta stays out of the delta caps because working
+   * orders are already covered by gross exposure and short-put collateral.
+   */
+  vega?: number | null;
+  theta?: number | null;
+  deltaTimestampMs?: number | null;
 }
 
 export interface PortfolioRiskLimits {
@@ -77,6 +95,18 @@ export const DEFAULT_PORTFOLIO_RISK_LIMITS: PortfolioRiskLimits = {
   stressShockPct: -0.10,
 };
 
+export type OptionGreeksCoverageStatus = 'COMPLETE' | 'PARTIAL' | 'NOT_AVAILABLE';
+
+export interface OptionGreeksCoverage {
+  optionPositionCount: number;
+  optionOrderCount: number;
+  vegaPricedCount: number;
+  thetaPricedCount: number;
+  missingVegaSymbols: string[];
+  missingThetaSymbols: string[];
+  status: OptionGreeksCoverageStatus;
+}
+
 export interface UnderlyingConcentrationSummary {
   underlying: string;
   sector: string;
@@ -84,6 +114,10 @@ export interface UnderlyingConcentrationSummary {
   optionDeltaUsd: number;
   netDeltaUsd: number;
   netDeltaPctOfEquity: number;
+  /** Signed USD Vega per 1.00 volatility point across the underlying's options. */
+  vegaUsdPerVolPoint: number;
+  /** Signed USD Theta per calendar day across the underlying's options. */
+  thetaUsdPerDay: number;
   stressedDeltaUsd: number;
   stressPnlUsd: number;
   hasStockAndOptionOverlap: boolean;
@@ -95,6 +129,8 @@ export interface SectorConcentrationSummary {
   netDeltaUsd: number;
   netDeltaPctOfEquity: number;
   grossDeltaUsd: number;
+  vegaUsdPerVolPoint: number;
+  thetaUsdPerDay: number;
   stressPnlUsd: number;
 }
 
@@ -106,6 +142,13 @@ export interface CrossBotConcentrationReport {
   adverseStressLossPct: number;
   fallbackPositionCount: number;
   staleOrMissingDeltaSymbols: string[];
+  /** Signed portfolio Vega per 1.00 volatility point, from priced option positions only. */
+  netVegaUsdPerVolPoint: number;
+  /** Absolute Vega summed across option positions, so long and short do not net out. */
+  grossVegaUsdPerVolPoint: number;
+  /** Signed portfolio Theta per calendar day, from priced option positions only. */
+  netThetaUsdPerDay: number;
+  optionGreeksCoverage: OptionGreeksCoverage;
   byUnderlying: UnderlyingConcentrationSummary[];
   bySector: SectorConcentrationSummary[];
 }
@@ -129,6 +172,13 @@ export interface PortfolioRiskReport {
 function finitePositive(value: unknown): number | null {
   const n = Number(value);
   return Number.isFinite(n) && n > 0 ? n : null;
+}
+
+/** Accepts zero and negative values (Vega/Theta), rejects missing and non-finite ones. */
+function finiteNumber(value: unknown): number | null {
+  if (value === null || value === undefined || value === '') return null;
+  const n = Number(value);
+  return Number.isFinite(n) ? n : null;
 }
 
 function baselineAtOrBefore(points: PortfolioEquityPoint[], cutoffMs: number): number | null {
@@ -194,6 +244,7 @@ function clampNumber(value: number, min: number, max: number): number {
 
 function evaluateCrossBotConcentration(
   positions: PortfolioRiskPosition[],
+  orders: PortfolioRiskOrder[],
   equity: number,
   nowMs: number,
   limits: PortfolioRiskLimits,
@@ -205,6 +256,8 @@ function evaluateCrossBotConcentration(
       sector: string;
       stockDeltaUsd: number;
       optionDeltaUsd: number;
+      vegaUsdPerVolPoint: number;
+      thetaUsdPerDay: number;
       stressedDeltaUsd: number;
       stressPnlUsd: number;
       hasStock: boolean;
@@ -213,7 +266,34 @@ function evaluateCrossBotConcentration(
     }
   >();
   const staleOrMissingDeltaSymbols: string[] = [];
+  const missingVegaSymbols: string[] = [];
+  const missingThetaSymbols: string[] = [];
   let fallbackPositionCount = 0;
+  let optionPositionCount = 0;
+  let optionOrderCount = 0;
+  let vegaPricedCount = 0;
+  let thetaPricedCount = 0;
+
+  const ensureUnderlying = (underlying: string, sector: string) => {
+    let entry = underlyingMap.get(underlying);
+    if (!entry) {
+      entry = {
+        underlying,
+        sector,
+        stockDeltaUsd: 0,
+        optionDeltaUsd: 0,
+        vegaUsdPerVolPoint: 0,
+        thetaUsdPerDay: 0,
+        stressedDeltaUsd: 0,
+        stressPnlUsd: 0,
+        hasStock: false,
+        hasOption: false,
+        deltaFallbackUsed: false,
+      };
+      underlyingMap.set(underlying, entry);
+    }
+    return entry;
+  };
 
   for (const pos of positions) {
     const rawSym = String(pos.symbol || '').trim().toUpperCase();
@@ -232,21 +312,7 @@ function evaluateCrossBotConcentration(
     const isShort = pos.side === 'short' || rawQty < 0;
     const signedQ = isShort ? -absQty : absQty;
 
-    let entry = underlyingMap.get(underlying);
-    if (!entry) {
-      entry = {
-        underlying,
-        sector,
-        stockDeltaUsd: 0,
-        optionDeltaUsd: 0,
-        stressedDeltaUsd: 0,
-        stressPnlUsd: 0,
-        hasStock: false,
-        hasOption: false,
-        deltaFallbackUsed: false,
-      };
-      underlyingMap.set(underlying, entry);
-    }
+    const entry = ensureUnderlying(underlying, sector);
 
     if (!isOption) {
       const spot =
@@ -320,6 +386,62 @@ function evaluateCrossBotConcentration(
     entry.stressedDeltaUsd += stressedDeltaUsd;
     entry.stressPnlUsd += stressPnl;
     if (usedFallback) entry.deltaFallbackUsed = true;
+
+    // Vega/Theta share the Greeks observation timestamp. A missing or stale
+    // value is reported as uncovered; the engine never fabricates a Greek.
+    optionPositionCount += 1;
+    const rawVega = finiteNumber(pos.vega);
+    if (rawVega !== null && deltaAgeOk) {
+      entry.vegaUsdPerVolPoint += signedQ * rawVega * multiplier;
+      vegaPricedCount += 1;
+    } else {
+      missingVegaSymbols.push(rawSym);
+    }
+    const rawTheta = finiteNumber(pos.theta);
+    if (rawTheta !== null && deltaAgeOk) {
+      entry.thetaUsdPerDay += signedQ * rawTheta * multiplier;
+      thetaPricedCount += 1;
+    } else {
+      missingThetaSymbols.push(rawSym);
+    }
+  }
+
+  // Working option orders contribute Vega/Theta only. Delta for unfilled orders
+  // remains modeled through gross exposure and short-put collateral above.
+  for (const order of orders) {
+    const rawSym = String(order.symbol || '').trim().toUpperCase();
+    if (!rawSym) continue;
+    const occ = parseOccOptionContract(rawSym);
+    const isOption = occ.isOption || order.asset_class === 'us_option';
+    if (!isOption) continue;
+    const absQty = Math.abs(Number(order.qty) || 0);
+    if (absQty <= 0) continue;
+    const signedQ = order.side === 'sell' ? -absQty : absQty;
+    const underlying = occ.underlying || rawSym;
+    const sector = SECTOR_BY_SYMBOL.get(underlying) || 'Unclassified';
+    const entry = ensureUnderlying(underlying, sector);
+
+    const ts = order.deltaTimestampMs;
+    const ageOk =
+      ts === undefined ||
+      ts === null ||
+      (Number.isFinite(ts) && nowMs - Number(ts) >= 0 && nowMs - Number(ts) <= limits.maxDeltaAgeMs);
+
+    optionOrderCount += 1;
+    const orderVega = finiteNumber(order.vega);
+    if (orderVega !== null && ageOk) {
+      entry.vegaUsdPerVolPoint += signedQ * orderVega * 100;
+      vegaPricedCount += 1;
+    } else {
+      missingVegaSymbols.push(rawSym);
+    }
+    const orderTheta = finiteNumber(order.theta);
+    if (orderTheta !== null && ageOk) {
+      entry.thetaUsdPerDay += signedQ * orderTheta * 100;
+      thetaPricedCount += 1;
+    } else {
+      missingThetaSymbols.push(rawSym);
+    }
   }
 
   const byUnderlying: UnderlyingConcentrationSummary[] = [...underlyingMap.values()]
@@ -332,6 +454,8 @@ function evaluateCrossBotConcentration(
         optionDeltaUsd: Number(u.optionDeltaUsd.toFixed(2)),
         netDeltaUsd,
         netDeltaPctOfEquity: equity > 0 ? Number(((netDeltaUsd / equity) * 100).toFixed(2)) : 0,
+        vegaUsdPerVolPoint: Number(u.vegaUsdPerVolPoint.toFixed(2)),
+        thetaUsdPerDay: Number(u.thetaUsdPerDay.toFixed(2)),
         stressedDeltaUsd: Number(u.stressedDeltaUsd.toFixed(2)),
         stressPnlUsd: Number(u.stressPnlUsd.toFixed(2)),
         hasStockAndOptionOverlap: u.hasStock && u.hasOption,
@@ -342,12 +466,26 @@ function evaluateCrossBotConcentration(
 
   const sectorMap = new Map<
     string,
-    { netDeltaUsd: number; grossDeltaUsd: number; stressPnlUsd: number }
+    {
+      netDeltaUsd: number;
+      grossDeltaUsd: number;
+      vegaUsdPerVolPoint: number;
+      thetaUsdPerDay: number;
+      stressPnlUsd: number;
+    }
   >();
   for (const u of byUnderlying) {
-    const cur = sectorMap.get(u.sector) ?? { netDeltaUsd: 0, grossDeltaUsd: 0, stressPnlUsd: 0 };
+    const cur = sectorMap.get(u.sector) ?? {
+      netDeltaUsd: 0,
+      grossDeltaUsd: 0,
+      vegaUsdPerVolPoint: 0,
+      thetaUsdPerDay: 0,
+      stressPnlUsd: 0,
+    };
     cur.netDeltaUsd += u.netDeltaUsd;
     cur.grossDeltaUsd += Math.abs(u.netDeltaUsd);
+    cur.vegaUsdPerVolPoint += u.vegaUsdPerVolPoint;
+    cur.thetaUsdPerDay += u.thetaUsdPerDay;
     cur.stressPnlUsd += u.stressPnlUsd;
     sectorMap.set(u.sector, cur);
   }
@@ -358,6 +496,8 @@ function evaluateCrossBotConcentration(
       netDeltaUsd: Number(s.netDeltaUsd.toFixed(2)),
       netDeltaPctOfEquity: equity > 0 ? Number(((s.netDeltaUsd / equity) * 100).toFixed(2)) : 0,
       grossDeltaUsd: Number(s.grossDeltaUsd.toFixed(2)),
+      vegaUsdPerVolPoint: Number(s.vegaUsdPerVolPoint.toFixed(2)),
+      thetaUsdPerDay: Number(s.thetaUsdPerDay.toFixed(2)),
       stressPnlUsd: Number(s.stressPnlUsd.toFixed(2)),
     }))
     .sort((a, b) => Math.abs(b.netDeltaUsd) - Math.abs(a.netDeltaUsd));
@@ -375,6 +515,32 @@ function evaluateCrossBotConcentration(
   const adverseStressLossPct =
     equity > 0 ? Number(((adverseStressLossUsd / equity) * 100).toFixed(2)) : 0;
 
+  const netVegaUsdPerVolPoint = Number(
+    byUnderlying.reduce((sum, u) => sum + u.vegaUsdPerVolPoint, 0).toFixed(2),
+  );
+  const grossVegaUsdPerVolPoint = Number(
+    byUnderlying.reduce((sum, u) => sum + Math.abs(u.vegaUsdPerVolPoint), 0).toFixed(2),
+  );
+  const netThetaUsdPerDay = Number(
+    byUnderlying.reduce((sum, u) => sum + u.thetaUsdPerDay, 0).toFixed(2),
+  );
+  const optionExposureCount = optionPositionCount + optionOrderCount;
+  const optionGreeksCoverage: OptionGreeksCoverage = {
+    optionPositionCount,
+    optionOrderCount,
+    vegaPricedCount,
+    thetaPricedCount,
+    missingVegaSymbols,
+    missingThetaSymbols,
+    status:
+      optionExposureCount === 0 ||
+      (vegaPricedCount === optionExposureCount && thetaPricedCount === optionExposureCount)
+        ? 'COMPLETE'
+        : vegaPricedCount === 0 && thetaPricedCount === 0
+          ? 'NOT_AVAILABLE'
+          : 'PARTIAL',
+  };
+
   return {
     netDeltaUsd,
     grossDeltaUsd,
@@ -383,6 +549,10 @@ function evaluateCrossBotConcentration(
     adverseStressLossPct,
     fallbackPositionCount,
     staleOrMissingDeltaSymbols,
+    netVegaUsdPerVolPoint,
+    grossVegaUsdPerVolPoint,
+    netThetaUsdPerDay,
+    optionGreeksCoverage,
     byUnderlying,
     bySector,
   };
@@ -510,6 +680,7 @@ export function evaluatePortfolioRisk(params: {
 
   const crossBotConcentration = evaluateCrossBotConcentration(
     positions,
+    openOrders,
     equity,
     now.getTime(),
     limits,
