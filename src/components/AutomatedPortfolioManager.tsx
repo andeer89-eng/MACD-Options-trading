@@ -80,6 +80,7 @@ import { useAlpacaPaper } from '../hooks/useAlpacaPaper';
 import { useMarketHealth } from '../hooks/useMarketHealth';
 import { fetchJsonSafe } from '../utils/safeFetchJson';
 import { auth } from '../lib/firebase';
+import { buildFirebaseAuthHeaders } from '../utils/firebaseAuthHeaders';
 import {
   ActiveMemoryState,
   RegimePerformanceStat,
@@ -100,6 +101,8 @@ import {
   loadShadowSignals,
   saveShadowSignals,
 } from '../utils/entryMarketContext';
+import { TradingControlBar } from './TradingControlBar';
+import { ManualOrderTicket } from './ManualOrderTicket';
 
 interface AutomatedPortfolioManagerProps {
   onSelectSymbolForChart: (sym: string) => void;
@@ -575,10 +578,9 @@ export const AutomatedPortfolioManager: React.FC<AutomatedPortfolioManagerProps>
       await auth.authStateReady();
       const user = auth.currentUser;
       if (!user) throw new Error('Sign in with an authorized account to run the STOCK server shadow cycle.');
-      const headers = {
-        Authorization: `Bearer ${await user.getIdToken()}`,
+      const headers = buildFirebaseAuthHeaders(await user.getIdToken(), {
         'Content-Type': 'application/json',
-      };
+      });
       const configuredSymbols = (scannerResultsRef.current || [])
         .map((item: any) => String(item?.symbol || '').trim().toUpperCase())
         .filter((symbol: string) => /^[A-Z][A-Z0-9.\\-]{0,9}$/.test(symbol));
@@ -597,10 +599,13 @@ export const AutomatedPortfolioManager: React.FC<AutomatedPortfolioManagerProps>
       };
       const stored = await fetchJsonSafe<{ state?: { version?: number } }>(
         '/api/alpaca/bot/portfolio/STOCK',
-        { headers, retryOnHtml: false }
+        { headers }
       );
       if (!stored.ok || !Number.isInteger(stored.data?.state?.version)) {
-        throw new Error(stored.error || 'Unable to load the persisted STOCK portfolio version.');
+        const msg = stored.isHtmlFallback
+          ? `${stored.error || 'Endpoint returned HTML instead of JSON.'} Reîncarcă previzualizarea dacă serverul tocmai a repornit.`
+          : (stored.error || 'Unable to load the persisted STOCK portfolio version.');
+        throw new Error(msg);
       }
       const saved = await fetchJsonSafe<{ state?: { version?: number } }>(
         '/api/alpaca/bot/portfolio/STOCK',
@@ -939,6 +944,11 @@ export const AutomatedPortfolioManager: React.FC<AutomatedPortfolioManagerProps>
               <p className="text-amber-200/80 mt-0.5">
                 {overview?.message || alpacaError || 'Configure APCA_API_KEY_ID, APCA_API_SECRET_KEY, and APCA_API_BASE_URL=https://paper-api.alpaca.markets in server .env to enable Paper trading and live history sync.'}
               </p>
+              {auth.currentUser?.uid && (
+                <p className="text-[11px] font-mono text-amber-300/90 mt-1.5">
+                  Firebase UID (for ALPACA_ALLOWED_UIDS): {auth.currentUser.uid}
+                </p>
+              )}
             </div>
           </div>
         )}
@@ -991,6 +1001,18 @@ export const AutomatedPortfolioManager: React.FC<AutomatedPortfolioManagerProps>
           </div>
         )}
       </div>
+
+      {/* Server Execution Gate & Manual Order Ticket */}
+      <TradingControlBar highlightBot="STOCK" isAlpacaConnected={isAlpacaConnected} />
+      <ManualOrderTicket
+        defaultAssetType="STOCK"
+        isAlpacaConnected={isAlpacaConnected}
+        accountEquity={overview?.account?.equity ?? 0}
+        buyingPower={overview?.account?.buying_power ?? 0}
+        optionsBuyingPower={overview?.account?.options_buying_power ?? 0}
+        optionsApprovedLevel={overview?.account?.options_approved_level ?? 0}
+        submitOrder={submitOrder}
+      />
 
       {/* VIEW SELECTOR: Active Positions & Orders vs Active Memory & Auto-Learning Brain */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-zinc-900/90 border border-zinc-800 p-2 rounded-2xl shadow-md">

@@ -68,6 +68,12 @@ export interface OptionsPosition {
   entryPremiumPerContract: number; // Credit collected per share/unit
   currentPremiumPerContract: number; // Current mark-to-market cost to buy back
   totalPremiumCollected: number; // Total cash credit banked at entry
+  /**
+   * Commission rate snapshotted at entry. A later change of the account rate
+   * prices new positions only; it must not re-tax legs already executed.
+   * Optional because positions synced from the broker carry no local entry.
+   */
+  entryCommissionPerContract?: number;
   underlyingPriceAtEntry: number;
   underlyingCurrentPrice: number;
   strikeDistancePercent: number; // % Out-of-the-money
@@ -143,6 +149,8 @@ export interface OptionsActiveMemoryState {
   lastUpdated: string;
 }
 
+export type OptionsBotStrategyMode = 'SELL_PUT' | 'BUY_LONG' | 'BOTH';
+
 export interface OptionsPortfolioAccount {
   startingBalance: number;
   cash: number;
@@ -160,6 +168,10 @@ export interface OptionsPortfolioAccount {
   profitTakePercent: number; // 60% to 90%
   minDte: number; // 4 to 14 days
   maxOpenPositions: number; // default 2
+  /** Strategy mode: Short Put income ('SELL_PUT'), Long Call/Put trend ('BUY_LONG'), or both ('BOTH'). */
+  optionStrategyMode?: OptionsBotStrategyMode;
+  /** Broker commission per contract per execution leg; defaults to 0.65. */
+  commissionPerContract?: number;
   tradingWarzStrictFilter: boolean;
   lastUpdated: string;
   activeMemory: OptionsActiveMemoryState;
@@ -190,6 +202,56 @@ export interface OptionsPortfolioStats {
 }
 
 const STORAGE_KEY = 'rich_sp500_options_portfolio_v1';
+
+/**
+ * Broker commission charged per contract on each execution leg.
+ *
+ * A round trip pays it twice (open + close); a contract held to expiration pays
+ * it once, because exercise/assignment is not a commissioned trade. Without it
+ * the premium-harvesting edge is overstated on exactly the short-DTE trades the
+ * strategy favours, where the credit is small. Commissions are settled against
+ * realized P&L when the position closes.
+ */
+export const OPTIONS_COMMISSION_PER_CONTRACT = 0.65;
+/** Upper bound of the rate the settings field offers and the resolver accepts. */
+export const OPTIONS_COMMISSION_PER_CONTRACT_MAX = 5;
+
+/**
+ * Resolves a usable commission rate.
+ *
+ * Accounts may override the default (some brokers charge $0, others $1.30 per
+ * contract). An empty or unusable input keeps the previous rate (or the
+ * default) instead of silently becoming a commission-free broker; an explicit
+ * 0 stays 0, because that is a real fee schedule. Anything above the field's
+ * advertised maximum is clamped to it, so the input never promises a limit the
+ * save path ignores.
+ */
+export function resolveOptionsCommissionPerContract(
+  value: unknown,
+  fallback: number = OPTIONS_COMMISSION_PER_CONTRACT,
+): number {
+  const candidate = typeof value === 'number'
+    ? value
+    : typeof value === 'string' && value.trim() !== '' ? Number(value) : Number.NaN;
+  if (Number.isFinite(candidate) && candidate >= 0) {
+    return Math.min(candidate, OPTIONS_COMMISSION_PER_CONTRACT_MAX);
+  }
+  const previous = Number(fallback);
+  if (Number.isFinite(previous) && previous >= 0) {
+    return Math.min(previous, OPTIONS_COMMISSION_PER_CONTRACT_MAX);
+  }
+  return OPTIONS_COMMISSION_PER_CONTRACT;
+}
+
+/** Commission for the execution legs of one exit at the account's own rate. */
+export function optionsLegCommission(
+  contracts: number,
+  commissionPerContract?: number,
+): number {
+  const count = Math.abs(Number(contracts));
+  if (!Number.isFinite(count) || count <= 0) return 0;
+  return Number((count * resolveOptionsCommissionPerContract(commissionPerContract)).toFixed(2));
+}
 
 let optionsIdSeq = 0;
 
@@ -348,6 +410,8 @@ export function initDefaultOptionsPortfolio(startingCapital: number = 2000): Opt
     profitTakePercent: 75.0,
     minDte: 5,
     maxOpenPositions: 2,
+    optionStrategyMode: 'BOTH',
+    commissionPerContract: OPTIONS_COMMISSION_PER_CONTRACT,
     tradingWarzStrictFilter: true,
     lastUpdated: new Date().toISOString(),
     activeMemory: defaultMemory,
@@ -619,9 +683,19 @@ export function processOptionsAutonomousCycle(
       const expiryPnL = pos.boughtSold === 'Sold'
         ? premiumAtRisk - intrinsicSettlement
         : intrinsicSettlement - premiumAtRisk;
-      const finalPnL = isExpired
+      // An expiry has a single commissioned leg (the entry); an early take-profit
+      // pays the entry leg plus the buy-to-close leg.
+      const commissionLegs = isExpired ? 1 : 2;
+      // The entry leg was executed at the rate snapshotted when the position
+      // opened, so a later settings change must not re-price it.
+      const commissions = optionsLegCommission(
+        pos.contractsCount * commissionLegs,
+        pos.entryCommissionPerContract ?? account.commissionPerContract,
+      );
+      const grossPnL = isExpired
         ? Number(expiryPnL.toFixed(2))
         : Number(unrealizedPnL.toFixed(2));
+      const finalPnL = Number((grossPnL - commissions).toFixed(2));
       const finalProfitPct = Number(
         ((finalPnL / Math.max(0.01, premiumAtRisk)) * 100).toFixed(1)
       );
@@ -661,8 +735,8 @@ export function processOptionsAutonomousCycle(
         tradingWarzPattern: pos.tradingWarzPattern as any,
         goldenZoneSupportLevel: pos.goldenZoneSupportLevel,
         whyOpenedThesis: isExpired && intrinsicValue > 0
-          ? `${outcomeReason}: ${pos.whyOpenedThesis} Intrinsic settlement $ ${intrinsicSettlement.toFixed(2)}; net P&L ${finalPnL.toFixed(2)} (${finalProfitPct}% of premium at risk). The simulator records the economic settlement but does not create underlying share inventory.`
-          : `${outcomeReason}: ${pos.whyOpenedThesis} Net P&L ${finalPnL.toFixed(2)} (${finalProfitPct}% of premium at risk).`,
+          ? `${outcomeReason}: ${pos.whyOpenedThesis} Intrinsic settlement $ ${intrinsicSettlement.toFixed(2)}; commissions ${commissions.toFixed(2)}; net P&L ${finalPnL.toFixed(2)} (${finalProfitPct}% of premium at risk). The simulator records the economic settlement but does not create underlying share inventory.`
+          : `${outcomeReason}: ${pos.whyOpenedThesis} Commissions ${commissions.toFixed(2)}; net P&L ${finalPnL.toFixed(2)} (${finalProfitPct}% of premium at risk).`,
         session: exitRegime,
       };
 
@@ -686,8 +760,8 @@ export function processOptionsAutonomousCycle(
         realizedPnLPercent: finalProfitPct,
         session: exitRegime,
         reason: isExpired && intrinsicValue > 0
-          ? `${outcomeReason} [${exitRegime}] ${pos.contract}: Intrinsic value $ ${intrinsicValue.toFixed(2)} per share; aggregate intrinsic settlement $ ${intrinsicSettlement.toFixed(2)}. Net expiry P&L $ ${finalPnL.toFixed(2)} (${finalProfitPct}% of premium at risk). Underlying assignment/exercise inventory is not represented by this options-only simulator.`
-          : `${outcomeReason} [${exitRegime}] ${pos.contract}: Net P&L $ ${finalPnL.toFixed(2)} (${finalProfitPct}% of premium at risk).`,
+          ? `${outcomeReason} [${exitRegime}] ${pos.contract}: Intrinsic value $ ${intrinsicValue.toFixed(2)} per share; aggregate intrinsic settlement $ ${intrinsicSettlement.toFixed(2)}. Commissions $ ${commissions.toFixed(2)}. Net expiry P&L $ ${finalPnL.toFixed(2)} (${finalProfitPct}% of premium at risk). Underlying assignment/exercise inventory is not represented by this options-only simulator.`
+          : `${outcomeReason} [${exitRegime}] ${pos.contract}: Commissions $ ${commissions.toFixed(2)}. Net P&L $ ${finalPnL.toFixed(2)} (${finalProfitPct}% of premium at risk).`,
       });
 
       // Ingest into Active Memory
@@ -794,6 +868,7 @@ export function processOptionsAutonomousCycle(
           entryPremiumPerContract: entryPrem,
           currentPremiumPerContract: entryPrem,
           totalPremiumCollected: totalCredit,
+          entryCommissionPerContract: resolveOptionsCommissionPerContract(account.commissionPerContract),
           underlyingPriceAtEntry: item.currentPrice,
           underlyingCurrentPrice: item.currentPrice,
           strikeDistancePercent: twAnalysis.strikeDistancePercent,
@@ -867,8 +942,19 @@ export function manualCloseOptionsPosition(
 
   const multiplier = 100;
   const costToClose = buyBackPremium * target.contractsCount * multiplier;
-  const pnl = target.totalPremiumCollected - costToClose;
-  const pnlPct = ((target.entryPremiumPerContract - buyBackPremium) / target.entryPremiumPerContract) * 100;
+  // A manual close is a round trip: the entry leg and this buy-to-close leg,
+  // both at the rate snapshotted when the position opened.
+  const commissions = optionsLegCommission(
+    target.contractsCount * 2,
+    target.entryCommissionPerContract ?? account.commissionPerContract,
+  );
+  const pnl = Number((target.totalPremiumCollected - costToClose - commissions).toFixed(2));
+  // Percentages must describe the same money as profitDollars: net of
+  // commissions against the premium at risk, exactly as the autonomous exit
+  // path does. A gross premium-capture figure would disagree with the dollars.
+  const pnlPct = Number(
+    ((pnl / Math.max(0.01, target.totalPremiumCollected)) * 100).toFixed(2)
+  );
 
   const now = new Date();
   const dateStr = now.toISOString().slice(0, 10);
@@ -884,7 +970,7 @@ export function manualCloseOptionsPosition(
     premium: buyBackPremium,
     realizedPnL: Number(pnl.toFixed(2)),
     realizedPnLPercent: Number(pnlPct.toFixed(2)),
-    reason: `MANUAL BUY TO CLOSE ${target.contractsCount}x ${target.contract} @ $${buyBackPremium.toFixed(2)}: Banked $${pnl >= 0 ? '+' : ''}$${pnl.toFixed(2)} (${pnlPct.toFixed(1)}%). Reason: ${reason}`,
+    reason: `MANUAL BUY TO CLOSE ${target.contractsCount}x ${target.contract} @ $${buyBackPremium.toFixed(2)}: Banked ${pnl >= 0 ? '+' : '-'}$${Math.abs(pnl).toFixed(2)} after $${commissions.toFixed(2)} commissions (${pnlPct.toFixed(1)}%). Reason: ${reason}`,
   };
 
   const closedRecord: OptionsTradeRecord = {
@@ -900,14 +986,14 @@ export function manualCloseOptionsPosition(
     profitDollars: Number(pnl.toFixed(2)),
     profitPercent: Number(pnlPct.toFixed(1)),
     status: 'Closed',
-    outcomeReason: pnlPct >= 50 ? 'Early Take-Profit' : pnlPct <= 0 ? 'Break Even' : 'Early Take-Profit',
+    outcomeReason: pnlPct <= 0 ? 'Break Even' : 'Early Take-Profit',
     underlyingPriceAtEntry: target.underlyingPriceAtEntry,
     strikeDistancePercent: target.strikeDistancePercent,
     delta: Math.abs(target.delta),
     thetaPerDay: target.dailyTheta,
     tradingWarzPattern: target.tradingWarzPattern as any,
     goldenZoneSupportLevel: target.goldenZoneSupportLevel,
-    whyOpenedThesis: `Manual Exit: ${target.whyOpenedThesis} P&L: $${pnl.toFixed(2)}.`,
+    whyOpenedThesis: `Manual Exit: ${target.whyOpenedThesis} P&L: $${pnl.toFixed(2)} net of $${commissions.toFixed(2)} commissions.`,
   };
 
   const remainingPositions = account.positions.filter((p) => p.id !== positionId);
@@ -943,6 +1029,13 @@ export function loadOptionsPortfolio(): OptionsPortfolioAccount {
           // Legacy localStorage must never re-arm an autonomous options bot.
           if (parsed.isAutoPilotActive !== false) {
             parsed.isAutoPilotActive = false;
+            dirty = true;
+          }
+
+          // Accounts saved before the rate was configurable keep the default.
+          const storedCommission = resolveOptionsCommissionPerContract(parsed.commissionPerContract);
+          if (parsed.commissionPerContract !== storedCommission) {
+            parsed.commissionPerContract = storedCommission;
             dirty = true;
           }
 
@@ -1070,6 +1163,8 @@ export function resetOptionsPortfolio(capital: number = 2000): OptionsPortfolioA
   );
 
   const fresh = initDefaultOptionsPortfolio(capital);
+  // A reset clears the journal, not the broker's fee schedule the user set.
+  fresh.commissionPerContract = resolveOptionsCommissionPerContract(current.commissionPerContract);
   if (realEpisodes.length > 0) {
     fresh.activeMemory = {
       ...fresh.activeMemory,

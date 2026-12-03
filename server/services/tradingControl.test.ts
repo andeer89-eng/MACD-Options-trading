@@ -16,11 +16,11 @@ test('bot order gate permits orders only when explicitly enabled and kill switch
 
 import { getBotOptionCapabilityViolation } from './tradingControl.ts';
 
-test('bot options capability permits only sell-to-open OCC puts', () => {
+test('bot options capability permits long calls/puts and sell-to-open OCC puts while blocking short calls', () => {
   assert.equal(getBotOptionCapabilityViolation({ symbol: 'SPY261218P00570000', side: 'sell' }), null);
-  assert.equal(getBotOptionCapabilityViolation({ symbol: 'SPY261218P00570000', side: 'buy' }), 'UNSUPPORTED_OPTION_STRATEGY');
+  assert.equal(getBotOptionCapabilityViolation({ symbol: 'SPY261218P00570000', side: 'buy' }), null);
+  assert.equal(getBotOptionCapabilityViolation({ symbol: 'SPY261218C00600000', side: 'buy' }), null);
   assert.equal(getBotOptionCapabilityViolation({ symbol: 'SPY261218C00600000', side: 'sell' }), 'UNSUPPORTED_OPTION_STRATEGY');
-  assert.equal(getBotOptionCapabilityViolation({ symbol: 'SPY261218C00600000', side: 'buy' }), 'UNSUPPORTED_OPTION_STRATEGY');
 });
 
 test('bot options capability does not classify ordinary equity symbols as options', () => {

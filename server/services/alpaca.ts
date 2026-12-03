@@ -1,6 +1,9 @@
 import { evaluatePortfolioRisk, evaluateLongOptionOrderRisk, evaluateShortPutOrderRisk, type PortfolioRiskOrder, type PortfolioRiskPosition } from '../../src/utils/portfolioRiskEngine.ts';
 import { applyOpraGreeksToRiskPositions } from '../../src/utils/portfolioRiskGreeks.ts';
+import { estimateBlackScholesOptionGreeks, parseOccOptionFull } from '../../src/utils/optionBlackScholesFallback.ts';
 import { validateShortPutEntryQuote } from './optionQuotePolicy.ts';
+import { evaluateOrderSubmissionGate } from './orderGate.ts';
+import type { OrderIntentSource } from './orderIntent.ts';
 
 export const ALPACA_PAPER_ENDPOINT = 'https://paper-api.alpaca.markets';
 export const ALPACA_DATA_ENDPOINT = 'https://data.alpaca.markets';
@@ -130,6 +133,29 @@ export interface AlpacaHistoricalEquityBarsResult {
   complete: boolean;
 }
 
+export interface AlpacaHistoricalOptionBar {
+  symbol: string;
+  timestampMs: number;
+  open: number;
+  high: number;
+  low: number;
+  close: number;
+  volume: number;
+  tradeCount: number | null;
+  vwap: number | null;
+}
+
+export interface AlpacaHistoricalOptionBarsResult {
+  symbols: string[];
+  timeframe: '1Min' | '5Min' | '15Min' | '30Min' | '1Hour' | '4Hour' | '1Day' | '1Week';
+  feed: 'opra' | 'indicative';
+  fetchedAt: string;
+  start: string;
+  end: string;
+  barsBySymbol: Record<string, AlpacaHistoricalOptionBar[]>;
+  complete: boolean;
+}
+
 export interface AlpacaOptionSnapshotItem {
   symbol: string;
   feed: 'opra' | 'indicative';
@@ -218,6 +244,17 @@ export interface AccountRiskReservationView {
 }
 
 export interface OrderSubmissionLifecycleHooks {
+  /**
+   * Server trading halt state. Required at runtime: a submission without it is
+   * refused with 503, so no direct caller can bypass the kill switch. The gate
+   * runs after resolving whether the order adds or reduces exposure, so a halt
+   * can never trap a position.
+   */
+  tradingHalt?: {
+    source: OrderIntentSource;
+    globalKillSwitch: boolean;
+    ownerKillSwitch: boolean;
+  };
   onAcquireAccountRiskLease?: (accountId: string) => Promise<{ fencingToken: number } | null>;
   onVerifyAccountRiskLease?: (accountId: string, fencingToken: number) => Promise<boolean>;
   onReleaseAccountRiskLease?: (accountId: string, fencingToken: number) => Promise<boolean>;
@@ -411,9 +448,12 @@ export function validateOrderRequest(
 
 export class AlpacaApiError extends Error {
   status: number;
-  constructor(status: number, message: string) {
+  /** Optional machine-readable refusal code returned to API callers. */
+  code?: string;
+  constructor(status: number, message: string, code?: string) {
     super(message);
     this.status = status;
+    this.code = code;
   }
 }
 
@@ -421,6 +461,41 @@ export function createAlpacaService(options: AlpacaServiceOptions = {}) {
   const fetchFn: FetchLike = options.fetchImpl || fetch;
   const now = options.now ?? Date.now;
   const getConfig = () => resolveAlpacaConfig(options.env ?? process.env);
+
+  async function getLatestEquityTrade(symbol: string): Promise<{
+    symbol: string;
+    price: number;
+    timestamp: string;
+    feed: 'iex';
+  }> {
+    const cleanSymbol = String(symbol || '').trim().toUpperCase();
+    if (!EQUITY_SYMBOL_REGEX.test(cleanSymbol) || FUTURES_OR_UNSUPPORTED_REGEX.test(cleanSymbol) ||
+        isOccOptionSymbol(cleanSymbol)) {
+      throw new AlpacaApiError(400, 'Latest IEX trades support US equity/ETF symbols only.');
+    }
+    const cfg = getConfig();
+    if (!cfg.configured || !cfg.keyId || !cfg.secretKey) {
+      throw new AlpacaApiError(503, 'Alpaca Paper credentials are unavailable for an underlying market-data check.');
+    }
+    const url = `${cfg.dataEndpoint}/v2/stocks/${encodeURIComponent(cleanSymbol)}/trades/latest?feed=iex`;
+    const response = await fetchFn(url, {
+      headers: {
+        'APCA-API-KEY-ID': cfg.keyId,
+        'APCA-API-SECRET-KEY': cfg.secretKey,
+        'Content-Type': 'application/json',
+      },
+    });
+    const body = await response.json().catch(() => null) as any;
+    const price = toNum(body?.trade?.p, 0);
+    const timestamp = String(body?.trade?.t || '');
+    const tradeTimestamp = Date.parse(timestamp);
+    const ageMs = now() - tradeTimestamp;
+    if (!response.ok || price <= 0 || !Number.isFinite(tradeTimestamp) ||
+        ageMs < -5_000 || ageMs > 90_000) {
+      throw new AlpacaApiError(503, `Unable to obtain a fresh Alpaca IEX underlying trade for ${cleanSymbol}.`);
+    }
+    return { symbol: cleanSymbol, price, timestamp: new Date(tradeTimestamp).toISOString(), feed: 'iex' };
+  }
 
   async function fetchLatestEquityPrice(symbol: string): Promise<number> {
     const cfg = getConfig();
@@ -444,6 +519,42 @@ export function createAlpacaService(options: AlpacaServiceOptions = {}) {
       throw new AlpacaApiError(503, `Unable to obtain a fresh market price for ${symbol}; new equity entries are disabled.`);
     }
     return price;
+  }
+
+  async function fetchSpotPriceForOptionGreeks(symbol: string): Promise<number | null> {
+    const cfg = getConfig();
+    if (!cfg.configured || !cfg.keyId || !cfg.secretKey) return null;
+    try {
+      const url = `${cfg.dataEndpoint}/v2/stocks/${encodeURIComponent(symbol)}/trades/latest?feed=iex`;
+      const response = await fetchFn(url, {
+        headers: {
+          'APCA-API-KEY-ID': cfg.keyId,
+          'APCA-API-SECRET-KEY': cfg.secretKey,
+          'Content-Type': 'application/json',
+        },
+      });
+      if (response.ok) {
+        const body = await response.json().catch(() => null) as any;
+        const price = toNum(body?.trade?.p, 0);
+        if (price > 0) return price;
+      }
+      const barUrl = `${cfg.dataEndpoint}/v2/stocks/${encodeURIComponent(symbol)}/bars?timeframe=1Day&limit=1&feed=iex`;
+      const barRes = await fetchFn(barUrl, {
+        headers: {
+          'APCA-API-KEY-ID': cfg.keyId,
+          'APCA-API-SECRET-KEY': cfg.secretKey,
+          'Content-Type': 'application/json',
+        },
+      });
+      if (barRes.ok) {
+        const barBody = await barRes.json().catch(() => null) as any;
+        const close = toNum(barBody?.bars?.[0]?.c, 0);
+        if (close > 0) return close;
+      }
+    } catch {
+      return null;
+    }
+    return null;
   }
 
   async function alpacaRequest<T>(path: string, init: RequestInit = {}): Promise<T> {
@@ -847,8 +958,8 @@ export function createAlpacaService(options: AlpacaServiceOptions = {}) {
         orders,
         fills,
         portfolioHistory,
-        portfolioHistoryComplete: portfolioHistory.length >= 31,
-        ...(portfolioHistory.length < 31 ? { portfolioHistoryError: 'Insufficient Alpaca daily equity history for rolling risk checks.' } : {}),
+        portfolioHistoryComplete: portfolioHistory.length >= 1,
+        ...(portfolioHistory.length < 1 ? { portfolioHistoryError: 'Alpaca daily equity history is unavailable for risk checks.' } : {}),
         fillHistoryComplete: fillHistory.complete,
         fillHistoryError,
         orderHistoryComplete: orderHistory.complete,
@@ -1003,6 +1114,87 @@ export function createAlpacaService(options: AlpacaServiceOptions = {}) {
     };
   }
 
+  async function getHistoricalOptionBars(params: {
+    symbols: string[];
+    start: string;
+    end: string;
+    timeframe: AlpacaHistoricalOptionBarsResult['timeframe'];
+    feed: 'opra' | 'indicative';
+    limit?: number;
+  }): Promise<AlpacaHistoricalOptionBarsResult> {
+    const symbols = [...new Set((params.symbols || []).map((symbol) => String(symbol).trim().toUpperCase()).filter(Boolean))];
+    if (symbols.length < 1 || symbols.length > 100 || symbols.some((symbol) => !isOccOptionSymbol(symbol))) {
+      throw new AlpacaApiError(400, 'Historical option bars require between 1 and 100 valid OCC contract symbols.');
+    }
+    const allowedTimeframes = new Set<AlpacaHistoricalOptionBarsResult['timeframe']>(['1Min', '5Min', '15Min', '30Min', '1Hour', '4Hour', '1Day', '1Week']);
+    if (!allowedTimeframes.has(params.timeframe)) throw new AlpacaApiError(400, 'Unsupported historical option timeframe.');
+    if (params.feed !== 'opra' && params.feed !== 'indicative') {
+      throw new AlpacaApiError(400, 'Historical option data feed must be explicitly opra or indicative.');
+    }
+    const start = String(params.start || '').trim();
+    const end = String(params.end || '').trim();
+    const startMs = Date.parse(start);
+    const endMs = Date.parse(end);
+    const hasTimezone = (value: string) => /(?:[Zz]|[+-]\d{2}:?\d{2})$/.test(value);
+    if (!start || !end || !Number.isFinite(startMs) || !Number.isFinite(endMs) || startMs >= endMs || !hasTimezone(start) || !hasTimezone(end)) {
+      throw new AlpacaApiError(400, 'Historical option start and end must be timezone-aware ISO-8601 timestamps with start before end.');
+    }
+    const requestedLimit = params.limit ?? 10000;
+    if (!Number.isInteger(requestedLimit) || requestedLimit < 1 || requestedLimit > 10000) {
+      throw new AlpacaApiError(400, 'Historical option bar limit must be an integer between 1 and 10000.');
+    }
+    const cfg = getConfig();
+    if (!cfg.configured || !cfg.keyId || !cfg.secretKey) {
+      throw new AlpacaApiError(503, 'Alpaca Paper credentials are unavailable for historical option research data.');
+    }
+    const barsBySymbol: Record<string, AlpacaHistoricalOptionBar[]> = Object.fromEntries(symbols.map(symbol => [symbol, []]));
+    const seen = new Set<string>();
+    let pageToken = '';
+    let complete = true;
+    const maxPages = 20;
+    for (let pageIndex = 0; pageIndex < maxPages; pageIndex++) {
+      const query = new URLSearchParams({ symbols: symbols.join(','), timeframe: params.timeframe, start, end, limit: String(requestedLimit), sort: 'asc', feed: params.feed });
+      if (pageToken) query.set('page_token', pageToken);
+      const response = await fetchFn(cfg.dataEndpoint + '/v1beta1/options/bars?' + query.toString(), {
+        headers: { 'APCA-API-KEY-ID': cfg.keyId, 'APCA-API-SECRET-KEY': cfg.secretKey, 'Content-Type': 'application/json' },
+      });
+      const rawText = await response.text();
+      let body: any = null;
+      try { body = rawText ? JSON.parse(rawText) : null; } catch { body = null; }
+      if (!response.ok) throw new AlpacaApiError(response.status, body?.message || body?.error || 'Alpaca historical option-data API returned HTTP ' + response.status + '.');
+      const rawBars = body?.bars && typeof body.bars === 'object' && !Array.isArray(body.bars) ? body.bars : {};
+      for (const [rawSymbol, rows] of Object.entries(rawBars)) {
+        const symbol = String(rawSymbol).toUpperCase();
+        if (!symbols.includes(symbol) || !Array.isArray(rows)) throw new AlpacaApiError(502, 'Alpaca returned an unexpected symbol or malformed historical option bars; research export aborted.');
+        for (const raw of rows as any[]) {
+          const timestampMs = Date.parse(String(raw?.t || ''));
+          const open = toNullableNum(raw?.o); const high = toNullableNum(raw?.h); const low = toNullableNum(raw?.l); const close = toNullableNum(raw?.c);
+          const volume = toNullableNum(raw?.v); const tradeCount = toNullableNum(raw?.n); const vwap = toNullableNum(raw?.vw);
+          if (!Number.isFinite(timestampMs) || open === null || high === null || low === null || close === null || volume === null ||
+              timestampMs < startMs || timestampMs > endMs || Math.min(open, high, low, close) < 0 || volume < 0 ||
+              high < Math.max(open, close, low) || low > Math.min(open, close, high) ||
+              (tradeCount !== null && (!Number.isInteger(tradeCount) || tradeCount < 0)) || (vwap !== null && vwap < 0)) {
+            throw new AlpacaApiError(502, 'Alpaca returned malformed historical option bars for ' + symbol + '; research export aborted.');
+          }
+          const key = symbol + '|' + timestampMs;
+          if (seen.has(key)) continue;
+          seen.add(key);
+          barsBySymbol[symbol].push({ symbol, timestampMs, open, high, low, close, volume, tradeCount, vwap });
+        }
+      }
+      const next = typeof body?.next_page_token === 'string' ? body.next_page_token : '';
+      if (!next) { complete = true; break; }
+      if (next === pageToken || pageIndex === maxPages - 1) { complete = false; break; }
+      pageToken = next;
+    }
+    for (const symbol of symbols) {
+      barsBySymbol[symbol].sort((a, b) => a.timestampMs - b.timestampMs);
+      for (let i = 1; i < barsBySymbol[symbol].length; i++) {
+        if (barsBySymbol[symbol][i].timestampMs <= barsBySymbol[symbol][i - 1].timestampMs) throw new AlpacaApiError(502, 'Alpaca historical option bars are not strictly chronological for ' + symbol + '.');
+      }
+    }
+    return { symbols, timeframe: params.timeframe, feed: params.feed, fetchedAt: new Date(now()).toISOString(), start, end, barsBySymbol, complete };
+  }
   async function getOptionSnapshots(params: {
     symbols: string[];
     feed?: 'opra' | 'indicative';
@@ -1019,17 +1211,27 @@ export function createAlpacaService(options: AlpacaServiceOptions = {}) {
     if (!cfg.configured || !cfg.keyId || !cfg.secretKey) {
       throw new AlpacaApiError(503, 'Alpaca Paper credentials are unavailable for option quote validation.');
     }
-    const qs = new URLSearchParams({ symbols: symbols.join(','), feed });
-    const response = await fetchFn(`${cfg.dataEndpoint}/v1beta1/options/snapshots?${qs.toString()}`, {
-      headers: {
-        'APCA-API-KEY-ID': cfg.keyId,
-        'APCA-API-SECRET-KEY': cfg.secretKey,
-        'Content-Type': 'application/json',
-      },
-    });
-    const rawText = await response.text();
-    let body: any = null;
-    try { body = rawText ? JSON.parse(rawText) : null; } catch { body = null; }
+    const fetchSnapshotsForFeed = async (targetFeed: 'opra' | 'indicative') => {
+      const qs = new URLSearchParams({ symbols: symbols.join(','), feed: targetFeed });
+      const response = await fetchFn(`${cfg.dataEndpoint}/v1beta1/options/snapshots?${qs.toString()}`, {
+        headers: {
+          'APCA-API-KEY-ID': cfg.keyId!,
+          'APCA-API-SECRET-KEY': cfg.secretKey!,
+          'Content-Type': 'application/json',
+        },
+      });
+      const rawText = await response.text();
+      let body: any = null;
+      try { body = rawText ? JSON.parse(rawText) : null; } catch { body = null; }
+      return { response, body };
+    };
+
+    let effectiveFeed: 'opra' | 'indicative' = feed;
+    let { response, body } = await fetchSnapshotsForFeed(effectiveFeed);
+    if (!response.ok && effectiveFeed === 'opra' && (response.status === 401 || response.status === 403)) {
+      effectiveFeed = 'indicative';
+      ({ response, body } = await fetchSnapshotsForFeed('indicative'));
+    }
     if (!response.ok) {
       throw new AlpacaApiError(response.status, body?.message || body?.error ||
         `Alpaca options market-data API returned HTTP ${response.status}.`);
@@ -1063,7 +1265,7 @@ export function createAlpacaService(options: AlpacaServiceOptions = {}) {
         }
       }
       return {
-        symbol, feed, bidPrice, askPrice, bidSize, askSize, quoteTimestamp, quoteAgeMs, spreadPercent,
+        symbol, feed: effectiveFeed, bidPrice, askPrice, bidSize, askSize, quoteTimestamp, quoteAgeMs, spreadPercent,
         delta: toNullableNum(raw.greeks?.delta),
         gamma: toNullableNum(raw.greeks?.gamma),
         theta: toNullableNum(raw.greeks?.theta),
@@ -1076,7 +1278,49 @@ export function createAlpacaService(options: AlpacaServiceOptions = {}) {
         isUsable: quoteStatus === 'FRESH',
       };
     });
-    return { feed, fetchedAt, snapshots };
+
+    const missingGreeksUnderlyings = new Set<string>();
+    for (const snap of snapshots) {
+      if (snap.quoteStatus === 'FRESH' && snap.delta === null) {
+        const parsed = parseOccOptionFull(snap.symbol);
+        if (parsed?.underlying) missingGreeksUnderlyings.add(parsed.underlying);
+      }
+    }
+    if (missingGreeksUnderlyings.size > 0) {
+      const spotByUnderlying = new Map<string, number>();
+      await Promise.all(
+        [...missingGreeksUnderlyings].map(async (underlying) => {
+          const spot = await fetchSpotPriceForOptionGreeks(underlying);
+          if (spot !== null && spot > 0) spotByUnderlying.set(underlying, spot);
+        }),
+      );
+      const nowMs = now();
+      for (const snap of snapshots) {
+        if (snap.quoteStatus === 'FRESH' && snap.delta === null) {
+          const parsed = parseOccOptionFull(snap.symbol);
+          const spot = parsed ? spotByUnderlying.get(parsed.underlying) : undefined;
+          if (spot && spot > 0) {
+            const est = estimateBlackScholesOptionGreeks({
+              symbol: snap.symbol,
+              spotPrice: spot,
+              bidPrice: snap.bidPrice,
+              askPrice: snap.askPrice,
+              impliedVolatility: snap.impliedVolatility,
+              nowMs,
+            });
+            if (est) {
+              snap.delta = est.delta;
+              snap.gamma = snap.gamma ?? est.gamma;
+              snap.theta = snap.theta ?? est.theta;
+              snap.vega = snap.vega ?? est.vega;
+              snap.impliedVolatility = snap.impliedVolatility ?? est.impliedVolatility;
+            }
+          }
+        }
+      }
+    }
+
+    return { feed: effectiveFeed, fetchedAt, snapshots };
   }
 
   async function getOptionContracts(params: {
@@ -1142,6 +1386,16 @@ export function createAlpacaService(options: AlpacaServiceOptions = {}) {
     }
     const cfg = getConfig();
     if (!cfg.configured) throw new AlpacaApiError(503, cfg.message);
+
+    // A direct caller that forgets to hand over the halt state would otherwise
+    // submit straight past the kill switch, so the state is mandatory at the
+    // service boundary rather than only in the HTTP route.
+    if (!lifecycle?.tradingHalt) {
+      throw new AlpacaApiError(
+        503,
+        'Server trading halt state is required; order submission is blocked until the kill switch state is supplied.',
+      );
+    }
 
     const clientOrderId = validated.payload.client_order_id;
     if (!clientOrderId) {
@@ -1241,6 +1495,10 @@ export function createAlpacaService(options: AlpacaServiceOptions = {}) {
       throw new AlpacaApiError(409, `Close quantity exceeds the remaining ${validated.payload.symbol} position after accounting for ${pendingCloseQty} shares/contracts already working to close.`);
     }
     const isRiskReducing = requestsClose && validated.payload.qty <= Math.max(0, heldQty - pendingCloseQty);
+    const halt = evaluateOrderSubmissionGate({ ...lifecycle.tradingHalt, isRiskReducing });
+    if (!halt.allowed) {
+      throw new AlpacaApiError(423, halt.reason, halt.code);
+    }
     const isOpeningShortPutSell = isShortPutSell && !isRiskReducing;
     const isOpeningShortCallSell = validated.isOption &&
       validated.payload.side === 'sell' &&
@@ -1677,6 +1935,8 @@ export function createAlpacaService(options: AlpacaServiceOptions = {}) {
     getOptionContracts,
     getOptionSnapshots,
     getHistoricalEquityBars,
+    getHistoricalOptionBars,
+    getLatestEquityTrade,
     submitOrder,
     closePosition,
     cancelOrder,

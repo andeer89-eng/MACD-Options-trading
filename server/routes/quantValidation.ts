@@ -2,6 +2,11 @@ import { Router, type Request, type Response } from 'express';
 import type { AlpacaOrderItem } from '../services/alpaca.ts';
 import type { MarketDataService } from '../services/marketData.ts';
 import type { OpraSnapshotStore } from '../services/opraSnapshotRecorder.ts';
+import {
+  buildOpraIvHistoryReport,
+  type OpraIvDeltaBucket,
+  type OpraIvDteBucket,
+} from '../services/opraIvHistory.ts';
 import { auditOpraSnapshotHistory } from '../services/opraDataQualityAudit.ts';
 import {
   buildHistoricalStockCounterfactualBenchmark,
@@ -23,7 +28,7 @@ import {
 import { runCrossBotPortfolioStressSuite } from '../../src/utils/crossBotStressSuite.ts';
 import type { PortfolioRiskPosition } from '../../src/utils/portfolioRiskEngine.ts';
 import type { Candle } from '../../src/utils/trullasStrategy.ts';
-import { FirebaseAuthUnavailableError } from '../services/firebaseAuth.ts';
+import { extractFirebaseIdToken, FirebaseAuthUnavailableError } from '../services/firebaseAuth.ts';
 import { buildCommitteeStockCounterfactualOutcome } from '../services/committeeReviewCounterfactualOutcome.ts';
 import {
   CommitteeReviewJournalError,
@@ -41,6 +46,14 @@ export interface QuantValidationRouterOptions {
       orders?: AlpacaOrderItem[];
       error?: string;
     }>;
+    getHistoricalOptionBars?: (params: {
+      symbols: string[];
+      start: string;
+      end: string;
+      timeframe: '1Min' | '5Min' | '15Min' | '30Min' | '1Hour' | '4Hour' | '1Day' | '1Week';
+      feed: 'opra' | 'indicative';
+      limit?: number;
+    }) => Promise<any>;
   };
   committeeReviewJournal?: Pick<CommitteeReviewJournal, 'getCommitteeReviews'> &
     Partial<Pick<CommitteeReviewJournal,
@@ -84,6 +97,153 @@ export function createQuantValidationRouter(options: QuantValidationRouterOption
   let latestParityReport: StrategyParityAuditReport | null = null;
   let latestAblationReport: CommitteeAblationReport | null = null;
   let latestShortfallReport: ImplementationShortfallReport | null = null;
+
+  router.get('/api/research/options/historical-bars', async (req: Request, res: Response) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('Vary', 'Authorization');
+    if (!options.verifyToken) {
+      res.status(503).json({ error: 'Firebase authentication is not configured.' });
+      return;
+    }
+    const { token } = extractFirebaseIdToken(req);
+    if (!token) {
+      res.status(401).json({ error: 'Firebase authentication required.' });
+      return;
+    }
+    try {
+      const identity = await options.verifyToken(token);
+      if (!identity?.uid || !/^[A-Za-z0-9_-]{1,128}$/.test(identity.uid)) {
+        res.status(403).json({ error: 'Authenticated account is not eligible for options research data.' });
+        return;
+      }
+    } catch (error) {
+      if (error instanceof FirebaseAuthUnavailableError) {
+        res.status(503).json({ error: 'Authentication service temporarily unavailable.' });
+      } else {
+        res.status(401).json({ error: 'Invalid or expired Firebase ID token.' });
+      }
+      return;
+    }
+    if (!options.alpaca.getConfig().configured || typeof options.alpaca.getHistoricalOptionBars !== 'function') {
+      res.status(503).json({ error: 'Alpaca Paper historical options data is not configured.' });
+      return;
+    }
+    const symbolsRaw = typeof req.query.symbols === 'string' ? req.query.symbols : '';
+    const symbols = [...new Set(symbolsRaw.split(',').map(value => value.trim().toUpperCase()).filter(Boolean))];
+    if (symbols.length < 1 || symbols.length > 10 || symbols.some(symbol => !/^[A-Z]{1,6}\d{6}[CP]\d{8}$/.test(symbol))) {
+      res.status(400).json({ error: 'Provide 1-10 comma-separated OCC option symbols.', code: 'INVALID_OPTION_SYMBOLS' });
+      return;
+    }
+    const start = typeof req.query.start === 'string' ? req.query.start : '';
+    const end = typeof req.query.end === 'string' ? req.query.end : '';
+    const timeframe = typeof req.query.timeframe === 'string' ? req.query.timeframe : '';
+    const feed = typeof req.query.feed === 'string' ? req.query.feed : '';
+    const allowedTimeframes = new Set(['1Min', '5Min', '15Min', '30Min', '1Hour', '4Hour', '1Day', '1Week']);
+    if (!start || !end || !allowedTimeframes.has(timeframe) || (feed !== 'opra' && feed !== 'indicative')) {
+      res.status(400).json({ error: 'start, end, supported timeframe, and explicit feed=opra|indicative are required.' });
+      return;
+    }
+    const limit = req.query.limit === undefined ? 10000 : Number(req.query.limit);
+    if (!Number.isInteger(limit) || limit < 1 || limit > 10000) {
+      res.status(400).json({ error: 'limit must be an integer between 1 and 10000.' });
+      return;
+    }
+    try {
+      const result = await options.alpaca.getHistoricalOptionBars({
+        symbols,
+        start,
+        end,
+        timeframe: timeframe as '1Min' | '5Min' | '15Min' | '30Min' | '1Hour' | '4Hour' | '1Day' | '1Week',
+        feed,
+        limit,
+      });
+      res.status(200).json({
+        ...result,
+        provider: 'ALPACA_HISTORICAL_OPTIONS',
+        readOnly: true,
+        executionEligible: false,
+        note: feed === 'indicative'
+          ? 'Indicative historical options data is not OPRA NBBO; it may be used for exploratory backtests with feed provenance retained.'
+          : 'OPRA historical data is consolidated BBO; verify entitlement and coverage before treating the dataset as complete.',
+      });
+    } catch (error) {
+      const status = typeof (error as any)?.status === 'number' ? (error as any).status : 502;
+      res.status(status).json({ error: error instanceof Error ? error.message : 'Historical options request failed.' });
+    }
+  });
+
+  router.get('/api/research/options/iv-history', async (req: Request, res: Response) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('Vary', 'Authorization');
+    if (!options.verifyToken) {
+      res.status(503).json({ error: 'Firebase authentication is not configured.' });
+      return;
+    }
+    const { token } = extractFirebaseIdToken(req);
+    if (!token) {
+      res.status(401).json({ error: 'Firebase authentication required.' });
+      return;
+    }
+    try {
+      const identity = await options.verifyToken(token);
+      if (!identity?.uid || !/^[A-Za-z0-9_-]{1,128}$/.test(identity.uid)) {
+        res.status(403).json({ error: 'Authenticated account is not eligible for Options IV history.' });
+        return;
+      }
+    } catch (error) {
+      if (error instanceof FirebaseAuthUnavailableError) {
+        res.status(503).json({ error: 'Authentication service temporarily unavailable.' });
+      } else {
+        res.status(401).json({ error: 'Invalid or expired Firebase ID token.' });
+      }
+      return;
+    }
+
+    const underlying = typeof req.query.underlying === 'string'
+      ? req.query.underlying.trim().toUpperCase()
+      : '';
+    const optionType = typeof req.query.optionType === 'string'
+      ? req.query.optionType.toUpperCase()
+      : '';
+    const dteBucket = typeof req.query.dteBucket === 'string' ? req.query.dteBucket : '';
+    const deltaBucket = typeof req.query.deltaBucket === 'string' ? req.query.deltaBucket : '';
+    const dteBuckets = new Set(['7-30', '31-60', '61-90', '91-180', '181-365']);
+    const deltaBuckets = new Set(['10-25', '25-40', '40-60', '60-75', '75-100']);
+    if (!/^[A-Z][A-Z0-9.\\-]{0,9}$/.test(underlying) ||
+        (optionType !== 'CALL' && optionType !== 'PUT') ||
+        !dteBuckets.has(dteBucket) || !deltaBuckets.has(deltaBucket)) {
+      res.status(400).json({
+        error: 'Provide underlying, optionType=CALL|PUT, dteBucket and deltaBucket from the supported buckets.',
+        code: 'INVALID_IV_SURFACE_QUERY',
+      });
+      return;
+    }
+    const lookbackCalendarDays = req.query.lookbackCalendarDays === undefined
+      ? 365
+      : Number(req.query.lookbackCalendarDays);
+    if (!Number.isInteger(lookbackCalendarDays) || lookbackCalendarDays < 30 || lookbackCalendarDays > 730) {
+      res.status(400).json({ error: 'lookbackCalendarDays must be an integer between 30 and 730.' });
+      return;
+    }
+
+    try {
+      const records = await options.opraSnapshotStore.listRecords(1000);
+      const report = buildOpraIvHistoryReport({
+        records,
+        underlying,
+        optionType: optionType as 'CALL' | 'PUT',
+        dteBucket: dteBucket as OpraIvDteBucket,
+        deltaBucket: deltaBucket as OpraIvDeltaBucket,
+        asOfMs: now(),
+        lookbackCalendarDays,
+      });
+      res.status(200).json({ ...report, readOnly: true });
+    } catch (error) {
+      res.status(500).json({
+        error: error instanceof Error ? error.message : 'Unable to build historical OPRA IV report.',
+      });
+    }
+  });
 
   router.get('/api/research/quant-validation/summary', async (_req: Request, res: Response) => {
     res.setHeader('Cache-Control', 'no-store');
@@ -228,15 +388,14 @@ export function createQuantValidationRouter(options: QuantValidationRouterOption
         return;
       }
 
-      const authorization = req.header('authorization') || '';
-      const match = /^Bearer\s+([^\s]+)$/i.exec(authorization);
-      if (!match) {
+      const { token } = extractFirebaseIdToken(req);
+      if (!token) {
         res.status(401).json({ error: 'Firebase authentication required.' });
         return;
       }
       let uid: string;
       try {
-        uid = (await options.verifyToken(match[1])).uid;
+        uid = (await options.verifyToken(token)).uid;
       } catch (error) {
         if (error instanceof FirebaseAuthUnavailableError) {
           res.status(503).json({ error: 'Authentication service temporarily unavailable.' });
@@ -401,9 +560,8 @@ export function createQuantValidationRouter(options: QuantValidationRouterOption
         return;
       }
 
-      const authorization = req.header('authorization') || '';
-      const match = /^Bearer\s+([^\s]+)$/i.exec(authorization);
-      if (!match) {
+      const { token } = extractFirebaseIdToken(req);
+      if (!token) {
         res.status(401).json({ error: 'Firebase authentication required.' });
         return;
       }
@@ -413,7 +571,7 @@ export function createQuantValidationRouter(options: QuantValidationRouterOption
       }
       let uid: string;
       try {
-        uid = (await options.verifyToken(match[1])).uid;
+        uid = (await options.verifyToken(token)).uid;
       } catch (error) {
         if (error instanceof FirebaseAuthUnavailableError) {
           res.status(503).json({ error: 'Authentication service temporarily unavailable.' });
@@ -552,15 +710,14 @@ export function createQuantValidationRouter(options: QuantValidationRouterOption
         res.status(503).json({ error: 'Committee counterfactual outcome listing is not configured.' });
         return;
       }
-      const authorization = req.header('authorization') || '';
-      const match = /^Bearer\s+([^\s]+)$/i.exec(authorization);
-      if (!match) {
+      const { token } = extractFirebaseIdToken(req);
+      if (!token) {
         res.status(401).json({ error: 'Firebase authentication required.' });
         return;
       }
       let uid: string;
       try {
-        uid = (await options.verifyToken(match[1])).uid;
+        uid = (await options.verifyToken(token)).uid;
       } catch (error) {
         if (error instanceof FirebaseAuthUnavailableError) {
           res.status(503).json({ error: 'Authentication service temporarily unavailable.' });

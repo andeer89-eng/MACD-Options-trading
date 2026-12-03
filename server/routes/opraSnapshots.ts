@@ -25,9 +25,16 @@ export interface OpraSnapshotsRouterOptions {
       symbols: string[];
       feed?: 'opra' | 'indicative';
     }) => Promise<{ feed: 'opra' | 'indicative'; fetchedAt: string; snapshots: any[] }>;
+    getLatestEquityTrade: (symbol: string) => Promise<{
+      symbol: string;
+      price: number;
+      timestamp: string;
+      feed: 'iex';
+    }>;
   };
   marketData: MarketDataService;
   store: OpraSnapshotStore;
+  worker?: { getStatus: () => Record<string, unknown> };
   now?: () => number;
 }
 
@@ -43,6 +50,31 @@ function extractOpraEntitlementReason(err: unknown): string | null {
   return null;
 }
 
+export function createAlpacaIexUnderlyingSpotProvider(
+  alpaca: OpraSnapshotsRouterOptions['alpaca'],
+  now: () => number = Date.now,
+) {
+  return async (symbol: string) => {
+    // Use the same authenticated IEX trade stream as the execution risk gate.
+    // A previous daily close is not a current underlying spot for an OPRA
+    // snapshot and can misstate moneyness, Greeks and calibration eligibility.
+    const trade = await alpaca.getLatestEquityTrade(symbol);
+    const price = Number(trade.price);
+    const timestamp = Date.parse(String(trade.timestamp || ''));
+    const ageMs = now() - timestamp;
+    if (trade.feed !== 'iex' || !Number.isFinite(price) || price <= 0 ||
+        !Number.isFinite(timestamp) || ageMs < -5_000 || ageMs > 90_000) {
+      throw new Error(`Alpaca IEX underlying trade is missing, invalid or stale for ${symbol}.`);
+    }
+    return {
+      symbol: String(trade.symbol || symbol).trim().toUpperCase(),
+      price,
+      source: 'ALPACA_IEX_LATEST_TRADE',
+      timestamp: new Date(timestamp).toISOString(),
+    };
+  };
+}
+
 export function createOpraSnapshotsRouter(options: OpraSnapshotsRouterOptions): Router {
   const router = Router();
   const now = options.now ?? Date.now;
@@ -52,20 +84,7 @@ export function createOpraSnapshotsRouter(options: OpraSnapshotsRouterOptions): 
     now,
     getOptionContracts: (params) => options.alpaca.getOptionContracts(params),
     getOptionSnapshots: (params) => options.alpaca.getOptionSnapshots(params),
-    getUnderlyingSpot: async (symbol) => {
-      const candles = await options.marketData.fetchYahooData(symbol, '1d', '1mo', 5);
-      const latest = candles[candles.length - 1];
-      const price = Number(latest?.close);
-      if (!Number.isFinite(price) || price <= 0) {
-        throw new Error(`Unable to determine spot price for ${symbol}.`);
-      }
-      return {
-        symbol,
-        price,
-        source: 'YAHOO_FINANCE_1D_CLOSE',
-        timestamp: new Date(Number(latest.timestamp) || now()).toISOString(),
-      };
-    },
+    getUnderlyingSpot: createAlpacaIexUnderlyingSpotProvider(options.alpaca, now),
   });
 
   router.get('/api/research/opra-snapshots', async (req: Request, res: Response) => {
@@ -78,6 +97,7 @@ export function createOpraSnapshotsRouter(options: OpraSnapshotsRouterOptions): 
         schemaVersion: '1.0.0',
         defaultUniverse: [...DEFAULT_OPRA_UNIVERSE_15],
         count: records.length,
+        workerStatus: options.worker?.getStatus() ?? null,
         records: records.map((record) => ({
           recordId: record.recordId,
           nyDate: record.nyDate,

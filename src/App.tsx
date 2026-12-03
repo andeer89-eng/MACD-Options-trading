@@ -313,7 +313,7 @@ export default function App() {
 
     try {
       const uniqueTickers = deduplicateSymbols(tickersToScan);
-      const BATCH_SIZE = 120;
+      const BATCH_SIZE = 550;
       const mergedBySymbol = new Map<string, any>();
       const collectedResults: any[] = [];
 
@@ -442,13 +442,13 @@ export default function App() {
     runScan();
   }, []);
 
-  // 24/7 Background Auto-Scan Interval (every 45 seconds when page visible)
+  // 24/7 Background Auto-Scan Interval (every 120 seconds when page visible)
   useEffect(() => {
     if (!isAutoScanning) return;
     const intervalId = setInterval(() => {
       if (typeof document !== 'undefined' && document.hidden) return;
       runScan(watchlist, timeframe);
-    }, 45000);
+    }, 120000);
     return () => clearInterval(intervalId);
   }, [isAutoScanning, watchlist, timeframe]);
 

@@ -177,6 +177,77 @@ describe('Alpaca historical equity research data', () => {
   });
 });
 
+describe('Alpaca historical option bars', () => {
+  const env = {
+    APCA_API_KEY_ID: 'PKTEST_PAPER_KEY',
+    APCA_API_SECRET_KEY: 'TEST_PAPER_SECRET',
+    APCA_API_BASE_URL: 'https://paper-api.alpaca.markets',
+  };
+  const params = {
+    symbols: ['AAPL261218C00200000', 'AAPL261218P00190000'],
+    start: '2026-11-01T00:00:00Z',
+    end: '2026-11-30T23:59:59Z',
+    timeframe: '1Day' as const,
+    feed: 'indicative' as const,
+    limit: 1000,
+  };
+
+  it('fetches explicitly selected indicative historical bars and follows global page tokens', async () => {
+    const requested: string[] = [];
+    const service = createAlpacaService({
+      env,
+      now: () => Date.parse('2026-12-02T20:00:00Z'),
+      fetchImpl: async (input) => {
+        const url = new URL(String(input));
+        requested.push(url.searchParams.get('page_token') || '');
+        assert.equal(url.pathname, '/v1beta1/options/bars');
+        assert.equal(url.searchParams.get('symbols'), params.symbols.join(','));
+        assert.equal(url.searchParams.get('timeframe'), '1Day');
+        assert.equal(url.searchParams.get('feed'), 'indicative');
+        assert.equal(url.searchParams.get('sort'), 'asc');
+        const first = !url.searchParams.has('page_token');
+        const symbol = first ? params.symbols[0] : params.symbols[1];
+        return new Response(JSON.stringify({
+          bars: {
+            [symbol]: [{
+              t: first ? '2026-11-02T05:00:00Z' : '2026-11-03T05:00:00Z',
+              o: 2.1, h: 2.4, l: 2.0, c: 2.3, v: 120, n: 9, vw: 2.2,
+            }],
+          },
+          next_page_token: first ? 'next-page' : null,
+        }), { status: 200 });
+      },
+    });
+
+    const result = await service.getHistoricalOptionBars(params);
+    assert.deepEqual(requested, ['', 'next-page']);
+    assert.equal(result.complete, true);
+    assert.equal(result.feed, 'indicative');
+    assert.equal(result.barsBySymbol[params.symbols[0]][0].close, 2.3);
+    assert.equal(result.barsBySymbol[params.symbols[1]][0].tradeCount, 9);
+    assert.equal(result.barsBySymbol[params.symbols[0]][0].vwap, 2.2);
+    assert.equal(result.barsBySymbol[params.symbols[1]].length, 1);
+  });
+
+  it('fails closed for malformed bars, unsupported contracts and implicit feed selection', async () => {
+    const service = createAlpacaService({ env, fetchImpl: async () => new Response(JSON.stringify({
+      bars: { [params.symbols[0]]: [{ t: '2026-11-02T05:00:00Z', o: 2, h: 1, l: 1, c: 2, v: 1 }] },
+      next_page_token: null,
+    }), { status: 200 }) });
+    await assert.rejects(service.getHistoricalOptionBars({ ...params, feed: undefined as any }), /explicitly opra or indicative/);
+    await assert.rejects(service.getHistoricalOptionBars({ ...params, symbols: ['AAPL'] }), /valid OCC contract symbols/);
+    await assert.rejects(service.getHistoricalOptionBars(params), /malformed historical option bars/);
+  });
+
+  it('preserves OPRA entitlement errors rather than silently switching to indicative', async () => {
+    const service = createAlpacaService({
+      env,
+      fetchImpl: async () => new Response(JSON.stringify({ message: 'OPRA subscription required' }), { status: 403 }),
+    });
+    await assert.rejects(service.getHistoricalOptionBars({ ...params, feed: 'opra' }), /OPRA subscription required/);
+  });
+});
+
 describe('Authenticated Hikyuu parity research route', () => {
   it('re-fetches the exact Alpaca source dataset and rejects changed data', async () => {
     const bars: Array<{
@@ -525,6 +596,16 @@ describe('Alpaca Paper Trading Enforcement & Proxy Routes', () => {
       assert.equal(ovJson.account, null);
       assert.deepEqual(ovJson.equityPositions, []);
       assert.deepEqual(ovJson.optionPositions, []);
+
+      const customHeaderRes = await fetch(`${baseUrl}/api/alpaca/overview`, {
+        headers: { 'X-Firebase-Id-Token': validToken },
+      });
+      assert.equal(customHeaderRes.status, 200);
+
+      const badCustomHeaderRes = await fetch(`${baseUrl}/api/alpaca/overview`, {
+        headers: { 'X-Firebase-Id-Token': `${tokenHeader}.${tokenClaims}.${tamperedSignature}` },
+      });
+      assert.equal(badCustomHeaderRes.status, 401);
 
       const releaseGateRes = await fetch(`${baseUrl}/api/alpaca/paper-release-gate`, {
         headers: firebaseAuthHeaders(),
@@ -1757,6 +1838,35 @@ describe('Alpaca Paper Trading Enforcement & Proxy Routes', () => {
       });
       assert.equal(blocked.status, 423);
       assert.equal(submittedOrders.has('blocked-by-kill-switch'), false);
+
+      const blockedManual = await fetch(`${baseUrl}/api/alpaca/orders`, {
+        method: 'POST',
+        headers: { ...firebaseAuthHeaders(), 'Content-Type': 'application/json' },
+        body: JSON.stringify({ symbol: 'AAPL', side: 'buy', qty: 1, type: 'market', time_in_force: 'day', client_order_id: 'blocked-by-kill-switch-manual' }),
+      });
+      assert.equal(blockedManual.status, 423, 'the kill switch must halt manual orders too');
+      assert.equal((await blockedManual.json() as any).code, 'KILL_SWITCH');
+      assert.equal(submittedOrders.has('blocked-by-kill-switch-manual'), false);
+
+      const reducingWhileHalted = await fetch(`${baseUrl}/api/alpaca/orders`, {
+        method: 'POST',
+        headers: { ...firebaseAuthHeaders(), 'Content-Type': 'application/json' },
+        body: JSON.stringify({ symbol: 'NVDA', side: 'sell', qty: 1, type: 'market', time_in_force: 'day', client_order_id: 'reducing-while-killed' }),
+      });
+      assert.equal(
+        reducingWhileHalted.status,
+        200,
+        'an order that only reduces exposure must survive the kill switch',
+      );
+
+      // Clear the halt so later manual-order tests exercise the normal path.
+      const reset = await fetch(`${baseUrl}/api/alpaca/trading-control`, {
+        method: 'PUT',
+        headers: { ...firebaseAuthHeaders(), 'Content-Type': 'application/json' },
+        body: JSON.stringify({ stockBotEnabled: false, optionBotEnabled: false, killSwitchEnabled: false, expectedVersion: 2 }),
+      });
+      assert.equal(reset.status, 200);
+      assert.equal((await reset.json() as any).state.killSwitchEnabled, false);
     });
 
     it('GET /api/alpaca/overview splits equity vs option positions and passes Paper auth headers', async () => {
@@ -2051,5 +2161,65 @@ describe('Alpaca broker order history snapshot', () => {
     assert.equal(calls, 20);
     assert.equal(snapshot.orders.length, 10000);
     assert.equal(snapshot.complete, false);
+  });
+});
+
+
+describe('Alpaca Paper IEX latest equity trade', () => {
+  const env = {
+    APCA_API_KEY_ID: 'PKTEST_PAPER_KEY',
+    APCA_API_SECRET_KEY: 'TEST_PAPER_SECRET',
+    APCA_API_BASE_URL: 'https://paper-api.alpaca.markets',
+  };
+
+  it('fetches an authenticated IEX latest trade and returns its source timestamp', async () => {
+    const nowMs = Date.parse('2026-12-02T20:00:00.000Z');
+    let requestUrl = '';
+    let requestHeaders: HeadersInit | undefined;
+    const service = createAlpacaService({
+      env,
+      now: () => nowMs,
+      fetchImpl: async (input, init) => {
+        requestUrl = String(input);
+        requestHeaders = init?.headers;
+        return new Response(JSON.stringify({
+          trade: { p: 202.35, t: new Date(nowMs - 30_000).toISOString() },
+        }), { status: 200 });
+      },
+    });
+    const result = await service.getLatestEquityTrade('aapl');
+    assert.equal(requestUrl, 'https://data.alpaca.markets/v2/stocks/AAPL/trades/latest?feed=iex');
+    assert.equal(new Headers(requestHeaders).get('APCA-API-KEY-ID'), 'PKTEST_PAPER_KEY');
+    assert.equal(new Headers(requestHeaders).get('APCA-API-SECRET-KEY'), 'TEST_PAPER_SECRET');
+    assert.deepEqual(result, {
+      symbol: 'AAPL',
+      price: 202.35,
+      timestamp: new Date(nowMs - 30_000).toISOString(),
+      feed: 'iex',
+    });
+  });
+
+  it('fails closed for stale, future and non-equity market-data requests', async () => {
+    const nowMs = Date.parse('2026-12-02T20:00:00.000Z');
+    for (const trade of [
+      { p: 202, t: new Date(nowMs - 91_000).toISOString() },
+      { p: 202, t: new Date(nowMs + 6_000).toISOString() },
+    ]) {
+      const service = createAlpacaService({
+        env,
+        now: () => nowMs,
+        fetchImpl: async () => new Response(JSON.stringify({ trade }), { status: 200 }),
+      });
+      await assert.rejects(service.getLatestEquityTrade('AAPL'), /fresh Alpaca IEX underlying trade/);
+    }
+
+    const invalidSymbolService = createAlpacaService({
+      env,
+      fetchImpl: async () => { throw new Error('Network must not be called for an option contract.'); },
+    });
+    await assert.rejects(
+      invalidSymbolService.getLatestEquityTrade('AAPL261218C00200000'),
+      /US equity\/ETF symbols only/,
+    );
   });
 });

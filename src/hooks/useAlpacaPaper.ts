@@ -10,6 +10,7 @@ import {
 } from '../utils/tradeJournal';
 import { auth } from '../lib/firebase';
 import { fetchJsonSafe } from '../utils/safeFetchJson';
+import { buildFirebaseAuthHeaders } from '../utils/firebaseAuthHeaders';
 import { recordAuditEventToLedger, computeConfigDigest } from '../utils/auditLedger';
 import { loadSettings } from '../utils/masterPlanCore';
 import type { MarketHealthReport } from '../utils/marketHealthEngine';
@@ -29,7 +30,7 @@ async function getAlpacaAuthorizationHeaders(): Promise<Record<string, string>> 
   if (!user) {
     throw new Error('Sign in with an authorized account to access Alpaca Paper.');
   }
-  return { Authorization: `Bearer ${await user.getIdToken()}` };
+  return buildFirebaseAuthHeaders(await user.getIdToken());
 }
 
 export interface AlpacaOptionContractDTO {

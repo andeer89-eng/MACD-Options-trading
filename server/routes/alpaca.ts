@@ -17,6 +17,7 @@ import { replayStockShadowRun } from '../services/stockBotShadowReplay.ts';
 import { buildBotDecisionCaptureInputs } from '../services/botDecisionCapture.ts';
 import { buildOperationalIncidentSummary } from '../services/operationalIncidentSummary.ts';
 import { evaluatePaperProductionReleaseGate } from '../services/paperProductionReleaseGate.ts';
+import { evaluatePaperRuntimeStatus } from '../services/paperRuntimeStatus.ts';
 import { evaluatePortfolioRisk } from '../../src/utils/portfolioRiskEngine.ts';
 import { compareHikyuuIndicators } from '../services/hikyuuIndicatorParity.ts';
 import type { createFirestorePredictionJournal } from '../services/predictionJournalFirestore.ts';
@@ -32,6 +33,7 @@ function handleAlpacaError(res: Response, err: unknown) {
   if (err instanceof AlpacaApiError) {
     return res.status(err.status).json({
       error: err.message,
+      ...(err.code ? { code: err.code } : {}),
       mode: 'PAPER',
     });
   }
@@ -786,6 +788,49 @@ export function createAlpacaRouter(
     }
   });
 
+  router.get('/api/alpaca/paper-runtime', async (req: Request, res: Response) => {
+    const ownerId = (req as Request & { alpacaUid?: string }).alpacaUid || '';
+    if (!ownerId) {
+      res.status(401).json({ error: 'Verified Alpaca owner identity is missing.', mode: 'PAPER' });
+      return;
+    }
+    try {
+      const [rawStatus, ownerControl] = await Promise.all([
+        alpaca.getStatus(true),
+        executionLedger ? executionLedger.getTradingControl(ownerId) : Promise.resolve(null),
+      ]);
+      const status = rawStatus as {
+        configured?: boolean;
+        verified?: boolean;
+        mode?: string;
+        paperEndpoint?: string;
+        paperViolation?: boolean;
+        message?: string;
+      };
+      const runtime = evaluatePaperRuntimeStatus({
+        brokerConfigured: status.configured === true,
+        brokerVerified: status.verified === true,
+        brokerMode: String(status.mode || 'UNKNOWN'),
+        paperEndpoint: String(status.paperEndpoint || ''),
+        paperViolation: status.paperViolation === true,
+        executionMasterEnabled: botExecutionEnabled,
+        globalKillSwitchEnabled: botKillSwitchEnabled,
+        ownerControl,
+      });
+      res.setHeader('Cache-Control', 'no-store');
+      res.json({
+        ...runtime,
+        assessedAt: new Date().toISOString(),
+        brokerMessage: status.message,
+        ledgerConfigured: Boolean(executionLedger),
+        readOnly: true,
+        brokerSideEffects: false,
+      });
+    } catch (error) {
+      handleAlpacaError(res, error);
+    }
+  });
+
   router.get('/api/alpaca/trading-control', async (req: Request, res: Response) => {
     if (!executionLedger) {
       res.status(503).json({ error: 'Persistent trading control storage is required.', mode: 'PAPER' });
@@ -911,9 +956,30 @@ export function createAlpacaRouter(
         return;
       }
 
+      const brokerStatus = await alpaca.getStatus();
+      if (!brokerStatus.configured) {
+        res.status(503).json({
+          error: brokerStatus.message || 'Alpaca Paper credentials are not configured.',
+          mode: 'PAPER',
+        });
+        return;
+      }
+
       const rawOrder = req.body || {};
+      const ownerId = (req as Request & { alpacaUid?: string }).alpacaUid || '';
+      // The kill switch is a trading halt for every order source, not a
+      // bot-only flag: manual submissions used to bypass it entirely.
+      let ownerKillSwitch = false;
+      try {
+        ownerKillSwitch = (await executionLedger.getTradingControl(ownerId)).killSwitchEnabled === true;
+      } catch {
+        res.status(503).json({
+          error: 'Trading control state is unavailable; order submission is disabled.',
+          mode: 'PAPER',
+        });
+        return;
+      }
       if (executionLedger) {
-        const ownerId = (req as Request & { alpacaUid?: string }).alpacaUid || '';
         intent = createOrderIntent({ ownerId, source, order: rawOrder });
         await executionLedger.append({
           eventType: 'ORDER_INTENT_CREATED',
@@ -941,6 +1007,12 @@ export function createAlpacaRouter(
       }
 
       const lifecycle = intent && executionLedger ? {
+        // Resolved inside the service, once the order is known to add or reduce risk.
+        tradingHalt: {
+          source,
+          globalKillSwitch: botKillSwitchEnabled,
+          ownerKillSwitch,
+        },
         onAcquireAccountRiskLease: async (accountId: string) => {
           const lease = await executionLedger.acquireAccountRiskLease({
             accountId,
@@ -1120,7 +1192,7 @@ export function createAlpacaRouter(
     });
     if (optionViolation) {
       res.status(403).json({
-        error: 'The autonomous options bot currently supports cash-secured short-put entries only. Unsupported option order was blocked.',
+        error: 'The autonomous options bot supports long calls/puts and cash-secured short puts only; naked short calls remain blocked.',
         code: optionViolation,
         mode: 'PAPER',
       });

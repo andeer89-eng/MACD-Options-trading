@@ -78,6 +78,11 @@ export interface PortfolioRiskLimits {
   maxSectorDeltaPct: number;
   maxPortfolioStressLossPct: number;
   stressShockPct: number;
+  /**
+   * Opt-in: halt new entries after this many consecutive lower closes.
+   * Disabled unless a caller sets it; the engine never invents this policy.
+   */
+  maxConsecutiveLosingDays?: number | null;
 }
 
 export const DEFAULT_PORTFOLIO_RISK_LIMITS: PortfolioRiskLimits = {
@@ -93,6 +98,7 @@ export const DEFAULT_PORTFOLIO_RISK_LIMITS: PortfolioRiskLimits = {
   maxSectorDeltaPct: 80,
   maxPortfolioStressLossPct: 15,
   stressShockPct: -0.10,
+  maxConsecutiveLosingDays: null,
 };
 
 export type OptionGreeksCoverageStatus = 'COMPLETE' | 'PARTIAL' | 'NOT_AVAILABLE';
@@ -558,6 +564,33 @@ function evaluateCrossBotConcentration(
   };
 }
 
+/**
+ * Counts completed sessions that closed lower than the session before. This is
+ * the slow-bleed pattern the percentage limits miss: every day can stay under
+ * the 2% daily limit while the account still grinds down.
+ *
+ * Only finished sessions count. Today's point is still moving, so an intraday
+ * dip that recovers by the close must not extend the streak (and the live
+ * equity is never folded in as if the day had already closed lower).
+ */
+function consecutiveLosingSessions(history: PortfolioEquityPoint[], now: Date): number {
+  const today = now.toISOString().slice(0, 10);
+  const lastEquityByDay = new Map<string, number>();
+  for (const point of [...history].sort((a, b) => a.timestamp - b.timestamp)) {
+    if (!Number.isFinite(point.timestamp) || !Number.isFinite(point.equity)) continue;
+    const day = new Date(point.timestamp * 1000).toISOString().slice(0, 10);
+    if (day >= today) continue;
+    lastEquityByDay.set(day, point.equity);
+  }
+  const sessions = [...lastEquityByDay.values()];
+  let streak = 0;
+  for (let index = sessions.length - 1; index > 0; index--) {
+    if (sessions[index] >= sessions[index - 1]) break;
+    streak++;
+  }
+  return streak;
+}
+
 export function evaluatePortfolioRisk(params: {
   account: PortfolioRiskAccount | null | undefined;
   positions: PortfolioRiskPosition[];
@@ -592,20 +625,48 @@ export function evaluatePortfolioRisk(params: {
     reasons.push(`Daily drawdown ${dailyDrawdownPct.toFixed(2)}% reached ${limits.dailyLossLimitPct}% limit.`);
   }
 
-  const history = Array.isArray(params.equityHistory) ? params.equityHistory : [];
+  const history = (Array.isArray(params.equityHistory) ? params.equityHistory : []).filter(
+    (point) =>
+      Number.isFinite(Number(point?.timestamp)) &&
+      Number(point.timestamp) > 0 &&
+      Number.isFinite(Number(point?.equity)) &&
+      Number(point.equity) > 0,
+  );
+  const earliestPoint = history.reduce<PortfolioEquityPoint | null>(
+    (earliest, point) => (!earliest || point.timestamp < earliest.timestamp ? point : earliest),
+    null,
+  );
   const weekCutoffMs = now.getTime() - 7 * 86_400_000;
   const monthCutoffMs = now.getTime() - 30 * 86_400_000;
-  const weekBaseline = baselineAtOrBefore(history, weekCutoffMs);
-  const monthBaseline = baselineAtOrBefore(history, monthCutoffMs);
+  const rawWeekBaseline = baselineAtOrBefore(history, weekCutoffMs);
+  const rawMonthBaseline = baselineAtOrBefore(history, monthCutoffMs);
+  const weekBaseline =
+    rawWeekBaseline !== null
+      ? rawWeekBaseline
+      : history.length >= 2 && earliestPoint && earliestPoint.timestamp * 1000 > weekCutoffMs
+        ? earliestPoint.equity
+        : null;
+  const monthBaseline =
+    rawMonthBaseline !== null
+      ? rawMonthBaseline
+      : history.length >= 2 && earliestPoint && earliestPoint.timestamp * 1000 > monthCutoffMs
+        ? earliestPoint.equity
+        : null;
   // Loss limits are peak-to-trough drawdowns within each rolling window.
-  // The baseline keeps the opening equity anchor; every in-window observation
-  // can raise the high-water mark used to measure the current retracement.
+  // Young accounts (<30d or <7d) anchor at their earliest recorded inception
+  // point while accounts with zero valid equity history still fail closed.
+  const weeklyEffectiveCutoffMs = rawWeekBaseline !== null || !earliestPoint
+    ? weekCutoffMs
+    : earliestPoint.timestamp * 1000;
+  const monthlyEffectiveCutoffMs = rawMonthBaseline !== null || !earliestPoint
+    ? monthCutoffMs
+    : earliestPoint.timestamp * 1000;
   const weeklyHighWaterMark = weekBaseline === null
     ? null
-    : highWaterMarkSince(history, weekCutoffMs, weekBaseline);
+    : highWaterMarkSince(history, weeklyEffectiveCutoffMs, weekBaseline);
   const monthlyHighWaterMark = monthBaseline === null
     ? null
-    : highWaterMarkSince(history, monthCutoffMs, monthBaseline);
+    : highWaterMarkSince(history, monthlyEffectiveCutoffMs, monthBaseline);
   const weeklyDrawdownPct = weeklyHighWaterMark !== null && equity > 0
     ? Number((Math.max(0, (weeklyHighWaterMark - equity) / weeklyHighWaterMark) * 100).toFixed(2))
     : null;
@@ -617,6 +678,19 @@ export function evaluatePortfolioRisk(params: {
   else if (weeklyDrawdownPct >= limits.weeklyLossLimitPct) reasons.push(`Weekly drawdown ${weeklyDrawdownPct.toFixed(2)}% reached ${limits.weeklyLossLimitPct}% limit.`);
   if (monthlyDrawdownPct === null) reasons.push('Monthly equity baseline unavailable; fail-closed for new entries.');
   else if (monthlyDrawdownPct >= limits.monthlyLossLimitPct) reasons.push(`Monthly drawdown ${monthlyDrawdownPct.toFixed(2)}% reached ${limits.monthlyLossLimitPct}% limit.`);
+
+  const losingDayLimit = limits.maxConsecutiveLosingDays;
+  const losingSessionStreak = consecutiveLosingSessions(history, now);
+  if (
+    typeof losingDayLimit === 'number' &&
+    Number.isFinite(losingDayLimit) &&
+    losingDayLimit > 0 &&
+    losingSessionStreak >= losingDayLimit
+  ) {
+    reasons.push(
+      `Equity closed lower on ${losingSessionStreak} consecutive sessions (limit ${losingDayLimit}); new entries are disabled until the streak breaks.`,
+    );
+  }
 
   const positions = Array.isArray(params.positions) ? params.positions : [];
   const openOrders = (Array.isArray(params.openOrders) ? params.openOrders : [])

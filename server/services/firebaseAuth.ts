@@ -173,6 +173,25 @@ export function createFirebaseIdTokenVerifier(options: {
   };
 }
 
+export const FIREBASE_ID_TOKEN_HEADER = 'x-firebase-id-token';
+
+export function extractFirebaseIdToken(req: Pick<Request, 'header'>): {
+  present: boolean;
+  token: string | null;
+} {
+  const customHeader = (req.header(FIREBASE_ID_TOKEN_HEADER) || '').trim();
+  if (customHeader) {
+    const match = /^(?:Bearer\s+)?([^\s]+)$/i.exec(customHeader);
+    return { present: true, token: match ? match[1] : null };
+  }
+  const authorization = (req.header('authorization') || '').trim();
+  if (authorization) {
+    const match = /^Bearer\s+([^\s]+)$/i.exec(authorization);
+    return { present: true, token: match ? match[1] : null };
+  }
+  return { present: false, token: null };
+}
+
 export function createFirebaseAlpacaAuthMiddleware(options: FirebaseAuthOptions) {
   const allowedUids = new Set(options.allowedUids.map((uid) => uid.trim()).filter(Boolean));
   const verifyFirebaseIdToken = createFirebaseIdTokenVerifier({
@@ -195,15 +214,14 @@ export function createFirebaseAlpacaAuthMiddleware(options: FirebaseAuthOptions)
       return;
     }
 
-    const authorization = req.header('authorization') || '';
-    const match = /^Bearer\s+([^\s]+)$/i.exec(authorization);
-    if (!match) {
+    const { token } = extractFirebaseIdToken(req);
+    if (!token) {
       res.status(401).json({ error: 'Authentication required.' });
       return;
     }
 
     try {
-      const { uid } = await verifyFirebaseIdToken(match[1]);
+      const { uid } = await verifyFirebaseIdToken(token);
       if (!allowedUids.has(uid)) {
         res.status(403).json({ error: 'This account is not authorized to access Alpaca.' });
         return;

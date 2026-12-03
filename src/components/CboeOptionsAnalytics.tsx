@@ -17,6 +17,8 @@ import {
 } from '../utils/cboeOptionsEngine';
 import { SP500_UNIVERSE } from '../data/sp500Universe';
 import { fetchJsonSafe } from '../utils/safeFetchJson';
+import { auth } from '../lib/firebase';
+import { buildFirebaseAuthHeaders } from '../utils/firebaseAuthHeaders';
 
 interface CboeOptionsAnalyticsProps {
   initialSymbol?: string;
@@ -35,9 +37,24 @@ export const CboeOptionsAnalytics: React.FC<CboeOptionsAnalyticsProps> = ({
   const [selectedSymbol, setSelectedSymbol] = useState<string>(initialSymbol.toUpperCase());
   const [searchInput, setSearchInput] = useState<string>('');
   const [marketOverview, setMarketOverview] = useState<CboeMarketOverview>(() =>
-    createUnavailableCboeOverview('Connecting to live CBOE & Yahoo Finance feeds...')
+    createUnavailableCboeOverview('Connecting to CBOE delayed quotes and Yahoo volatility snapshots...')
   );
   const [optionsSummary, setOptionsSummary] = useState<TickerOptionsSummary | null>(null);
+  const [historicalIvHistory, setHistoricalIvHistory] = useState<{
+    status: 'INSUFFICIENT_HISTORY' | 'PARTIAL_HISTORY' | 'ONE_YEAR_COVERAGE';
+    ivRankPct: number | null;
+    ivPercentilePct: number | null;
+    observationCount: number;
+    coverageStart: string | null;
+    coverageEnd: string | null;
+    unavailableReason?: string;
+  } | null>(null);
+  const [optionsDataProvenance, setOptionsDataProvenance] = useState<{
+    provider: string;
+    quoteLatencyClass: string;
+    executionEligible: boolean;
+    note: string;
+  } | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
   const [refreshing, setRefreshing] = useState<boolean>(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -76,6 +93,7 @@ export const CboeOptionsAnalytics: React.FC<CboeOptionsAnalyticsProps> = ({
     if (isManualRefresh) setRefreshing(true);
     else setLoading(true);
     setErrorMsg(null);
+    setHistoricalIvHistory(null);
 
     try {
       const params = new URLSearchParams({ symbol: sym });
@@ -85,6 +103,7 @@ export const CboeOptionsAnalytics: React.FC<CboeOptionsAnalyticsProps> = ({
       const resp = await fetchJsonSafe<{
         marketOverview?: CboeMarketOverview;
         optionsSummary?: TickerOptionsSummary;
+        optionsDataProvenance?: { provider: string; quoteLatencyClass: string; executionEligible: boolean; note: string };
         error?: string;
       }>(`/api/cboe-options?${params.toString()}`, {
         signal: controller.signal,
@@ -100,15 +119,47 @@ export const CboeOptionsAnalytics: React.FC<CboeOptionsAnalyticsProps> = ({
         setLastFetched(new Date(data.marketOverview.lastFetchedAt || Date.now()));
         setSecondsAgo(0);
       }
+      setOptionsDataProvenance(data.optionsDataProvenance || null);
       if (data.optionsSummary) {
         setOptionsSummary(data.optionsSummary);
         setSelectedExpiration(data.optionsSummary.selectedExpiration || undefined);
       }
+
+      // Historical IV Rank is calculated only from persisted, eligible OPRA
+      // snapshots. Do not substitute the current chain cross-section or Yahoo.
+      const currentUser = auth.currentUser;
+      if (currentUser) {
+        try {
+          const idToken = await currentUser.getIdToken();
+          const historyParams = new URLSearchParams({
+            underlying: sym,
+            optionType: 'CALL',
+            dteBucket: '31-60',
+            deltaBucket: '25-40',
+            lookbackCalendarDays: '365',
+          });
+          const historyResponse = await fetchJsonSafe<typeof historicalIvHistory>(
+            `/api/research/options/iv-history?${historyParams.toString()}`,
+            {
+              signal: controller.signal,
+              headers: buildFirebaseAuthHeaders(idToken),
+            },
+          );
+          if (reqId === reqIdRef.current && historyResponse.ok) {
+            setHistoricalIvHistory(historyResponse.data);
+          }
+        } catch {
+          if (reqId === reqIdRef.current) setHistoricalIvHistory(null);
+        }
+      } else {
+        setHistoricalIvHistory(null);
+      }
     } catch (err: any) {
       if (err?.name === 'AbortError' || reqId !== reqIdRef.current) return;
-      setErrorMsg(err?.message || 'Unable to connect to live CBOE options endpoint.');
-      setMarketOverview(createUnavailableCboeOverview('Live CBOE upstream feed unavailable'));
+      setErrorMsg(err?.message || 'Unable to connect to the CBOE delayed-options endpoint.');
+      setMarketOverview(createUnavailableCboeOverview('CBOE delayed-quote / Yahoo volatility snapshot unavailable'));
       setOptionsSummary(null);
+      setOptionsDataProvenance(null);
     } finally {
       if (reqId === reqIdRef.current) {
         setLoading(false);
@@ -196,7 +247,7 @@ export const CboeOptionsAnalytics: React.FC<CboeOptionsAnalyticsProps> = ({
                     marketOverview.isLive ? 'bg-emerald-400 animate-pulse' : 'bg-rose-400'
                   }`}
                 ></span>
-                <span>{marketOverview.isLive ? 'Live CBOE & Yahoo Feed' : 'Feed Unavailable'}</span>
+                <span>{marketOverview.isLive ? 'CBOE Public Delayed · Research Only' : 'Feed Unavailable'}</span>
               </div>
 
               <div className="inline-flex items-center space-x-1 text-[11px] text-zinc-400 font-mono">
@@ -214,10 +265,10 @@ export const CboeOptionsAnalytics: React.FC<CboeOptionsAnalyticsProps> = ({
             </div>
 
             <h2 className="text-2xl sm:text-3xl font-extrabold text-white tracking-tight">
-              CBOE Market Volatility &amp; Option Greeks (Γ, Θ, ν, Δ)
+              CBOE Delayed Volatility &amp; Option Analytics
             </h2>
             <p className="mt-1 text-xs text-zinc-300 max-w-3xl leading-relaxed">
-              Live institutional options analytics sourced directly from CBOE Delayed Quotes chains &amp; Yahoo Finance volatility indices: Net Gamma Exposure (GEX), OCC contract Greeks, Implied Volatility, CBOE SKEW, and Max Pain strike pinning.
+              Exchange-published delayed CBOE index and options-chain data. Metrics are research-only; open interest does not reveal dealer positioning and public delayed quotes are not executable OPRA NBBO.
             </p>
 
             <div className="flex flex-wrap items-center gap-3 mt-3 pt-3 border-t border-indigo-500/20 text-xs">
@@ -227,7 +278,7 @@ export const CboeOptionsAnalytics: React.FC<CboeOptionsAnalyticsProps> = ({
                 className="flex items-center space-x-1.5 px-3 py-1 rounded-lg bg-indigo-600/80 hover:bg-indigo-600 text-white font-medium transition disabled:opacity-50 shadow-sm"
               >
                 <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin' : ''}`} />
-                <span>{refreshing ? 'Refreshing Live...' : 'Refresh Quotes Now'}</span>
+                <span>{refreshing ? 'Refreshing...' : 'Refresh Quotes Now'}</span>
               </button>
 
               <label className="flex items-center space-x-1.5 cursor-pointer text-zinc-300 text-[11px] select-none">
@@ -242,7 +293,16 @@ export const CboeOptionsAnalytics: React.FC<CboeOptionsAnalyticsProps> = ({
 
               <span className="text-[10px] text-zinc-500 font-mono hidden sm:inline">
                 Source: {marketOverview.dataSource}
+                {marketOverview.sourceTimestamps?.VIX && (
+                  <span className="ml-2">· VIX source time: {new Date(marketOverview.sourceTimestamps.VIX).toLocaleTimeString()}</span>
+                )}
+                · Research only / no order eligibility
               </span>
+              {optionsDataProvenance && (
+                <span className="text-[10px] text-amber-300 font-mono" title={optionsDataProvenance.note}>
+                  Chain: {optionsDataProvenance.provider} · {optionsDataProvenance.quoteLatencyClass} · execution-ineligible
+                </span>
+              )}
             </div>
           </div>
 
@@ -290,7 +350,7 @@ export const CboeOptionsAnalytics: React.FC<CboeOptionsAnalyticsProps> = ({
             <div className="bg-zinc-950/90 border border-zinc-800 hover:border-emerald-500/60 p-3.5 rounded-xl relative group/gex cursor-help transition shadow-lg">
               <div className="flex items-center justify-between">
                 <span className="text-[10px] text-zinc-400 uppercase block font-sans font-semibold">
-                  SPX Net GEX
+                  SPX OI Gamma Proxy
                 </span>
                 <Zap className="w-3.5 h-3.5 text-emerald-400" />
               </div>
@@ -413,7 +473,7 @@ export const CboeOptionsAnalytics: React.FC<CboeOptionsAnalyticsProps> = ({
       {loading && (
         <div className="bg-zinc-900 border border-zinc-800 rounded-2xl p-8 text-center text-xs font-mono text-zinc-400 flex items-center justify-center gap-2">
           <RefreshCw className="w-4 h-4 animate-spin text-indigo-400" />
-          <span>Loading live CBOE option chain for {selectedSymbol}...</span>
+          <span>Loading CBOE delayed option chain for {selectedSymbol}...</span>
         </div>
       )}
 
@@ -457,9 +517,18 @@ export const CboeOptionsAnalytics: React.FC<CboeOptionsAnalyticsProps> = ({
                   <strong className="text-white font-mono">
                     {fmtNum(optionsSummary.impliedVolatilityPct, 1, '', '%')}
                   </strong>{' '}
-                  &bull; IV Elevation:{' '}
+                  &bull; Historical IV Rank (CALL 31–60 DTE / 25–40Δ):{' '}
                   <strong className="text-amber-400 font-mono">
-                    {fmtNum(optionsSummary.ivRankPct, 1, '', '%')}
+                    {fmtNum(historicalIvHistory?.ivRankPct ?? null, 1, '', '%')}
+                  </strong>{' '}
+                  <span className="text-zinc-500">
+                    {historicalIvHistory
+                      ? `${historicalIvHistory.status} · ${historicalIvHistory.observationCount} sessions`
+                      : 'OPRA history unavailable'}
+                  </span>{' '}
+                  &bull; Chain IV Percentile:{' '}
+                  <strong className="text-zinc-300 font-mono">
+                    {fmtNum(optionsSummary.crossSectionalIvPercentilePct ?? null, 1, '', '%')}
                   </strong>{' '}
                   &bull; 30d Realized HV:{' '}
                   <strong className="text-zinc-300 font-mono">
@@ -497,7 +566,7 @@ export const CboeOptionsAnalytics: React.FC<CboeOptionsAnalyticsProps> = ({
                 <ShieldAlert className="w-4 h-4 shrink-0" />
                 <span>
                   {optionsSummary.unavailableReason ||
-                    `No live CBOE option chain available for ${optionsSummary.symbol}.`}
+                    `No CBOE delayed option chain available for ${optionsSummary.symbol}.`}
                 </span>
               </div>
             ) : (
@@ -559,7 +628,7 @@ export const CboeOptionsAnalytics: React.FC<CboeOptionsAnalyticsProps> = ({
 
                 <div className="bg-zinc-950 border border-purple-500/30 rounded-xl p-4">
                   <div className="text-[11px] text-purple-400 uppercase tracking-wider font-semibold font-sans flex items-center justify-between">
-                    <span>Net GEX ($M)</span>
+                    <span>OI Gamma Proxy ($M)</span>
                     <Activity className="w-3.5 h-3.5 text-purple-400" />
                   </div>
                   <div className="text-2xl font-bold text-purple-300 mt-1">
@@ -568,7 +637,7 @@ export const CboeOptionsAnalytics: React.FC<CboeOptionsAnalyticsProps> = ({
                       : '—'}
                   </div>
                   <div className="text-[10px] text-zinc-400 mt-1 font-sans">
-                    Aggregate open-interest Gamma exposure.
+                    Call-minus-put OI proxy; not verified dealer positioning.
                   </div>
                 </div>
               </div>
@@ -581,7 +650,7 @@ export const CboeOptionsAnalytics: React.FC<CboeOptionsAnalyticsProps> = ({
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-zinc-800 pb-4">
                 <div>
                   <h3 className="text-base font-bold text-white font-mono flex items-center space-x-2">
-                    <span>Live CBOE Option Chain ({optionsSummary.selectedExpiration})</span>
+                    <span>CBOE Delayed Option Chain ({optionsSummary.selectedExpiration})</span>
                     <span className="text-xs px-2 py-0.5 rounded-full bg-indigo-500/10 text-indigo-400 border border-indigo-500/20">
                       {filteredRows.length} Strikes
                     </span>

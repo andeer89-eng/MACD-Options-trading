@@ -21,9 +21,9 @@ export function getBotOrderBlockReason(
 export type BotOptionCapabilityViolation = 'UNSUPPORTED_OPTION_STRATEGY' | null;
 
 /**
- * Initial automated options capability: cash-secured short puts only.
+ * Automated options capability: long Call/Put buys and cash-secured short puts.
  * Existing position closes are routed through the separate close-position
- * endpoint; this gate therefore rejects all option order shapes except sell-to-open puts.
+ * endpoint; naked short calls (sell-to-open call) remain blocked.
  */
 export function getBotOptionCapabilityViolation(input: {
   symbol: string;
@@ -32,8 +32,10 @@ export function getBotOptionCapabilityViolation(input: {
   const symbol = String(input.symbol || '').toUpperCase();
   const isOccOption = /^[A-Z]{1,6}\d{6}[CP]\d{8}$/.test(symbol);
   if (!isOccOption) return null;
-  const isShortPutEntry = input.side === 'sell' && /P\d{8}$/.test(symbol);
-  return isShortPutEntry ? null : 'UNSUPPORTED_OPTION_STRATEGY';
+  const side = String(input.side || '').toLowerCase();
+  const isLongOptionBuy = side === 'buy';
+  const isShortPutEntry = side === 'sell' && /P\d{8}$/.test(symbol);
+  return (isLongOptionBuy || isShortPutEntry) ? null : 'UNSUPPORTED_OPTION_STRATEGY';
 }
 
 export interface PersistentTradingControlState {

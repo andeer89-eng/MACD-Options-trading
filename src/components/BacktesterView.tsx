@@ -1270,6 +1270,48 @@ export const BacktesterView: React.FC<BacktesterViewProps> = ({
                       </div>
                     )}
 
+                    {optimizationReport.probabilityBacktestOverfitting ? (
+                      <div className="bg-zinc-900/60 border border-zinc-800 rounded-xl p-4 space-y-3" data-testid="optimizer-pbo-audit">
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="flex items-center space-x-2 text-xs font-bold uppercase tracking-wider text-zinc-200">
+                            <CheckCircle2 className="w-4 h-4 text-cyan-400" />
+                            <span>Probability of Backtest Overfitting (CSCV)</span>
+                          </div>
+                          <span className={`px-2 py-0.5 rounded text-[10px] font-bold uppercase border ${optimizationReport.probabilityBacktestOverfitting.pbo <= 0.10 ? 'bg-emerald-500/15 text-emerald-400 border-emerald-500/30' : optimizationReport.probabilityBacktestOverfitting.pbo <= 0.25 ? 'bg-amber-500/15 text-amber-300 border-amber-500/30' : 'bg-rose-500/15 text-rose-400 border-rose-500/30'}`}>
+                            PBO {(optimizationReport.probabilityBacktestOverfitting.pbo * 100).toFixed(1)}%
+                          </span>
+                        </div>
+                        <div className="grid grid-cols-3 gap-3 bg-zinc-950/70 border border-zinc-800/80 rounded-lg p-3 font-mono text-xs">
+                          <div>
+                            <span className="text-[10px] text-zinc-500 font-sans block">Declared trials</span>
+                            <span className="text-sm font-bold text-zinc-100">{optimizationReport.probabilityBacktestOverfitting.sample.candidateCount}</span>
+                          </div>
+                          <div>
+                            <span className="text-[10px] text-zinc-500 font-sans block">CSCV splits</span>
+                            <span className="text-sm font-bold text-zinc-100">{optimizationReport.probabilityBacktestOverfitting.sample.splitCount}</span>
+                          </div>
+                          <div>
+                            <span className="text-[10px] text-zinc-500 font-sans block">Synchronized bars</span>
+                            <span className="text-sm font-bold text-zinc-100">{optimizationReport.probabilityBacktestOverfitting.sample.observationCount}</span>
+                          </div>
+                        </div>
+                        <p className="text-[11px] text-zinc-400 leading-relaxed">
+                          CSCV ranks all declared grid trials across synchronized per-bar net returns. The current simulator records exit-bar realized P&amp;L and a terminal mark for open trades; it does not provide a full mark-to-market equity series. Treat PBO as a diagnostic, not a standalone promotion decision.
+                        </p>
+                        {optimizationReport.probabilityBacktestOverfitting.tieDominatedSplitFraction > 0.25 && (
+                          <p className="text-[10px] text-amber-300">
+                            Tie-dominated splits: {(optimizationReport.probabilityBacktestOverfitting.tieDominatedSplitFraction * 100).toFixed(1)}%; ranking resolution is limited.
+                          </p>
+                        )}
+                      </div>
+                    ) : (
+                      <div className="bg-zinc-900/60 border border-zinc-800 rounded-xl p-4 space-y-2" data-testid="optimizer-pbo-unavailable">
+                        <div className="text-xs font-bold uppercase tracking-wider text-zinc-200">Probability of Backtest Overfitting (CSCV)</div>
+                        <div className="text-sm font-semibold text-amber-300">Insufficient history — PBO not calculated</div>
+                        <p className="text-[11px] text-zinc-400">At least 140 synchronized bars are required. An unavailable PBO is not interpreted as low overfitting risk.</p>
+                      </div>
+                    )}
+
                     {optimizationReport.deflatedSharpe && (
                       <div className="bg-zinc-900/60 border border-zinc-800 rounded-xl p-4 space-y-3">
                         <div className="flex items-center justify-between">

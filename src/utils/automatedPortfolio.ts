@@ -554,14 +554,19 @@ export function processAutonomousCycle(
 
     const stopLossHit = isBull ? currentPrice <= posCopy.trailingStop : currentPrice >= posCopy.trailingStop;
     if (stopLossHit) {
+      // A triggered stop is a market order: when price is already beyond the
+      // stop, the fill is the observed price, never the (better) stop level.
+      const stopFillPrice = isBull
+        ? Math.min(currentPrice, posCopy.trailingStop)
+        : Math.max(currentPrice, posCopy.trailingStop);
       const realizedPnL = isBull
-        ? (posCopy.trailingStop - pos.entryPrice) * pos.currentShares
-        : (pos.entryPrice - posCopy.trailingStop) * pos.currentShares;
+        ? (stopFillPrice - pos.entryPrice) * pos.currentShares
+        : (pos.entryPrice - stopFillPrice) * pos.currentShares;
       const realizedPct = isBull
-        ? ((posCopy.trailingStop - pos.entryPrice) / pos.entryPrice) * 100
-        : ((pos.entryPrice - posCopy.trailingStop) / pos.entryPrice) * 100;
+        ? ((stopFillPrice - pos.entryPrice) / pos.entryPrice) * 100
+        : ((pos.entryPrice - stopFillPrice) / pos.entryPrice) * 100;
 
-      updatedCash += posCopy.currentShares * posCopy.trailingStop;
+      updatedCash += posCopy.currentShares * stopFillPrice;
       updatedRealizedPnL += realizedPnL;
 
       if (activeMemory) {
@@ -571,7 +576,7 @@ export function processAutonomousCycle(
           setupType: pos.setupType,
           direction: pos.direction,
           entryPrice: pos.entryPrice,
-          exitPrice: posCopy.trailingStop,
+          exitPrice: stopFillPrice,
           pnl: Number(realizedPnL.toFixed(2)),
           pnlPercent: Number(realizedPct.toFixed(2)),
           qualityScore: pos.qualityScore,
@@ -588,11 +593,11 @@ export function processAutonomousCycle(
         symbol: pos.symbol,
         action: 'STOP_LOSS',
         shares: posCopy.currentShares,
-        price: posCopy.trailingStop,
+        price: stopFillPrice,
         realizedPnL: Number(realizedPnL.toFixed(2)),
         realizedPnLPercent: Number(realizedPct.toFixed(2)),
         session: posRegime,
-        reason: `STOP LOSS TRIGGERED [${posRegime}] at $${posCopy.trailingStop.toFixed(2)} (${realizedPct.toFixed(2)}%). Realized P&L: ${realizedPnL >= 0 ? '+' : ''}$${realizedPnL.toFixed(2)}.`,
+        reason: `STOP LOSS TRIGGERED [${posRegime}] at $${stopFillPrice.toFixed(2)} (${realizedPct.toFixed(2)}%). Realized P&L: ${realizedPnL >= 0 ? '+' : ''}$${realizedPnL.toFixed(2)}.`,
       });
       continue;
     }

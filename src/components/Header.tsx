@@ -598,16 +598,16 @@ export const Header: React.FC<HeaderProps> = ({
             {/* Client Auto-Poll Loop Toggle */}
             <button
               onClick={() => setIsAutoScanning(!isAutoScanning)}
-              aria-label={isAutoScanning ? 'Pause 45-second browser auto-poll' : 'Resume 45-second browser auto-poll'}
+              aria-label={isAutoScanning ? 'Pause 2-minute browser auto-poll' : 'Resume 2-minute browser auto-poll'}
               className={`flex items-center space-x-1.5 px-2.5 py-1.5 rounded-lg text-[11px] font-semibold border transition-all whitespace-nowrap shrink-0 ${
                 isAutoScanning
                   ? 'bg-emerald-950/60 text-emerald-300 border-emerald-500/40 hover:bg-emerald-900/60'
                   : 'bg-zinc-900 text-zinc-400 border-zinc-800 hover:bg-zinc-800'
               }`}
-              title="Browser-tab polling loop (runs every 45s while tab stays open)"
+              title="Browser-tab polling loop (runs every 2m while tab stays open)"
             >
               <span className="hidden md:inline font-mono tabular-nums">
-                {isAutoScanning ? 'Auto-Poll 45s' : 'Paused'}
+                {isAutoScanning ? 'Auto-Poll 2m' : 'Paused'}
               </span>
               {isAutoScanning ? <Pause className="w-3 h-3" /> : <Play className="w-3 h-3" />}
             </button>

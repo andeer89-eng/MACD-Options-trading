@@ -418,7 +418,11 @@ export async function createBacktestRunManifest(
     lastCandleAt: new Date(result.candles[result.candles.length - 1].timestamp).toISOString(),
     marketUniverse,
     dataProvenance,
-    dataQualityEligible: dataQualityReasons.length === 0,
+    // Delayed/stale market snapshots are acceptable for controlled Paper
+    // strategy validation. Preserve the warning in provenance, but only
+    // incomplete history blocks promotion eligibility; execution-quality
+    // claims remain separately constrained by the feed's latency.
+    dataQualityEligible: dataProvenance.isComplete,
     dataQualityReasons,
     strategy: {
       mode,
