@@ -31,13 +31,15 @@ import { resolveTrustProxySetting } from './server/services/clientAddress.ts';
 import { createFirestorePredictionJournal } from './server/services/predictionJournalFirestore.ts';
 import { createFirestoreCommitteeReviewJournal } from './server/services/committeeReviewJournal.ts';
 import { createFirebaseIdTokenVerifier } from './server/services/firebaseAuth.ts';
-import { createOpraSnapshotsRouter } from './server/routes/opraSnapshots.ts';
+import { createAlpacaIexUnderlyingSpotProvider, createOpraSnapshotsRouter } from './server/routes/opraSnapshots.ts';
 import { createQuantValidationRouter } from './server/routes/quantValidation.ts';
 import {
   createFirestoreOpraSnapshotStore,
   createInMemoryOpraSnapshotStore,
+  createOpraForwardSnapshotRecorder,
   type OpraSnapshotStore,
 } from './server/services/opraSnapshotRecorder.ts';
+import { createOpraPaperSnapshotWorker } from './server/services/opraPaperSnapshotWorker.ts';
 
 const PORT = process.env.PORT ? parseInt(process.env.PORT, 10) : 3000;
 const isProduction = process.env.NODE_ENV === 'production';
@@ -219,6 +221,20 @@ export async function createApp(options: CreateAppOptions = {}): Promise<{
       })
     : createInMemoryOpraSnapshotStore());
 
+  const opraSnapshotRecorder = createOpraForwardSnapshotRecorder({
+    store: opraSnapshotStore,
+    getUnderlyingSpot: createAlpacaIexUnderlyingSpotProvider(alpaca),
+    getOptionContracts: (params) => alpaca.getOptionContracts(params),
+    getOptionSnapshots: (params) => alpaca.getOptionSnapshots(params),
+  });
+  const opraPaperSnapshotWorker = createOpraPaperSnapshotWorker({
+    // Historical capture is enabled only when durable Firestore persistence and
+    // the Alpaca Paper adapter are configured. The adapter rejects live trading.
+    isPaperConfigured: () => Boolean(serviceAccountJson) && alpaca.getConfig().configured,
+    store: opraSnapshotStore,
+    recordSession: (params) => opraSnapshotRecorder.recordSession(params),
+  });
+
   app.use(createOpraSnapshotsRouter({
     alpaca,
     marketData,
@@ -354,8 +370,14 @@ export async function createApp(options: CreateAppOptions = {}): Promise<{
 
   return {
     app,
-    startBackgroundWorkers: () => reconciliationWorker?.start(),
-    closeStreams: streamRouter.closeAllStreams,
+    startBackgroundWorkers: () => {
+      reconciliationWorker?.start();
+      opraPaperSnapshotWorker.start();
+    },
+    closeStreams: () => {
+      opraPaperSnapshotWorker.stop();
+      streamRouter.closeAllStreams();
+    },
   };
 }
 
