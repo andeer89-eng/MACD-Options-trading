@@ -17,6 +17,8 @@ import {
 } from '../utils/cboeOptionsEngine';
 import { SP500_UNIVERSE } from '../data/sp500Universe';
 import { fetchJsonSafe } from '../utils/safeFetchJson';
+import { auth } from '../lib/firebase';
+import { buildFirebaseAuthHeaders } from '../utils/firebaseAuthHeaders';
 
 interface CboeOptionsAnalyticsProps {
   initialSymbol?: string;
@@ -38,6 +40,15 @@ export const CboeOptionsAnalytics: React.FC<CboeOptionsAnalyticsProps> = ({
     createUnavailableCboeOverview('Connecting to CBOE delayed quotes and Yahoo volatility snapshots...')
   );
   const [optionsSummary, setOptionsSummary] = useState<TickerOptionsSummary | null>(null);
+  const [historicalIvHistory, setHistoricalIvHistory] = useState<{
+    status: 'INSUFFICIENT_HISTORY' | 'PARTIAL_HISTORY' | 'ONE_YEAR_COVERAGE';
+    ivRankPct: number | null;
+    ivPercentilePct: number | null;
+    observationCount: number;
+    coverageStart: string | null;
+    coverageEnd: string | null;
+    unavailableReason?: string;
+  } | null>(null);
   const [optionsDataProvenance, setOptionsDataProvenance] = useState<{
     provider: string;
     quoteLatencyClass: string;
@@ -111,6 +122,36 @@ export const CboeOptionsAnalytics: React.FC<CboeOptionsAnalyticsProps> = ({
       if (data.optionsSummary) {
         setOptionsSummary(data.optionsSummary);
         setSelectedExpiration(data.optionsSummary.selectedExpiration || undefined);
+      }
+
+      // Historical IV Rank is calculated only from persisted, eligible OPRA
+      // snapshots. Do not substitute the current chain cross-section or Yahoo.
+      const currentUser = auth.currentUser;
+      if (currentUser) {
+        try {
+          const idToken = await currentUser.getIdToken();
+          const historyParams = new URLSearchParams({
+            underlying: sym,
+            optionType: 'CALL',
+            dteBucket: '31-60',
+            deltaBucket: '25-40',
+            lookbackCalendarDays: '365',
+          });
+          const historyResponse = await fetchJsonSafe<typeof historicalIvHistory>(
+            `/api/research/options/iv-history?${historyParams.toString()}`,
+            {
+              signal: controller.signal,
+              headers: buildFirebaseAuthHeaders(idToken),
+            },
+          );
+          if (reqId === reqIdRef.current && historyResponse.ok) {
+            setHistoricalIvHistory(historyResponse.data);
+          }
+        } catch {
+          if (reqId === reqIdRef.current) setHistoricalIvHistory(null);
+        }
+      } else {
+        setHistoricalIvHistory(null);
       }
     } catch (err: any) {
       if (err?.name === 'AbortError' || reqId !== reqIdRef.current) return;
@@ -475,9 +516,17 @@ export const CboeOptionsAnalytics: React.FC<CboeOptionsAnalyticsProps> = ({
                   <strong className="text-white font-mono">
                     {fmtNum(optionsSummary.impliedVolatilityPct, 1, '', '%')}
                   </strong>{' '}
-                  &bull; Historical IV Rank: <span className="text-zinc-500">not available</span>{' '}
-                  &bull; Chain IV Percentile:{' '}
+                  &bull; Historical IV Rank (CALL 31–60 DTE / 25–40Δ):{' '}
                   <strong className="text-amber-400 font-mono">
+                    {fmtNum(historicalIvHistory?.ivRankPct ?? null, 1, '', '%')}
+                  </strong>{' '}
+                  <span className="text-zinc-500">
+                    {historicalIvHistory
+                      ? `${historicalIvHistory.status} · ${historicalIvHistory.observationCount} sessions`
+                      : 'OPRA history unavailable'}
+                  </span>{' '}
+                  &bull; Chain IV Percentile:{' '}
+                  <strong className="text-zinc-300 font-mono">
                     {fmtNum(optionsSummary.crossSectionalIvPercentilePct ?? null, 1, '', '%')}
                   </strong>{' '}
                   &bull; 30d Realized HV:{' '}
