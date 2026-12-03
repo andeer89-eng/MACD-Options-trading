@@ -6,7 +6,7 @@ import type { OpraUniverseSessionRecord } from './opraSnapshotRecorder.ts';
 function record(day: number, iv: number, options: { feed?: 'opra' | 'indicative'; quality?: 'OK' | 'PARTIAL'; extraCapture?: boolean } = {}): OpraUniverseSessionRecord {
   const date = new Date(Date.UTC(2026, 0, 1 + day));
   const nyDate = date.toISOString().slice(0, 10);
-  const capturedAt = new Date(date.getTime() + 20 * 60 * 60 * 1000).toISOString();
+  const capturedAt = new Date(date.getTime() + 20 * 60 * 60 * 1000 + (options.extraCapture ? 60 * 60 * 1000 : 0)).toISOString();
   const feed = options.feed ?? 'opra';
   const contract = {
     occSymbol: 'AAPL260220C00200000',
@@ -41,7 +41,7 @@ function record(day: number, iv: number, options: { feed?: 'opra' | 'indicative'
   };
   const base: OpraUniverseSessionRecord = {
     schemaVersion: '1.0.0',
-    recordId: `opra-${day}`,
+    recordId: `opra-${day}${options.extraCapture ? '-later' : ''}`,
     nyDate,
     sessionSlot: 'CLOSE',
     capturedAt,
