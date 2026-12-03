@@ -233,6 +233,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<{
     isPaperConfigured: () => Boolean(serviceAccountJson) && alpaca.getConfig().configured,
     store: opraSnapshotStore,
     recordSession: (params) => opraSnapshotRecorder.recordSession(params),
+    onError: (error) => console.warn('[OPRA Paper Snapshot Worker]', error),
   });
 
   app.use(createOpraSnapshotsRouter({
