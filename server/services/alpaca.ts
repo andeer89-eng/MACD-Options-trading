@@ -1,4 +1,5 @@
-import { evaluatePortfolioRisk, evaluateLongOptionOrderRisk, evaluateShortPutOrderRisk } from '../../src/utils/portfolioRiskEngine.ts';
+import { evaluatePortfolioRisk, evaluateLongOptionOrderRisk, evaluateShortPutOrderRisk, type PortfolioRiskOrder, type PortfolioRiskPosition } from '../../src/utils/portfolioRiskEngine.ts';
+import { applyOpraGreeksToRiskPositions } from '../../src/utils/portfolioRiskGreeks.ts';
 import { validateShortPutEntryQuote } from './optionQuotePolicy.ts';
 
 export const ALPACA_PAPER_ENDPOINT = 'https://paper-api.alpaca.markets';
@@ -1288,7 +1289,7 @@ export function createAlpacaService(options: AlpacaServiceOptions = {}) {
     // Every working equity order contributes remaining notional to gross exposure.
     // If no order price is known, use the held position mark or a fresh IEX trade;
     // inability to price a working order fails closed rather than understating exposure.
-    const openOrders = await Promise.all(rawWorkingOrders.map(async (o) => {
+    const openOrders: PortfolioRiskOrder[] = await Promise.all(rawWorkingOrders.map(async (o) => {
       const symbol = String(o?.symbol || '').toUpperCase();
       const assetClass = String(o?.asset_class || '');
       const side = o?.side === 'sell' ? 'sell' as const : 'buy' as const;
@@ -1403,6 +1404,46 @@ export function createAlpacaService(options: AlpacaServiceOptions = {}) {
         estimated_exposure_usd: proposedRiskExposureUsd,
       });
     }
+    // Enrich the pre-order gate with OPRA Vega/Theta for held OCC positions and
+    // the proposed option order. Quotes already fetched for long-option pricing
+    // are reused so a market buy does not trigger a duplicate snapshot request.
+    let riskPositions: PortfolioRiskPosition[] = positions;
+    const greeksBySymbol = new Map<string, AlpacaOptionSnapshotItem>(
+      [...optionAskBySymbol].map(([symbol, quote]) => [symbol.toUpperCase(), quote]),
+    );
+    if (!isRiskReducing) {
+      const heldOptionSymbols = [...new Set(
+        positions.filter((position) => isOccOptionSymbol(position.symbol)).map((position) => position.symbol),
+      )];
+      const proposedOptionSymbol = validated.isOption ? validated.payload.symbol : null;
+      const missingGreeksSymbols = [...new Set(
+        [...heldOptionSymbols, ...(proposedOptionSymbol ? [proposedOptionSymbol] : [])],
+      )].filter((symbol) => !greeksBySymbol.has(symbol));
+      if (missingGreeksSymbols.length > 0) {
+        try {
+          for (let offset = 0; offset < missingGreeksSymbols.length; offset += 100) {
+            const batch = await getOptionSnapshots({
+              symbols: missingGreeksSymbols.slice(offset, offset + 100),
+              feed: 'opra',
+            });
+            for (const quote of batch.snapshots) greeksBySymbol.set(quote.symbol.toUpperCase(), quote);
+          }
+        } catch {
+          // Greeks are reporting-only; an OPRA outage must not change order admission.
+        }
+      }
+      if (greeksBySymbol.size > 0) {
+        riskPositions = applyOpraGreeksToRiskPositions(positions, greeksBySymbol.values());
+        for (const order of openOrders) {
+          const quote = greeksBySymbol.get(String(order.symbol || '').toUpperCase());
+          if (!quote || quote.feed !== 'opra' || quote.quoteStatus !== 'FRESH') continue;
+          order.vega = quote.vega;
+          order.theta = quote.theta;
+          const timestampMs = quote.quoteTimestamp ? Date.parse(quote.quoteTimestamp) : NaN;
+          order.deltaTimestampMs = Number.isFinite(timestampMs) ? timestampMs : null;
+        }
+      }
+    }
     const timestamps = Array.isArray(rawHistory?.timestamp) ? rawHistory.timestamp : [];
     const historyValues = Array.isArray(rawHistory?.equity) ? rawHistory.equity : [];
     const equityHistory = timestamps.map((timestamp: unknown, index: number) => ({
@@ -1419,17 +1460,20 @@ export function createAlpacaService(options: AlpacaServiceOptions = {}) {
           account_blocked: Boolean(rawAccount?.account_blocked),
           trade_suspended_by_user: Boolean(rawAccount?.trade_suspended_by_user),
         },
-        positions, openOrders, equityHistory, fetchedAt: new Date().toISOString(),
+        positions: riskPositions, openOrders, equityHistory, fetchedAt: new Date().toISOString(),
       });
       if (!riskReport.allowNewEntries) {
         throw new AlpacaApiError(409, `Portfolio risk gate ${riskReport.status}: ${riskReport.reasons.join(' ')}`);
       }
     }
     if (isOpeningShortPutSell) {
-      const quoteSnapshot = await getOptionSnapshots({
-        symbols: [validated.payload.symbol],
-        feed: 'opra',
-      });
+      const cachedShortPutQuote = greeksBySymbol.get(validated.payload.symbol);
+      const quoteSnapshot = cachedShortPutQuote
+        ? { snapshots: [cachedShortPutQuote] }
+        : await getOptionSnapshots({
+          symbols: [validated.payload.symbol],
+          feed: 'opra',
+        });
       const quotePolicyError = validateShortPutEntryQuote(
         quoteSnapshot.snapshots[0],
         validated.payload.limit_price ?? null,
