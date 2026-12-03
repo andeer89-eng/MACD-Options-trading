@@ -107,7 +107,7 @@ function createSubmitOrderFixture(input: {
             },
             latestTrade: { p: ask, s: 1, t: quoteTimestamp },
             greeks: {
-              delta: isPut ? -0.2 : 0.5,
+              delta: isPut ? -0.1 : 0.5,
               gamma: 0.01,
               theta: isPut ? -0.04 : -0.05,
               vega: isPut ? 0.08 : 0.1,
@@ -537,6 +537,57 @@ test('pre-order risk gate receives OPRA Vega/Theta for held options and the prop
   const proposedOrder = gateInput.openOrders.find((order: any) => order.symbol === heldCall && order.status === 'new');
   assert.equal(proposedOrder?.vega, 0.1);
   assert.equal(proposedOrder?.theta, -0.05);
+  assert.ok(Number.isFinite(proposedOrder?.deltaTimestampMs));
+  assert.equal(fixture.counts.brokerPosts, 1);
+});
+
+test('short-put pre-order gate reuses the same OPRA batch for Vega/Theta and quote validation', async () => {
+  const heldPut = 'AAPL261218P00170000';
+  const proposedPut = 'AAPL261218P00010000';
+  const fixture = createSubmitOrderFixture({
+    positions: [{
+      symbol: heldPut,
+      asset_class: 'us_option',
+      qty: '-1',
+      side: 'short',
+      market_value: '-200',
+      cost_basis: '-250',
+      current_price: 2,
+    }],
+  });
+  let gateInput: any = null;
+
+  const result = await fixture.service.submitOrder({
+    symbol: proposedPut,
+    side: 'sell',
+    qty: 1,
+    type: 'limit',
+    limit_price: 4.95,
+    time_in_force: 'day',
+    client_order_id: 'greeks-gate-short-put-001',
+  }, {
+    onRiskGateInput: (input) => {
+      gateInput = structuredClone(input);
+    },
+  });
+
+  assert.equal(result.order.id, 'paper-order-1');
+  assert.ok(gateInput, 'the risk gate must receive its enriched input');
+  // A single OPRA batch covers the held put and the proposed short put; the
+  // quote policy must then reuse that snapshot instead of re-fetching it.
+  assert.equal(fixture.counts.optionSnapshotRequests, 1);
+  assert.deepEqual(fixture.counts.optionSnapshotSymbols, [[heldPut, proposedPut]]);
+
+  const heldPutPosition = gateInput.positions.find((position: any) => position.symbol === heldPut);
+  assert.equal(heldPutPosition?.vega, 0.08);
+  assert.equal(heldPutPosition?.theta, -0.04);
+  assert.ok(Number.isFinite(heldPutPosition?.deltaTimestampMs));
+
+  const proposedOrder = gateInput.openOrders.find((order: any) =>
+    order.symbol === proposedPut && order.side === 'sell' && order.status === 'new'
+  );
+  assert.equal(proposedOrder?.vega, 0.08);
+  assert.equal(proposedOrder?.theta, -0.04);
   assert.ok(Number.isFinite(proposedOrder?.deltaTimestampMs));
   assert.equal(fixture.counts.brokerPosts, 1);
 });
