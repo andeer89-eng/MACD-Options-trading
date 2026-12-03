@@ -105,14 +105,16 @@ export function createOpraPaperSnapshotWorker(options: OpraPaperSnapshotWorkerOp
     }
   }
 
+  function runScheduledTick(): void {
+    if (tickInFlight) return;
+    tickInFlight = true;
+    void tick().finally(() => { tickInFlight = false; });
+  }
+
   function start(): void {
     if (timer) return;
-    void tick();
-    timer = setInterval(() => {
-      if (tickInFlight) return;
-      tickInFlight = true;
-      void tick().finally(() => { tickInFlight = false; });
-    }, intervalMs);
+    runScheduledTick();
+    timer = setInterval(runScheduledTick, intervalMs);
   }
 
   function stop(): void {
