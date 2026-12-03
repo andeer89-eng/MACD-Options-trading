@@ -34,6 +34,7 @@ export interface OpraSnapshotsRouterOptions {
   };
   marketData: MarketDataService;
   store: OpraSnapshotStore;
+  worker?: { getStatus: () => Record<string, unknown> };
   now?: () => number;
 }
 
@@ -96,6 +97,7 @@ export function createOpraSnapshotsRouter(options: OpraSnapshotsRouterOptions): 
         schemaVersion: '1.0.0',
         defaultUniverse: [...DEFAULT_OPRA_UNIVERSE_15],
         count: records.length,
+        workerStatus: options.worker?.getStatus() ?? null,
         records: records.map((record) => ({
           recordId: record.recordId,
           nyDate: record.nyDate,
