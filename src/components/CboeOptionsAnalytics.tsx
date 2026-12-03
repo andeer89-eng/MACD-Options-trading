@@ -471,9 +471,10 @@ export const CboeOptionsAnalytics: React.FC<CboeOptionsAnalyticsProps> = ({
                   <strong className="text-white font-mono">
                     {fmtNum(optionsSummary.impliedVolatilityPct, 1, '', '%')}
                   </strong>{' '}
-                  &bull; IV Elevation:{' '}
+                  &bull; Historical IV Rank: <span className="text-zinc-500">not available</span>{' '}
+                  &bull; Chain IV Percentile:{' '}
                   <strong className="text-amber-400 font-mono">
-                    {fmtNum(optionsSummary.ivRankPct, 1, '', '%')}
+                    {fmtNum(optionsSummary.crossSectionalIvPercentilePct ?? null, 1, '', '%')}
                   </strong>{' '}
                   &bull; 30d Realized HV:{' '}
                   <strong className="text-zinc-300 font-mono">
