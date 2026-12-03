@@ -267,6 +267,14 @@ export interface OrderSubmissionLifecycleHooks {
   onRemoveAccountRiskReservation?: (input: {
     accountId: string; clientOrderId: string; fencingToken: number;
   }) => Promise<boolean>;
+  /**
+   * Optional audit seam: receives the exact enriched inputs handed to the
+   * pre-order portfolio risk gate. Callers must treat them as read-only.
+   */
+  onRiskGateInput?: (input: {
+    positions: PortfolioRiskPosition[];
+    openOrders: PortfolioRiskOrder[];
+  }) => void;
   onRiskApproved?: () => Promise<unknown> | unknown;
   onSubmissionPending?: () => Promise<unknown> | unknown;
 }
@@ -1710,6 +1718,7 @@ export function createAlpacaService(options: AlpacaServiceOptions = {}) {
       Number.isFinite(point.timestamp) && Number.isFinite(point.equity) && point.equity > 0
     );
     if (!isRiskReducing) {
+      lifecycle.onRiskGateInput?.({ positions: riskPositions, openOrders });
       const riskReport = evaluatePortfolioRisk({
         account: {
           equity, day_pnl_pct: lastEquity > 0 ? ((equity - lastEquity) / lastEquity) * 100 : NaN,
