@@ -66,6 +66,7 @@ export interface TickerOptionsSummary {
   impliedVolatilityPct: number | null;
   ivRankPct: number | null;
   ivPercentilePct: number | null;
+  crossSectionalIvPercentilePct?: number | null;
   historicalVol30dPct: number | null;
   maxPainStrike: number | null;
   zeroGexFlipPrice: number | null;
@@ -242,6 +243,10 @@ export function createUnavailableCboeOverview(reason = 'CBOE / VIX telemetry una
     lastFetchedAt: new Date().toISOString(),
     isLive: false,
     dataSource: reason,
+    quoteLatencyClass: 'UNAVAILABLE',
+    executionEligible: false,
+    sourceTimestamps: {},
+    gexMethodology: 'UNAVAILABLE',
   };
 }
 
@@ -484,16 +489,14 @@ export function summarizeCboeOptionsChain(params: {
     .map((e) => e.contract.impliedVolatilityPct)
     .filter((v) => v > 0)
     .sort((a, b) => a - b);
-  let ivPercentilePct: number | null = null;
-  let ivRankPct: number | null = null;
-  if (impliedVolatilityPct !== null && hv30 !== null && hv30 > 0) {
-    // Spread vs realized volatility as an objective IV elevation index
-    const ratio = impliedVolatilityPct / hv30;
-    ivRankPct = Math.max(0, Math.min(100, Number(((ratio - 0.6) * 100).toFixed(1))));
-  }
+  // True IV Rank/Percentile require a historical time series of the same option
+  // surface definition. A cross-sectional strike distribution is not a time series.
+  const ivRankPct: number | null = null;
+  const ivPercentilePct: number | null = null;
+  let crossSectionalIvPercentilePct: number | null = null;
   if (impliedVolatilityPct !== null && chainIvs.length >= 5) {
     const belowOrEq = chainIvs.filter((v) => v <= impliedVolatilityPct).length;
-    ivPercentilePct = Number(((belowOrEq / chainIvs.length) * 100).toFixed(1));
+    crossSectionalIvPercentilePct = Number(((belowOrEq / chainIvs.length) * 100).toFixed(1));
   }
 
   // Zero-GEX Flip Price: weighted strike where cumulative gamma transitions nearest zero near spot
@@ -520,6 +523,7 @@ export function summarizeCboeOptionsChain(params: {
     impliedVolatilityPct,
     ivRankPct,
     ivPercentilePct,
+    crossSectionalIvPercentilePct,
     historicalVol30dPct: hv30,
     maxPainStrike,
     zeroGexFlipPrice,
