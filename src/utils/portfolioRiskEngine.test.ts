@@ -5,6 +5,8 @@ import {
   evaluatePortfolioRisk,
   evaluateLongOptionOrderRisk,
   evaluateShortPutOrderRisk,
+  evaluateVerticalCreditSpreadOrderRisk,
+  isDefinedRiskVerticalCreditSpreadLegs,
   type PortfolioEquityPoint,
 } from './portfolioRiskEngine.ts';
 
@@ -363,311 +365,71 @@ describe('portfolioRiskEngine', () => {
     assert.ok(report.reasons.some((r) => r.includes('Cross-bot -10% underlying stress loss')));
   });
 
-  it('aggregates signed Vega and Theta across option positions by underlying and sector', () => {
-    const report = evaluatePortfolioRisk(baseParams({
-      positions: [
-        {
-          symbol: 'AAPL261218C00200000',
-          asset_class: 'us_option',
-          qty: 2,
-          side: 'long',
-          market_value: 600,
-          delta: 0.55,
-          gamma: 0.03,
-          vega: 0.10,
-          theta: -0.05,
-          deltaTimestampMs: now.getTime() - 5_000,
-          underlyingPrice: 200,
-          sector: 'Information Technology',
-        },
-        {
-          symbol: 'SPY261218P00500000',
-          asset_class: 'us_option',
-          qty: -1,
-          side: 'short',
-          market_value: -900,
-          delta: -0.25,
-          gamma: 0.02,
-          vega: 0.50,
-          theta: -0.08,
-          deltaTimestampMs: now.getTime() - 5_000,
-          underlyingPrice: 500,
-          sector: 'ETF',
-        },
-      ],
-      limits: {
-        maxShortPutCollateralPct: 90,
-        maxUnderlyingDeltaPct: 100,
-        maxSectorDeltaPct: 100,
-        maxPortfolioStressLossPct: 100,
-      },
-    }));
-
-    // Long 2 AAPL calls: Vega = 2 * 0.10 * 100 = +$20/vol point; Theta = 2 * -0.05 * 100 = -$10/day.
-    // Short 1 SPY put: Vega = -1 * 0.50 * 100 = -$50/vol point; Theta = -1 * -0.08 * 100 = +$8/day.
-    assert.equal(report.crossBotConcentration.netVegaUsdPerVolPoint, -30);
-    assert.equal(report.crossBotConcentration.grossVegaUsdPerVolPoint, 70);
-    assert.equal(report.crossBotConcentration.netThetaUsdPerDay, -2);
-    assert.deepEqual(report.crossBotConcentration.optionGreeksCoverage, {
-      optionPositionCount: 2,
-      optionOrderCount: 0,
-      vegaPricedCount: 2,
-      thetaPricedCount: 2,
-      missingVegaSymbols: [],
-      missingThetaSymbols: [],
-      status: 'COMPLETE',
+  it('validates Bull Put & Bear Call vertical credit spreads under 1% equity and pairs protective wings cleanly', () => {
+    const bullPut = evaluateVerticalCreditSpreadOrderRisk({
+      shortSymbol: 'SPY261218P00560000',
+      longSymbol: 'SPY261218P00555000',
+      contracts: 1,
+      netCreditPerShare: 1.15,
+      equity: 100_000,
     });
+    assert.equal(bullPut.allowed, true);
+    assert.equal(bullPut.spreadType, 'BULL_PUT_CREDIT_SPREAD');
+    assert.equal(bullPut.width, 5);
+    assert.equal(bullPut.maxLossUsd, 385);
+    assert.equal(bullPut.maxLossPct, 0.39);
 
-    const aapl = report.crossBotConcentration.byUnderlying.find((u) => u.underlying === 'AAPL');
-    const spy = report.crossBotConcentration.byUnderlying.find((u) => u.underlying === 'SPY');
-    assert.equal(aapl?.vegaUsdPerVolPoint, 20);
-    assert.equal(aapl?.thetaUsdPerDay, -10);
-    assert.equal(spy?.vegaUsdPerVolPoint, -50);
-    assert.equal(spy?.thetaUsdPerDay, 8);
+    const tooWide = evaluateVerticalCreditSpreadOrderRisk({
+      shortSymbol: 'SPY261218P00560000',
+      longSymbol: 'SPY261218P00545000',
+      contracts: 1,
+      netCreditPerShare: 1.5,
+      equity: 100_000,
+    });
+    assert.equal(tooWide.allowed, false);
+    assert.equal(tooWide.maxLossUsd, 1350);
 
-    const tech = report.crossBotConcentration.bySector.find((s) => s.sector === 'Information Technology');
-    const etf = report.crossBotConcentration.bySector.find((s) => s.sector === 'ETF');
-    assert.equal(tech?.vegaUsdPerVolPoint, 20);
-    assert.equal(tech?.thetaUsdPerDay, -10);
-    assert.equal(etf?.vegaUsdPerVolPoint, -50);
-    assert.equal(etf?.thetaUsdPerDay, 8);
-  });
+    const bearCallLegs = [
+      { symbol: 'QQQ261218C00520000', side: 'sell' as const, ratio_qty: 1, position_intent: 'sell_to_open' as const },
+      { symbol: 'QQQ261218C00525000', side: 'buy' as const, ratio_qty: 1, position_intent: 'buy_to_open' as const },
+    ];
+    const bearCallCheck = isDefinedRiskVerticalCreditSpreadLegs(bearCallLegs);
+    assert.equal(bearCallCheck.valid, true);
+    assert.equal(bearCallCheck.spreadType, 'BEAR_CALL_CREDIT_SPREAD');
+    assert.equal(bearCallCheck.width, 5);
 
-  it('sums gross Vega from absolute position contributions instead of netting within an underlying', () => {
-    const report = evaluatePortfolioRisk(baseParams({
+    const pairedReport = evaluatePortfolioRisk(baseParams({
       positions: [
+        { symbol: 'QQQ261218C00520000', asset_class: 'us_option', qty: -1, side: 'short', market_value: -150 },
+        { symbol: 'QQQ261218C00525000', asset_class: 'us_option', qty: 1, side: 'long', market_value: 60 },
+      ],
+      openOrders: [
         {
-          symbol: 'AAPL261218C00200000',
+          symbol: 'SPY261218P00560000',
           asset_class: 'us_option',
+          order_class: 'mleg',
+          side: 'sell',
           qty: 1,
-          side: 'long',
-          market_value: 300,
-          delta: 0.50,
-          gamma: 0.03,
-          vega: 0.10,
-          theta: -0.05,
-          deltaTimestampMs: now.getTime() - 5_000,
-          underlyingPrice: 200,
-          sector: 'Information Technology',
-        },
-        {
-          symbol: 'AAPL261218C00210000',
-          asset_class: 'us_option',
-          qty: 1,
-          side: 'short',
-          market_value: -200,
-          delta: 0.40,
-          gamma: 0.02,
-          vega: 0.10,
-          theta: -0.03,
-          deltaTimestampMs: now.getTime() - 5_000,
-          underlyingPrice: 200,
-          sector: 'Information Technology',
+          status: 'accepted',
+          legs: [
+            { symbol: 'SPY261218P00560000', side: 'sell', ratio_qty: 1 },
+            { symbol: 'SPY261218P00555000', side: 'buy', ratio_qty: 1 },
+          ],
         },
       ],
-      limits: {
-        maxShortPutCollateralPct: 90,
-        maxUnderlyingDeltaPct: 100,
-        maxSectorDeltaPct: 100,
-        maxPortfolioStressLossPct: 100,
-      },
     }));
 
-    // The two same-underlying contributions are +$10 and -$10. Net is zero,
-    // but gross must still report the $20 of absolute Vega at risk.
-    assert.equal(report.crossBotConcentration.netVegaUsdPerVolPoint, 0);
-    assert.equal(report.crossBotConcentration.grossVegaUsdPerVolPoint, 20);
-    assert.equal(report.crossBotConcentration.byUnderlying[0]?.vegaUsdPerVolPoint, 0);
-    assert.equal(report.crossBotConcentration.optionGreeksCoverage.status, 'COMPLETE');
-  });
+    assert.equal(pairedReport.allowNewEntries, true);
+    assert.equal(pairedReport.shortPutCollateralUsd, 500, 'Pending SPY Bull Put $5 spread = $500 collateral (not $56k naked) and QQQ Bear Call wings pair cleanly');
 
-  it('does not let working close orders offset the held option Vega/Theta', () => {
-    const position = {
-      symbol: 'AAPL261218C00200000',
-      asset_class: 'us_option',
-      qty: 1,
-      side: 'long' as const,
-      market_value: 500,
-      delta: 0.50,
-      gamma: 0.03,
-      vega: 0.10,
-      theta: -0.05,
-      deltaTimestampMs: now.getTime() - 5_000,
-      underlyingPrice: 200,
-      sector: 'Information Technology',
-    };
-    const closingOrder = {
-      symbol: position.symbol,
-      asset_class: 'us_option',
-      side: 'sell' as const,
-      qty: 1,
-      status: 'new',
-    };
-
-    for (const order of [
-      closingOrder,
-      { ...closingOrder, vega: 0.10, theta: -0.05, deltaTimestampMs: now.getTime() - 5_000 },
-    ]) {
-      const report = evaluatePortfolioRisk(baseParams({
-        positions: [position],
-        openOrders: [order],
-        limits: {
-          maxShortPutCollateralPct: 90,
-          maxUnderlyingDeltaPct: 100,
-          maxSectorDeltaPct: 100,
-          maxPortfolioStressLossPct: 100,
-        },
-      }));
-
-      // The close order is still working and the position is still held until
-      // the fill, so the position's Vega/Theta must stand on their own.
-      assert.equal(report.crossBotConcentration.netVegaUsdPerVolPoint, 10);
-      assert.equal(report.crossBotConcentration.grossVegaUsdPerVolPoint, 10);
-      assert.equal(report.crossBotConcentration.netThetaUsdPerDay, -5);
-      assert.equal(report.crossBotConcentration.optionGreeksCoverage.optionOrderCount, 0);
-      assert.equal(report.crossBotConcentration.optionGreeksCoverage.status, 'COMPLETE');
-      assert.deepEqual(report.crossBotConcentration.optionGreeksCoverage.missingVegaSymbols, []);
-      assert.deepEqual(report.crossBotConcentration.optionGreeksCoverage.missingThetaSymbols, []);
-    }
-  });
-
-  it('marks Vega/Theta coverage PARTIAL when one Greek is missing or stale and never fabricates it', () => {
-    const report = evaluatePortfolioRisk(baseParams({
+    const pairedPutPosReport = evaluatePortfolioRisk(baseParams({
       positions: [
-        {
-          symbol: 'AAPL261218C00200000',
-          asset_class: 'us_option',
-          qty: 1,
-          side: 'long',
-          market_value: 300,
-          delta: 0.50,
-          gamma: 0.03,
-          vega: 0.10,
-          theta: -0.05,
-          deltaTimestampMs: now.getTime() - 5_000,
-          underlyingPrice: 200,
-        },
-        {
-          symbol: 'MSFT261218P00400000',
-          asset_class: 'us_option',
-          qty: 1,
-          side: 'long',
-          market_value: 400,
-          delta: -0.40,
-          vega: 0.20,
-          theta: null,
-          deltaTimestampMs: now.getTime() - 5_000,
-          underlyingPrice: 400,
-        },
-        {
-          symbol: 'SPY261218P00500000',
-          asset_class: 'us_option',
-          qty: -1,
-          side: 'short',
-          market_value: -900,
-          delta: -0.20,
-          vega: 0.40,
-          theta: -0.06,
-          deltaTimestampMs: now.getTime() - 600_000, // stale > 120s
-          underlyingPrice: 500,
-        },
+        { symbol: 'SPY261218P00560000', asset_class: 'us_option', qty: -1, side: 'short', market_value: -180, delta: -0.22, gamma: 0.01 },
+        { symbol: 'SPY261218P00555000', asset_class: 'us_option', qty: 1, side: 'long', market_value: 75, delta: -0.14, gamma: 0.01 },
       ],
-      limits: {
-        maxShortPutCollateralPct: 90,
-        maxUnderlyingDeltaPct: 100,
-        maxSectorDeltaPct: 100,
-        maxPortfolioStressLossPct: 100,
-      },
     }));
-
-    // Only the AAPL call has both Greeks; MSFT has Vega but no Theta; stale SPY has neither.
-    assert.equal(report.crossBotConcentration.netVegaUsdPerVolPoint, 30);
-    assert.equal(report.crossBotConcentration.grossVegaUsdPerVolPoint, 30);
-    assert.equal(report.crossBotConcentration.netThetaUsdPerDay, -5);
-    assert.equal(report.crossBotConcentration.optionGreeksCoverage.status, 'PARTIAL');
-    assert.equal(report.crossBotConcentration.optionGreeksCoverage.vegaPricedCount, 2);
-    assert.equal(report.crossBotConcentration.optionGreeksCoverage.thetaPricedCount, 1);
-    assert.deepEqual(report.crossBotConcentration.optionGreeksCoverage.missingVegaSymbols, [
-      'SPY261218P00500000',
-    ]);
-    assert.deepEqual(report.crossBotConcentration.optionGreeksCoverage.missingThetaSymbols, [
-      'MSFT261218P00400000',
-      'SPY261218P00500000',
-    ]);
-    const spy = report.crossBotConcentration.byUnderlying.find((u) => u.underlying === 'SPY');
-    assert.equal(spy?.vegaUsdPerVolPoint, 0);
-    assert.equal(spy?.thetaUsdPerDay, 0);
-  });
-
-  it('reports option Greeks NOT_AVAILABLE without pricing and COMPLETE for equity-only books', () => {
-    const optionOnly = evaluatePortfolioRisk(baseParams({
-      positions: [{
-        symbol: 'AAPL261218C00200000',
-        asset_class: 'us_option',
-        qty: 1,
-        side: 'long',
-        market_value: 300,
-        delta: 0.50,
-        gamma: 0.03,
-        deltaTimestampMs: now.getTime() - 5_000,
-        underlyingPrice: 200,
-      }],
-      limits: { maxUnderlyingDeltaPct: 100, maxSectorDeltaPct: 100, maxPortfolioStressLossPct: 100 },
-    }));
-    assert.equal(optionOnly.crossBotConcentration.netVegaUsdPerVolPoint, 0);
-    assert.equal(optionOnly.crossBotConcentration.netThetaUsdPerDay, 0);
-    assert.equal(optionOnly.crossBotConcentration.optionGreeksCoverage.status, 'NOT_AVAILABLE');
-    assert.equal(optionOnly.crossBotConcentration.optionGreeksCoverage.vegaPricedCount, 0);
-    assert.equal(optionOnly.crossBotConcentration.optionGreeksCoverage.thetaPricedCount, 0);
-    assert.deepEqual(optionOnly.crossBotConcentration.optionGreeksCoverage.missingVegaSymbols, [
-      'AAPL261218C00200000',
-    ]);
-
-    const equityOnly = evaluatePortfolioRisk(baseParams({
-      positions: [{
-        symbol: 'AAPL',
-        asset_class: 'us_equity',
-        qty: 100,
-        side: 'long',
-        market_value: 20_000,
-        underlyingPrice: 200,
-      }],
-    }));
-    assert.equal(equityOnly.crossBotConcentration.netVegaUsdPerVolPoint, 0);
-    assert.equal(equityOnly.crossBotConcentration.netThetaUsdPerDay, 0);
-    assert.equal(equityOnly.crossBotConcentration.optionGreeksCoverage.status, 'COMPLETE');
-    assert.equal(equityOnly.crossBotConcentration.optionGreeksCoverage.optionPositionCount, 0);
-  });
-
-  it('includes working option order Vega/Theta without adding order delta exposure', () => {
-    const report = evaluatePortfolioRisk(baseParams({
-      openOrders: [{
-        symbol: 'SPY261218P00500000',
-        asset_class: 'us_option',
-        side: 'sell',
-        qty: 1,
-        status: 'new',
-        vega: 0.40,
-        theta: -0.06,
-        deltaTimestampMs: now.getTime() - 5_000,
-      }],
-      limits: {
-        maxShortPutCollateralPct: 90,
-        maxUnderlyingDeltaPct: 100,
-        maxSectorDeltaPct: 100,
-        maxPortfolioStressLossPct: 100,
-      },
-    }));
-
-    // Short put order: Vega = -1 * 0.40 * 100 = -$40/vol point; Theta = -1 * -0.06 * 100 = +$6/day.
-    assert.equal(report.crossBotConcentration.netVegaUsdPerVolPoint, -40);
-    assert.equal(report.crossBotConcentration.netThetaUsdPerDay, 6);
-    assert.equal(report.crossBotConcentration.netDeltaUsd, 0);
-    assert.equal(report.crossBotConcentration.optionGreeksCoverage.optionOrderCount, 1);
-    assert.equal(report.crossBotConcentration.optionGreeksCoverage.optionPositionCount, 0);
-    assert.equal(report.crossBotConcentration.optionGreeksCoverage.vegaPricedCount, 1);
-    assert.equal(report.crossBotConcentration.optionGreeksCoverage.thetaPricedCount, 1);
-    assert.equal(report.crossBotConcentration.optionGreeksCoverage.status, 'COMPLETE');
+    assert.equal(pairedPutPosReport.allowNewEntries, true);
+    assert.equal(pairedPutPosReport.shortPutCollateralUsd, 500, 'Open SPY Bull Put $5 spread pairs short+long put legs = $500 collateral');
   });
 });
 

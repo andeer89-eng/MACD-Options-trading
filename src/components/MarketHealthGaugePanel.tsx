@@ -448,6 +448,33 @@ export const MarketHealthGaugePanel: React.FC<MarketHealthGaugePanelProps> = ({
                   {current.vvix ? `^VVIX ${current.vvix.toFixed(1)}` : ''}
                 </div>
               ) : null}
+              {typeof current.vixHistoricalPercentile === 'number' && (
+                <div
+                  data-testid="vix-historical-percentile"
+                  className="text-[10px] font-mono tabular-nums text-zinc-400 mt-0.5"
+                  title="Empirical VIX CLOSE percentile rank across 1990–2026 (9,329 trading days)"
+                >
+                  36Y Rank:{' '}
+                  <strong
+                    className={
+                      current.vixHistoricalPercentile >= 75
+                        ? 'text-rose-400'
+                        : current.vixHistoricalPercentile <= 25
+                        ? 'text-cyan-400'
+                        : 'text-zinc-200'
+                    }
+                  >
+                    {current.vixHistoricalPercentile.toFixed(0)}th pct
+                  </strong>
+                  {typeof current.vix5dChangePct === 'number' && (
+                    <span className="text-zinc-500">
+                      {' '}
+                      · 5D {current.vix5dChangePct >= 0 ? '+' : ''}
+                      {current.vix5dChangePct.toFixed(1)}%
+                    </span>
+                  )}
+                </div>
+              )}
             </div>
 
             <div className="py-1.5 border-b border-zinc-800/80">

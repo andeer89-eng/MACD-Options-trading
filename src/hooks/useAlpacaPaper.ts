@@ -68,6 +68,13 @@ export interface AlpacaOptionSnapshotDTO {
   isUsable: boolean;
 }
 
+export interface AlpacaOrderLegDTO {
+  symbol: string;
+  side: 'buy' | 'sell';
+  ratio_qty: number;
+  position_intent: 'buy_to_open' | 'sell_to_open' | 'buy_to_close' | 'sell_to_close';
+}
+
 export interface AlpacaOrderInput {
   symbol: string;
   side: 'buy' | 'sell';
@@ -77,6 +84,8 @@ export interface AlpacaOrderInput {
   limit_price?: number;
   stop_price?: number;
   client_order_id?: string;
+  order_class?: 'simple' | 'bracket' | 'mleg';
+  legs?: AlpacaOrderLegDTO[];
   entryMarketContext?: EntryMarketContext | null;
 }
 

@@ -16,11 +16,35 @@ test('bot order gate permits orders only when explicitly enabled and kill switch
 
 import { getBotOptionCapabilityViolation } from './tradingControl.ts';
 
-test('bot options capability permits long calls/puts and sell-to-open OCC puts while blocking short calls', () => {
+test('bot options capability permits long calls/puts, sell-to-open OCC puts, and mleg credit spreads while blocking naked short calls', () => {
   assert.equal(getBotOptionCapabilityViolation({ symbol: 'SPY261218P00570000', side: 'sell' }), null);
   assert.equal(getBotOptionCapabilityViolation({ symbol: 'SPY261218P00570000', side: 'buy' }), null);
   assert.equal(getBotOptionCapabilityViolation({ symbol: 'SPY261218C00600000', side: 'buy' }), null);
   assert.equal(getBotOptionCapabilityViolation({ symbol: 'SPY261218C00600000', side: 'sell' }), 'UNSUPPORTED_OPTION_STRATEGY');
+  assert.equal(
+    getBotOptionCapabilityViolation({
+      symbol: 'SPY261218C00600000',
+      side: 'sell',
+      orderClass: 'mleg',
+      legs: [
+        { symbol: 'SPY261218C00600000', side: 'sell', ratio_qty: 1, position_intent: 'sell_to_open' },
+        { symbol: 'SPY261218C00605000', side: 'buy', ratio_qty: 1, position_intent: 'buy_to_open' },
+      ],
+    }),
+    null,
+  );
+  assert.equal(
+    getBotOptionCapabilityViolation({
+      symbol: 'SPY261218P00570000',
+      side: 'sell',
+      orderClass: 'mleg',
+      legs: [
+        { symbol: 'SPY261218P00570000', side: 'sell', ratio_qty: 1, position_intent: 'sell_to_open' },
+        { symbol: 'SPY261218P00565000', side: 'buy', ratio_qty: 1, position_intent: 'buy_to_open' },
+      ],
+    }),
+    null,
+  );
 });
 
 test('bot options capability does not classify ordinary equity symbols as options', () => {

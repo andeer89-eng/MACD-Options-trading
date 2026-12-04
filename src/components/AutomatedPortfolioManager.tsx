@@ -101,6 +101,12 @@ import {
   loadShadowSignals,
   saveShadowSignals,
 } from '../utils/entryMarketContext';
+import {
+  clearPromotedLiveStrategyConfig,
+  loadPromotedLiveStrategyConfig,
+  PROMOTED_STRATEGY_EVENT,
+  type PromotedLiveStrategyConfig,
+} from '../utils/strategyOptimizer';
 import { TradingControlBar } from './TradingControlBar';
 import { ManualOrderTicket } from './ManualOrderTicket';
 
@@ -144,6 +150,9 @@ export const AutomatedPortfolioManager: React.FC<AutomatedPortfolioManagerProps>
   const [logFilter, setLogFilter] = useState<'ALL' | 'OPEN' | 'PARTIAL_EXIT' | 'FULL_EXIT' | 'STOP_LOSS'>('ALL');
   const [showResetMemoryConfirm, setShowResetMemoryConfirm] = useState(false);
   const [expandedPositionIds, setExpandedPositionIds] = useState<Set<string>>(new Set());
+  const [promotedLiveConfig, setPromotedLiveConfig] = useState<PromotedLiveStrategyConfig | null>(() =>
+    loadPromotedLiveStrategyConfig()
+  );
 
   const isAlpacaConnected = Boolean(overview?.configured && overview?.account);
 
@@ -330,15 +339,18 @@ export const AutomatedPortfolioManager: React.FC<AutomatedPortfolioManagerProps>
       const freshMem = loadActiveMemoryState();
       setAccount((prev) => ({ ...prev, activeMemory: freshMem }));
     };
+    const syncPromoted = () => setPromotedLiveConfig(loadPromotedLiveStrategyConfig());
     window.addEventListener(BOT_QUEUE_EVENT, syncQueue);
     window.addEventListener('storage', syncQueue);
     window.addEventListener('trullas-active-memory-updated', syncMemory);
+    window.addEventListener(PROMOTED_STRATEGY_EVENT, syncPromoted);
     return () => {
       isMountedRef.current = false;
       cycleAbortRef.current?.abort();
       window.removeEventListener(BOT_QUEUE_EVENT, syncQueue);
       window.removeEventListener('storage', syncQueue);
       window.removeEventListener('trullas-active-memory-updated', syncMemory);
+      window.removeEventListener(PROMOTED_STRATEGY_EVENT, syncPromoted);
     };
   }, []);
 
@@ -418,9 +430,20 @@ export const AutomatedPortfolioManager: React.FC<AutomatedPortfolioManagerProps>
       };
       const currentQueue = loadBotCandidateQueue();
       const liveMemory = accountRef.current.activeMemory || loadActiveMemoryState();
+      const activePromoted = loadPromotedLiveStrategyConfig();
+      const filteredMarketItems = activePromoted
+        ? (marketItems || []).map((item: any) => ({
+            ...item,
+            setups: Array.isArray(item?.setups)
+              ? item.setups.filter(
+                  (s: any) => Number(s?.qualityScore ?? 0) >= activePromoted.minQualityScore
+                )
+              : item?.setups,
+          }))
+        : marketItems;
       const candidateSelection = selectAlpacaEquityCandidates(
         activeOverview,
-        marketItems,
+        filteredMarketItems,
         masterSettings,
         accountRef.current.maxOpenPositions || 5,
         {
@@ -932,6 +955,35 @@ export const AutomatedPortfolioManager: React.FC<AutomatedPortfolioManagerProps>
             </button>
           </div>
         </div>
+
+        {promotedLiveConfig && (
+          <div
+            data-testid="stocks-promoted-live-profile-banner"
+            className="mt-4 p-3 rounded-xl bg-indigo-950/35 border border-indigo-500/30 flex flex-wrap items-center justify-between gap-2 text-xs"
+          >
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="px-2 py-0.5 rounded bg-indigo-500/20 text-indigo-300 border border-indigo-500/30 font-bold text-[10px] uppercase">
+                Walk-Forward DSR Promoted Profile
+              </span>
+              <span className="font-mono text-zinc-200">
+                {promotedLiveConfig.symbol} · Min Quality ≥ {promotedLiveConfig.minQualityScore}% · RSI {promotedLiveConfig.rsiOversold}/{promotedLiveConfig.rsiOverbought} · Exit {promotedLiveConfig.targetMode.toUpperCase()}
+              </span>
+              <span className="font-mono text-emerald-300 text-[11px]">
+                DSR {promotedLiveConfig.deflatedSharpePct.toFixed(1)}% · OOS Sharpe {promotedLiveConfig.outOfSampleSharpe.toFixed(2)}
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                clearPromotedLiveStrategyConfig();
+                setPromotedLiveConfig(null);
+              }}
+              className="px-2.5 py-1 rounded bg-zinc-800 hover:bg-zinc-700 text-zinc-300 text-[11px] font-medium"
+            >
+              Reset Default
+            </button>
+          </div>
+        )}
 
         {!alpacaLoading && !isAlpacaConnected && (
           <div

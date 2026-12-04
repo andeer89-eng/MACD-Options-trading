@@ -69,6 +69,13 @@ export interface AlpacaOrderDTO {
   limit_price: number | null;
   stop_price: number | null;
   status: string;
+  order_class?: string;
+  legs?: Array<{
+    symbol: string;
+    side: 'buy' | 'sell';
+    ratio_qty: number;
+    position_intent?: string;
+  }>;
   submitted_at: string;
   filled_at: string | null;
 }

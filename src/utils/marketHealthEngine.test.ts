@@ -461,3 +461,33 @@ test('computeMarketHealthReport throttles SAFE_RISK_ON sizeMultiplier on publicB
   assert.ok(distReport.current.reasons.some((r) => r.includes('IBD Distribution Risk SEVERE')));
 });
 
+test('computeMarketHealthReport populates 36-year VIX historical percentile and 5D velocity', () => {
+  const data = generateDailySeries({
+    days: 40,
+    startPrice: 500,
+    dailyReturnPct: 0.1,
+    vixStart: 14,
+    vixEnd: 29,
+    vix3mOffset: 1.2,
+    bullishBars: true,
+  });
+  const report = computeMarketHealthReport({
+    spyCandles: data.spy,
+    vixCandles: data.vix,
+    vix3mCandles: data.vix3m,
+    tltCandles: data.tlt,
+    flowBenchmarkCandles: { SPY: data.spy, QQQ: data.qqq, XLK: data.xlk },
+  });
+  assert.ok(
+    typeof report.current.vixHistoricalPercentile === 'number' &&
+      report.current.vixHistoricalPercentile >= 90,
+    `Expected VIX 29 to be >= 90th pct, got ${report.current.vixHistoricalPercentile}`,
+  );
+  assert.equal(report.current.vixHistoricalRegime, 'STRESS_TOP_DECILE');
+  assert.ok(
+    typeof report.current.vix5dChangePct === 'number' && report.current.vix5dChangePct > 0,
+    `Expected positive 5D VIX velocity, got ${report.current.vix5dChangePct}`,
+  );
+});
+
+

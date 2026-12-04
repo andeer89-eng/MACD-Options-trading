@@ -1,3 +1,8 @@
+import {
+  isDefinedRiskVerticalCreditSpreadLegs,
+  type PortfolioRiskOrderLeg,
+} from '../../src/utils/portfolioRiskEngine.ts';
+
 export type BotOrderBlockReason = 'KILL_SWITCH' | 'NOT_ARMED';
 
 export interface BotExecutionGateConfig {
@@ -21,14 +26,30 @@ export function getBotOrderBlockReason(
 export type BotOptionCapabilityViolation = 'UNSUPPORTED_OPTION_STRATEGY' | null;
 
 /**
- * Automated options capability: long Call/Put buys and cash-secured short puts.
+ * Automated options capability: long Call/Put buys, cash-secured short puts,
+ * and defined-risk 2-leg vertical credit spreads (Bull Put / Bear Call Spread).
  * Existing position closes are routed through the separate close-position
  * endpoint; naked short calls (sell-to-open call) remain blocked.
  */
 export function getBotOptionCapabilityViolation(input: {
   symbol: string;
   side: string;
+  orderClass?: string;
+  legs?: Array<{ symbol?: string; side?: string; ratio_qty?: number; position_intent?: string }>;
 }): BotOptionCapabilityViolation {
+  const orderClass = String(input.orderClass || '').trim().toLowerCase();
+  if (orderClass === 'mleg') {
+    const normalizedLegs: PortfolioRiskOrderLeg[] = Array.isArray(input.legs)
+      ? input.legs.map((leg) => ({
+          symbol: String(leg?.symbol || '').trim().toUpperCase(),
+          side: String(leg?.side || '').toLowerCase() === 'sell' ? 'sell' : 'buy',
+          ratio_qty: leg?.ratio_qty !== undefined ? Number(leg.ratio_qty) : undefined,
+          position_intent: leg?.position_intent ? String(leg.position_intent) : undefined,
+        }))
+      : [];
+    const spreadCheck = isDefinedRiskVerticalCreditSpreadLegs(normalizedLegs);
+    return spreadCheck.valid ? null : 'UNSUPPORTED_OPTION_STRATEGY';
+  }
   const symbol = String(input.symbol || '').toUpperCase();
   const isOccOption = /^[A-Z]{1,6}\d{6}[CP]\d{8}$/.test(symbol);
   if (!isOccOption) return null;

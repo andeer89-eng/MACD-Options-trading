@@ -68,6 +68,8 @@ export interface TickerOptionsSummary {
   ivPercentilePct: number | null;
   crossSectionalIvPercentilePct?: number | null;
   historicalVol30dPct: number | null;
+  vrpSpreadPct?: number | null;
+  vrpRegime?: 'VRP_RICH' | 'VRP_FAIR' | 'VRP_CHEAP' | 'UNAVAILABLE';
   maxPainStrike: number | null;
   zeroGexFlipPrice: number | null;
   totalGexMillions: number | null;
@@ -263,6 +265,8 @@ export function createUnavailableTickerOptionsSummary(
     ivRankPct: null,
     ivPercentilePct: null,
     historicalVol30dPct,
+    vrpSpreadPct: null,
+    vrpRegime: 'UNAVAILABLE',
     maxPainStrike: null,
     zeroGexFlipPrice: null,
     totalGexMillions: null,
@@ -516,6 +520,23 @@ export function summarizeCboeOptionsChain(params: {
 
   const putCallRatio = totalCallVol > 0 ? Number((totalPutVol / totalCallVol).toFixed(2)) : null;
   const putCallOiRatio = totalCallOi > 0 ? Number((totalPutOi / totalCallOi).toFixed(2)) : null;
+  const validAtmIvForVrp = impliedVolatilityPct !== null && impliedVolatilityPct >= 3.0 ? impliedVolatilityPct : null;
+  const vrpSpreadPct =
+    validAtmIvForVrp !== null && hv30 !== null
+      ? Number((validAtmIvForVrp - hv30).toFixed(1))
+      : null;
+  const ivHvRatio =
+    validAtmIvForVrp !== null && hv30 !== null && hv30 > 0
+      ? validAtmIvForVrp / hv30
+      : null;
+  const vrpRegime: TickerOptionsSummary['vrpRegime'] =
+    vrpSpreadPct === null || ivHvRatio === null
+      ? 'UNAVAILABLE'
+      : vrpSpreadPct >= 3.0 || ivHvRatio >= 1.15
+      ? 'VRP_RICH'
+      : vrpSpreadPct <= -3.0 || ivHvRatio <= 0.85
+      ? 'VRP_CHEAP'
+      : 'VRP_FAIR';
 
   return {
     symbol,
@@ -525,6 +546,8 @@ export function summarizeCboeOptionsChain(params: {
     ivPercentilePct,
     crossSectionalIvPercentilePct,
     historicalVol30dPct: hv30,
+    vrpSpreadPct,
+    vrpRegime,
     maxPainStrike,
     zeroGexFlipPrice,
     totalGexMillions: Number((wholeChainNetGex / 1_000_000).toFixed(2)),

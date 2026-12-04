@@ -15,6 +15,11 @@ import {
   resolveOptionsCommissionPerContract,
   resetOptionsPortfolio,
   saveOptionsPortfolio,
+  evaluateOptionPositionExitDecision,
+  computeOptionMidpointLimitPrice,
+  selectClosedValidDailyCandlesFrontend,
+  evaluateOptionRegimePolicy,
+  selectVerticalCreditSpreadCandidate,
 } from './optionsAutomatedPortfolio.ts';
 
 function runOptionsCycle(
@@ -846,3 +851,217 @@ test('live broker metrics are explicitly unavailable when option Greeks are miss
   assert.equal(stats.dailyThetaIncome, 0);
   assert.equal(stats.netDeltaExposure, 0);
 });
+
+test('evaluateOptionPositionExitDecision enforces SL, Rule #4 strike defense, and Long 2-DTE theta guard', () => {
+  // 1. Short put Rule #4 strike-test defense when spot comes within 1% of strike
+  const shortStrikeDefense = evaluateOptionPositionExitDecision(
+    { boughtSold: 'Sold', optionType: 'PUT', strike: 580, dteDaysRemaining: 6, unrealizedPnLPercent: -25 },
+    75,
+    584.5, // (584.5 - 580) / 584.5 = 0.77% <= 1.0%
+  );
+  assert.equal(shortStrikeDefense.shouldExit, true);
+  assert.equal(shortStrikeDefense.reasonCode, 'STRIKE_DEFENSE_RULE_4');
+
+  // 2. Short put safe cushion stays open
+  const shortHold = evaluateOptionPositionExitDecision(
+    { boughtSold: 'Sold', optionType: 'PUT', strike: 560, dteDaysRemaining: 6, unrealizedPnLPercent: 30 },
+    75,
+    595, // ~5.88% OTM
+  );
+  assert.equal(shortHold.shouldExit, false);
+  assert.equal(shortHold.reasonCode, 'HOLD');
+
+  // 3. Long option hard stop-loss at <= -45%
+  const longStop = evaluateOptionPositionExitDecision(
+    { boughtSold: 'Bought', optionType: 'CALL', strike: 600, dteDaysRemaining: 10, unrealizedPnLPercent: -48 },
+    75,
+    592,
+  );
+  assert.equal(longStop.shouldExit, true);
+  assert.equal(longStop.reasonCode, 'STOP_LOSS');
+
+  // 4. Long option 2-DTE theta guard
+  const longDteGuard = evaluateOptionPositionExitDecision(
+    { boughtSold: 'Bought', optionType: 'CALL', strike: 600, dteDaysRemaining: 2, unrealizedPnLPercent: 5 },
+    75,
+    599,
+  );
+  assert.equal(longDteGuard.shouldExit, true);
+  assert.equal(longDteGuard.reasonCode, 'LONG_DTE_THETA_GUARD');
+});
+
+test('computeOptionMidpointLimitPrice prices sells at midpoint and buys cleanly inside NBBO', () => {
+  assert.equal(computeOptionMidpointLimitPrice(2.00, 2.40, 'sell'), 2.20);
+  assert.equal(computeOptionMidpointLimitPrice(2.00, 2.40, 'buy'), 2.26);
+  // Wide spread edge clamp
+  const sellWide = computeOptionMidpointLimitPrice(1.10, 1.35, 'sell');
+  assert.ok(sellWide >= 1.10 && sellWide <= 1.35);
+});
+
+test('selectClosedValidDailyCandlesFrontend drops open intraday bar and malformed bars', () => {
+  const nowMs = Date.UTC(2026, 11, 4, 15, 0, 0);
+  const bars = [
+    { timestamp: Date.UTC(2026, 11, 2, 0, 0, 0), open: 100, high: 102, low: 99, close: 101, volume: 1000 },
+    { timestamp: Date.UTC(2026, 11, 3, 0, 0, 0), open: 101, high: 98, low: 99, close: 100, volume: 1000 }, // malformed high < low
+    { timestamp: Date.UTC(2026, 11, 4, 0, 0, 0), open: 101, high: 103, low: 100, close: 102, volume: 500 }, // open intraday (<24h)
+  ];
+  const valid = selectClosedValidDailyCandlesFrontend(bars, nowMs);
+  assert.equal(valid.length, 1);
+  assert.equal(valid[0].close, 101);
+});
+
+test('relearnOptionsMemoryFromHistory isolates Long Option win rates from Short Put delta cap and calibrates TP', () => {
+  const base = initDefaultOptionsPortfolio(100_000);
+  base.tradeHistory = [
+    // 3 winning short puts @ 68%, 70%, 72% -> median 70.0%, Bayesian Short WR high -> delta stays 0.12
+    {
+      id: 'sp-1', date: '2026-11-01', ticker: 'SPY', boughtSold: 'Sold', contract: 'SPY261108P00560000',
+      strike: 560, optionType: 'PUT', expiration: 'Nov 08, 2026', expirationDateStr: '2026-11-08',
+      profitDollars: 140, profitPercent: 70, status: 'Closed', outcomeReason: 'Early Take-Profit',
+      underlyingPriceAtEntry: 590, strikeDistancePercent: 5.0, delta: 0.12, thetaPerDay: 2,
+      tradingWarzPattern: 'INSIDE_BAR', goldenZoneSupportLevel: 565, whyOpenedThesis: 'Win SP1',
+    },
+    {
+      id: 'sp-2', date: '2026-11-05', ticker: 'QQQ', boughtSold: 'Sold', contract: 'QQQ261112P00480000',
+      strike: 480, optionType: 'PUT', expiration: 'Nov 12, 2026', expirationDateStr: '2026-11-12',
+      profitDollars: 136, profitPercent: 68, status: 'Closed', outcomeReason: 'Early Take-Profit',
+      underlyingPriceAtEntry: 505, strikeDistancePercent: 4.9, delta: 0.11, thetaPerDay: 2,
+      tradingWarzPattern: 'HOLY_GRAIL', goldenZoneSupportLevel: 485, whyOpenedThesis: 'Win SP2',
+    },
+    {
+      id: 'sp-3', date: '2026-11-10', ticker: 'IWM', boughtSold: 'Sold', contract: 'IWM261117P00210000',
+      strike: 210, optionType: 'PUT', expiration: 'Nov 17, 2026', expirationDateStr: '2026-11-17',
+      profitDollars: 144, profitPercent: 72, status: 'Closed', outcomeReason: 'Early Take-Profit',
+      underlyingPriceAtEntry: 222, strikeDistancePercent: 5.4, delta: 0.12, thetaPerDay: 1.5,
+      tradingWarzPattern: 'NIRVANA', goldenZoneSupportLevel: 212, whyOpenedThesis: 'Win SP3',
+    },
+    // 2 losing directional Long Calls (Bought) that would otherwise tank overall win rate to 60%!
+    {
+      id: 'lc-1', date: '2026-11-12', ticker: 'NVDA', boughtSold: 'Bought', contract: 'NVDA261126C00145000',
+      strike: 145, optionType: 'CALL', expiration: 'Nov 26, 2026', expirationDateStr: '2026-11-26',
+      profitDollars: -90, profitPercent: -45, status: 'Closed', outcomeReason: 'Stop-Loss',
+      underlyingPriceAtEntry: 140, strikeDistancePercent: 0, delta: 0.42, thetaPerDay: -1.5,
+      tradingWarzPattern: 'BREAKOUT', goldenZoneSupportLevel: 138, whyOpenedThesis: 'Long Call Loss 1',
+    },
+    {
+      id: 'lc-2', date: '2026-11-14', ticker: 'AAPL', boughtSold: 'Bought', contract: 'AAPL261128C00235000',
+      strike: 235, optionType: 'CALL', expiration: 'Nov 28, 2026', expirationDateStr: '2026-11-28',
+      profitDollars: -80, profitPercent: -40, status: 'Closed', outcomeReason: 'Stop-Loss',
+      underlyingPriceAtEntry: 230, strikeDistancePercent: 0, delta: 0.40, thetaPerDay: -1.2,
+      tradingWarzPattern: 'BREAKOUT', goldenZoneSupportLevel: 226, whyOpenedThesis: 'Long Call Loss 2',
+    },
+  ];
+
+  const relearned = relearnOptionsMemoryFromHistory(base);
+  assert.equal(relearned.activeMemory.calibratedMaxDelta, 0.12, 'Short put delta ceiling stays 0.12 because Long Call losses do not penalize Short Puts');
+  assert.equal(relearned.activeMemory.calibratedProfitTakePct, 70, 'Empirical TP calibrates to median short-put winner (70%)');
+  assert.match(relearned.activeMemory.episodes[3].strategy, /Long Call Momentum/);
+  assert.equal(relearned.activeMemory.episodes[3].dte, 14);
+  assert.ok(relearned.activeMemory.learnedRules.some((r) => r.includes('LONG OPTIONS CONVEXITY')));
+});
+
+test('evaluateOptionRegimePolicy throttles weak setups when Bayesian multiplier <= 0.78', () => {
+  const policy = evaluateOptionRegimePolicy(
+    {
+      'OPTIONS|SENT|Fear': {
+        regimeKey: 'OPTIONS|SENT|Fear',
+        assetMode: 'OPTIONS',
+        axis: 'SENTIMENT',
+        label: 'Fear',
+        tradesCount: 5,
+        effectiveN: 4.5,
+        winsCount: 1,
+        lossesCount: 4,
+        winRate: 20,
+        totalPnL: -500,
+        expectancyDollars: -100,
+        avgRealizedR: -0.8,
+        rawPerformanceFactor: 0.55,
+        shrunkMultiplier: 0.65,
+        recommendedMinQualityDelta: 6,
+        recommendedAtrStopDelta: 0.2,
+        sampleSufficient: false,
+        confidenceRating: 'CAUTIONARY',
+      },
+    },
+    { current: { label: 'Fear', vix: 24 } } as any,
+  );
+  assert.equal(policy.shouldThrottleWeakSetups, true);
+  assert.equal(policy.multiplier, 0.65);
+});
+
+test('selectVerticalCreditSpreadCandidate picks defined-risk Bull Put and Bear Call spreads <= 1% equity risk', () => {
+  const bullPutSelection = selectVerticalCreditSpreadCandidate({
+    strategyType: 'BULL_PUT_SPREAD',
+    underlyingPrice: 590,
+    equity: 100_000,
+    contracts: [
+      {
+        symbol: 'SPY261218P00570000',
+        expiration_date: '2026-12-18',
+        type: 'put',
+        strike_price: 570,
+        tradable: true,
+        quote: { isUsable: true, bidPrice: 2.30, askPrice: 2.50, spreadPercent: 8.3, delta: -0.18, impliedVolatility: 0.21 },
+      },
+      {
+        symbol: 'SPY261218P00565000',
+        expiration_date: '2026-12-18',
+        type: 'put',
+        strike_price: 565,
+        tradable: true,
+        quote: { isUsable: true, bidPrice: 1.25, askPrice: 1.45, spreadPercent: 14.8, delta: -0.12, impliedVolatility: 0.21 },
+      },
+      {
+        symbol: 'SPY261218P00550000',
+        expiration_date: '2026-12-18',
+        type: 'put',
+        strike_price: 550,
+        tradable: true,
+        quote: { isUsable: true, bidPrice: 0.45, askPrice: 0.55, spreadPercent: 20.0, delta: -0.05, impliedVolatility: 0.22 },
+      },
+    ],
+    targetDelta: 0.16,
+    floorOrCeilingStrike: 575,
+    maxSingleOptionLossPct: 1.0,
+  });
+  assert.equal(bullPutSelection.selected, true);
+  if (bullPutSelection.selected) {
+    assert.equal(bullPutSelection.spreadType, 'BULL_PUT_CREDIT_SPREAD');
+    assert.equal(bullPutSelection.shortSymbol, 'SPY261218P00570000');
+    assert.equal(bullPutSelection.longSymbol, 'SPY261218P00565000');
+    assert.equal(bullPutSelection.width, 5);
+    assert.equal(bullPutSelection.netCreditPerShare, 1.05);
+    assert.equal(bullPutSelection.limitPrice, -1.05);
+    assert.equal(bullPutSelection.maxLossUsd, 395);
+    assert.ok(bullPutSelection.maxLossPct <= 1.0);
+  }
+
+  const bearCallTooWide = selectVerticalCreditSpreadCandidate({
+    strategyType: 'BEAR_CALL_SPREAD',
+    underlyingPrice: 590,
+    equity: 20_000,
+    contracts: [
+      {
+        symbol: 'SPY261218C00610000',
+        expiration_date: '2026-12-18',
+        type: 'call',
+        strike_price: 610,
+        tradable: true,
+        quote: { isUsable: true, bidPrice: 2.00, askPrice: 2.20, spreadPercent: 9.5, delta: 0.18, impliedVolatility: 0.20 },
+      },
+      {
+        symbol: 'SPY261218C00620000',
+        expiration_date: '2026-12-18',
+        type: 'call',
+        strike_price: 620,
+        tradable: true,
+        quote: { isUsable: true, bidPrice: 0.90, askPrice: 1.10, spreadPercent: 20.0, delta: 0.09, impliedVolatility: 0.20 },
+      },
+    ],
+    targetDelta: 0.16,
+    maxSingleOptionLossPct: 1.0, // $200 max allowed, $10 spread = $890 loss
+  });
+  assert.equal(bearCallTooWide.selected, false);
+});
+

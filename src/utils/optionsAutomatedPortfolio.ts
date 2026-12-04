@@ -56,6 +56,7 @@ import {
   type RegimePerformanceStat,
   type TradeEpisode,
 } from './activeLearningEngine.ts';
+import { evaluateVerticalCreditSpreadOrderRisk } from './portfolioRiskEngine.ts';
 
 export interface OptionsPosition {
   id: string;
@@ -153,7 +154,24 @@ export interface OptionsActiveMemoryState {
   lastUpdated: string;
 }
 
-export type OptionsBotStrategyMode = 'SELL_PUT' | 'BUY_LONG' | 'BOTH';
+export type OptionsBotStrategyMode = 'SELL_PUT' | 'CREDIT_SPREAD' | 'BUY_LONG' | 'BOTH';
+
+export interface OptionCandidateFunnelDiagnostic {
+  symbol: string;
+  spotPrice: number | null;
+  patternLabel: string;
+  setupGrade: 'A+' | 'A' | 'B' | 'NEUTRAL';
+  direction: 'BULLISH' | 'BEARISH' | 'NEUTRAL';
+  structuralRegime: string;
+  hv30Pct: number | null;
+  vrpSpreadPct: number | null;
+  calibratedDteLabel: string;
+  modeEvaluated: string;
+  selectedContract?: string;
+  maxLossPctEquity?: number | null;
+  outcome: 'SUBMITTED' | 'ELIGIBLE' | 'SKIPPED' | 'ERROR';
+  reason: string;
+}
 
 export interface OptionsPortfolioAccount {
   startingBalance: number;
@@ -171,8 +189,10 @@ export interface OptionsPortfolioAccount {
   targetDelta: number; // 0.08 to 0.16
   profitTakePercent: number; // 60% to 90%
   minDte: number; // 4 to 14 days
+  /** Dynamically calibrates target DTE window from live IV Rank / VRP when true (default true). */
+  useDynamicDteCalibration?: boolean;
   maxOpenPositions: number; // default 2
-  /** Strategy mode: Short Put income ('SELL_PUT'), Long Call/Put trend ('BUY_LONG'), or both ('BOTH'). */
+  /** Strategy mode: Short Put ('SELL_PUT'), Defined-Risk Vertical Spread ('CREDIT_SPREAD'), Long Call/Put ('BUY_LONG'), or adaptive all ('BOTH'). */
   optionStrategyMode?: OptionsBotStrategyMode;
   /** Broker commission per contract per execution leg; defaults to 0.65. */
   commissionPerContract?: number;
@@ -324,6 +344,17 @@ export function synthesizeOptionsEpisodesFromHistory(
     let reflectionCritique = '';
     let learnedRule = '';
     let synapticWeightDelta = 0;
+    const isLongTrade = trade.boughtSold === 'Bought';
+    const isLongPut = isLongTrade && trade.optionType === 'PUT';
+    const tradeStrategyLabel = isLongTrade
+      ? (trade.optionType === 'CALL' ? `Long Call Momentum (${patternLabel})` : `Long Put Hedge (${patternLabel})`)
+      : `Cash-Secured Short Put (${patternLabel})`;
+    const parsedEntryMs = Date.parse(`${String(trade.date || '').slice(0, 10)}T00:00:00Z`);
+    const parsedExpMs = Date.parse(`${String(trade.expirationDateStr || '').slice(0, 10)}T00:00:00Z`);
+    const computedDte =
+      Number.isFinite(parsedEntryMs) && Number.isFinite(parsedExpMs)
+        ? Math.max(1, Math.min(90, Math.round((parsedExpMs - parsedEntryMs) / 86_400_000)))
+        : 7;
 
     if (outcome === 'WIN') {
       synapticWeightDelta = Math.min(0.25, Number((0.05 + (trade.profitPercent / 100) * 0.10).toFixed(3)));
@@ -335,6 +366,11 @@ export function synthesizeOptionsEpisodesFromHistory(
       } else if (String(trade.outcomeReason).startsWith('Expired ITM')) {
         reflectionCritique = `The option expired ITM and was assigned/exercised; after intrinsic settlement, net P&L was +${trade.profitDollars.toFixed(2)} (${trade.profitPercent.toFixed(1)}% of premium at risk).${ctxTag}`;
         learnedRule = `Treat ITM expiration as assignment/exercise with intrinsic-value settlement; never classify it as a 100% premium win.`;
+      } else if (isLongTrade) {
+        reflectionCritique = `Captured +${trade.profitPercent}% directional gain on ${isLongPut ? 'Long Put' : 'Long Call'} ${trade.contract} (+$${trade.profitDollars.toFixed(2)}) with strictly bounded debit risk.${ctxTag}`;
+        learnedRule = entryCtx
+          ? `[${entryCtx.sentimentLabel}] Directional ${trade.optionType} momentum entries aligned with TradingWarz ${patternLabel} delivered positive convexity.`
+          : `Directional ${trade.optionType} entries work best when cheap IV aligns with TradingWarz breakout compression.`;
       } else {
         reflectionCritique = `Executed disciplined early profit-take (${trade.profitPercent}%) on ${trade.contract}, banking +${trade.profitDollars.toFixed(2)} within weekly cycle and liberating collateral.${ctxTag}`;
         learnedRule = entryCtx
@@ -352,16 +388,18 @@ export function synthesizeOptionsEpisodesFromHistory(
         : `Realized options loss on ${trade.contract}: -${Math.abs(trade.profitDollars).toFixed(2)}. The observed loss, not an assumed expiry win, was used for learning.${ctxTag}`;
       learnedRule = String(trade.outcomeReason).startsWith('Expired ITM')
         ? `Reassess strike distance and tail-risk limits; a short option can lose more than its entire premium at expiration.`
-        : `Use realized broker or intrinsic-settlement P&L for options learning and verify all execution inputs.`;
+        : isLongTrade
+        ? `Enforce strict -45% stop-loss and 2-DTE exit on Long ${trade.optionType}s to prevent theta decay erosion.`
+        : `Use realized broker or intrinsic-settlement P&L for options learning and enforce defensive -175% / strike-test exits.`;
     }
 
     return {
       id: `opt-ep-hist-${idx + 1}`,
       timestamp: trade.date,
       contract: trade.contract,
-      strategy: `S&P 500 Put Harvesting (${patternLabel})`,
+      strategy: tradeStrategyLabel,
       delta: trade.delta,
-      dte: 7,
+      dte: computedDte,
       tradingWarzPattern: patternLabel,
       pnl: trade.profitDollars,
       pnlPercent: trade.profitPercent,
@@ -411,6 +449,7 @@ export function initDefaultOptionsPortfolio(startingCapital: number = 2000): Opt
     targetDelta: 0.12,
     profitTakePercent: 75.0,
     minDte: 5,
+    useDynamicDteCalibration: true,
     maxOpenPositions: 2,
     optionStrategyMode: 'BOTH',
     commissionPerContract: OPTIONS_COMMISSION_PER_CONTRACT,
@@ -433,40 +472,83 @@ export function relearnOptionsMemoryFromHistory(
   ];
   const allEpisodes = synthesizeOptionsEpisodesFromHistory(historyToUse, marketHealth);
 
-  const syntheticForMatrix: TradeEpisode[] = allEpisodes.map((ep) => ({
-    id: ep.id,
-    timestamp: ep.timestamp,
-    symbol: ep.contract,
-    companyName: ep.contract,
-    setupType: ep.tradingWarzPattern || 'GOLDEN ZONE PUT',
-    direction: 'BULLISH',
-    assetMode: 'OPTIONS',
-    entryPrice: 1,
-    exitPrice: 1,
-    pnl: ep.pnl,
-    pnlPercent: ep.pnlPercent,
-    realizedR: ep.pnl >= 0 ? Math.min(3, ep.pnlPercent / 35) : Math.max(-3, ep.pnlPercent / 35),
-    outcome: ep.outcome,
-    qualityScore: 80,
-    atrPercent: 2.0,
-    entryMarketContext: ep.entryMarketContext ?? null,
-    reflectionCritique: ep.reflectionCritique,
-    learnedRule: ep.learnedRule,
-    synapticWeightDelta: ep.synapticWeightDelta,
-  }));
+  const syntheticForMatrix: TradeEpisode[] = allEpisodes.map((ep, idx) => {
+    const srcTrade = historyToUse[idx];
+    const isLongPut = srcTrade?.boughtSold === 'Bought' && srcTrade?.optionType === 'PUT';
+    return {
+      id: ep.id,
+      timestamp: ep.timestamp,
+      symbol: ep.contract,
+      companyName: ep.contract,
+      setupType: ep.tradingWarzPattern || 'GOLDEN ZONE PUT',
+      direction: isLongPut ? 'BEARISH' : 'BULLISH',
+      assetMode: 'OPTIONS',
+      entryPrice: 1,
+      exitPrice: 1,
+      pnl: ep.pnl,
+      pnlPercent: ep.pnlPercent,
+      realizedR: ep.pnl >= 0 ? Math.min(3, ep.pnlPercent / 35) : Math.max(-3, ep.pnlPercent / 35),
+      outcome: ep.outcome,
+      qualityScore: 80,
+      atrPercent: 2.0,
+      entryMarketContext: ep.entryMarketContext ?? null,
+      reflectionCritique: ep.reflectionCritique,
+      learnedRule: ep.learnedRule,
+      synapticWeightDelta: ep.synapticWeightDelta,
+    };
+  });
   const regimeStats = recomputeRegimeMatrix(syntheticForMatrix, { assetMode: 'OPTIONS' });
 
-  const wins = allEpisodes.filter((e) => e.outcome === 'WIN').length;
-  const winRate = allEpisodes.length > 0 ? (wins / allEpisodes.length) * 100 : 100;
+  // Calibrate Short-Put delta ONLY from short-put trades (so directional long options don't artificially suppress delta to 0.08)
+  // and smooth with Bayesian K=2 prior at 90% expected win rate once n >= 3.
+  const shortPutIndices = historyToUse
+    .map((t, i) => ({ t, ep: allEpisodes[i] }))
+    .filter((item) => item.t?.boughtSold !== 'Bought');
+  const shortPutWins = shortPutIndices.filter((item) => item.ep?.outcome === 'WIN').length;
+  const smoothedShortWinRate =
+    shortPutIndices.length >= 3
+      ? ((shortPutWins + 2 * 0.90) / (shortPutIndices.length + 2)) * 100
+      : 100;
 
   let calibratedMaxDelta = 0.12;
-  if (winRate >= 98.0) {
+  if (smoothedShortWinRate >= 93.0) {
     calibratedMaxDelta = 0.12;
-  } else if (winRate >= 90.0) {
+  } else if (smoothedShortWinRate >= 86.0) {
     calibratedMaxDelta = 0.10;
   } else {
     calibratedMaxDelta = 0.08;
   }
+
+  // Empirical profit-take target calibration from realized winning captures (clamped [60%, 85%])
+  const winningShortCaptures = shortPutIndices
+    .filter((item) => item.ep?.outcome === 'WIN' && Number.isFinite(item.ep.pnlPercent) && item.ep.pnlPercent > 0)
+    .map((item) => Math.min(95, Math.max(40, item.ep.pnlPercent)))
+    .sort((a, b) => a - b);
+  const winningAllCaptures = allEpisodes
+    .filter((ep) => ep.outcome === 'WIN' && Number.isFinite(ep.pnlPercent) && ep.pnlPercent > 0)
+    .map((ep) => Math.min(95, Math.max(40, ep.pnlPercent)))
+    .sort((a, b) => a - b);
+  const capturePool = winningShortCaptures.length >= 3 ? winningShortCaptures : winningAllCaptures;
+  let calibratedProfitTakePct = 75.0;
+  if (capturePool.length >= 3) {
+    const mid = Math.floor(capturePool.length / 2);
+    const medianCapture = capturePool[mid];
+    calibratedProfitTakePct = Number(Math.max(60, Math.min(85, medianCapture)).toFixed(1));
+  }
+
+  const longTradeItems = historyToUse
+    .map((t, i) => ({ t, ep: allEpisodes[i] }))
+    .filter((item) => item.t?.boughtSold === 'Bought');
+  const longInsight =
+    longTradeItems.length > 0
+      ? (() => {
+          const longWins = longTradeItems.filter((item) => item.ep?.outcome === 'WIN').length;
+          const longPnl = longTradeItems.reduce((sum, item) => sum + (item.ep?.pnl || 0), 0);
+          return `[LONG OPTIONS CONVEXITY]: ${longWins}/${longTradeItems.length} wins (${
+            longPnl >= 0 ? '+' : '-'
+          }$${Math.abs(longPnl).toFixed(0)} net) evaluated separately from Short Put Delta cap.`;
+        })()
+      : null;
 
   const totalThetaHarvested = historyToUse.reduce((sum, t) => sum + (t.profitDollars || 0), 0);
 
@@ -485,7 +567,7 @@ export function relearnOptionsMemoryFromHistory(
     regimeStats,
     learningIterations: allEpisodes.length,
     calibratedMaxDelta,
-    calibratedProfitTakePct: 75.0,
+    calibratedProfitTakePct,
     totalThetaHarvested: Number(totalThetaHarvested.toFixed(2)),
     lastUpdated: new Date().toISOString(),
     learnedRules: [
@@ -494,6 +576,7 @@ export function relearnOptionsMemoryFromHistory(
       'Auto-close options when 65% - 85% of total premium is captured early rather than taking tail gamma risk into expiry.',
       'If market conditions trigger VIX expansion (>22), widen strike distance to at least 4.5% OTM.',
       'On rapid market sell-offs testing strike within 1.0%, execute defensive break-even exit per Rule 4 to protect 100% of collateral.',
+      ...(longInsight ? [longInsight] : []),
       ...regimeRuleInsights,
     ],
   };
@@ -1226,3 +1309,436 @@ export function exportOptionsLogsToCSV(account: OptionsPortfolioAccount): string
 
   return [headers.join(','), ...rows.map((r) => r.join(','))].join('\n');
 }
+
+export interface OptionPositionExitDecision {
+  shouldExit: boolean;
+  reasonCode:
+    | 'EXPIRATION'
+    | 'PROFIT_TARGET'
+    | 'STOP_LOSS'
+    | 'STRIKE_DEFENSE_RULE_4'
+    | 'LONG_DTE_THETA_GUARD'
+    | 'HOLD';
+  reason: string;
+  strikeDistancePct: number | null;
+}
+
+/**
+ * Live Alpaca option exit evaluator:
+ * 1) Expiration guard (DTE <= 0)
+ * 2) Early Profit-Take target (configurable ceiling, capped at 80% for Long options)
+ * 3) Hard Stop-Loss (-45% Long debit, -175% Short Put premium)
+ * 4) Rule #4 / #5 Strike-Test Defense (Short Put when live spot drops within <= 1.0% of strike)
+ * 5) Long Option 2-DTE Theta Cliff Guard (exit losing/flat long options at <= 2 DTE)
+ */
+export function evaluateOptionPositionExitDecision(
+  pos: Pick<
+    OptionsPosition,
+    'boughtSold' | 'optionType' | 'strike' | 'dteDaysRemaining' | 'unrealizedPnLPercent'
+  >,
+  profitTakePercent: number,
+  liveUnderlyingPrice?: number | null,
+): OptionPositionExitDecision {
+  const isLong = pos.boughtSold === 'Bought';
+  const spot =
+    typeof liveUnderlyingPrice === 'number' && Number.isFinite(liveUnderlyingPrice) && liveUnderlyingPrice > 0
+      ? liveUnderlyingPrice
+      : null;
+
+  let strikeDistancePct: number | null = null;
+  if (spot !== null && pos.strike > 0) {
+    strikeDistancePct =
+      pos.optionType === 'PUT'
+        ? Number((((spot - pos.strike) / spot) * 100).toFixed(2))
+        : Number((((pos.strike - spot) / spot) * 100).toFixed(2));
+  }
+
+  if (pos.dteDaysRemaining <= 0) {
+    return {
+      shouldExit: true,
+      reasonCode: 'EXPIRATION',
+      reason: `Expiration Day (0 DTE) close to avoid assignment/exercise risk`,
+      strikeDistancePct,
+    };
+  }
+
+  const effectiveProfitTarget = isLong ? Math.min(80, profitTakePercent) : profitTakePercent;
+  if (pos.unrealizedPnLPercent >= effectiveProfitTarget) {
+    return {
+      shouldExit: true,
+      reasonCode: 'PROFIT_TARGET',
+      reason: `${pos.unrealizedPnLPercent.toFixed(1)}% profit target reached (≥${effectiveProfitTarget.toFixed(0)}%)`,
+      strikeDistancePct,
+    };
+  }
+
+  if (isLong && pos.unrealizedPnLPercent <= -45) {
+    return {
+      shouldExit: true,
+      reasonCode: 'STOP_LOSS',
+      reason: `Long option defensive stop-loss triggered (${pos.unrealizedPnLPercent.toFixed(1)}% ≤ -45%)`,
+      strikeDistancePct,
+    };
+  }
+
+  if (!isLong && pos.unrealizedPnLPercent <= -175) {
+    return {
+      shouldExit: true,
+      reasonCode: 'STOP_LOSS',
+      reason: `Short option tail-loss cap triggered (${pos.unrealizedPnLPercent.toFixed(1)}% ≤ -175%)`,
+      strikeDistancePct,
+    };
+  }
+
+  if (!isLong && strikeDistancePct !== null && strikeDistancePct <= 1.0 && pos.unrealizedPnLPercent < 10) {
+    return {
+      shouldExit: true,
+      reasonCode: 'STRIKE_DEFENSE_RULE_4',
+      reason: `Rule #4 strike-test defense (${strikeDistancePct.toFixed(2)}% cushion ≤ 1.0%)`,
+      strikeDistancePct,
+    };
+  }
+
+  if (isLong && pos.dteDaysRemaining <= 2 && pos.unrealizedPnLPercent < 25) {
+    return {
+      shouldExit: true,
+      reasonCode: 'LONG_DTE_THETA_GUARD',
+      reason: `Long option 2-DTE theta-cliff exit (${pos.dteDaysRemaining} DTE, ${pos.unrealizedPnLPercent.toFixed(1)}% P&L)`,
+      strikeDistancePct,
+    };
+  }
+
+  return {
+    shouldExit: false,
+    reasonCode: 'HOLD',
+    reason: 'Inside active risk corridor',
+    strikeDistancePct,
+  };
+}
+
+/**
+ * Computes an NBBO-compliant limit price avoiding blind market-side crossings.
+ * Short Put (sell) uses exact NBBO midpoint; Long Option (buy) uses 65% bid->ask price.
+ */
+export function computeOptionMidpointLimitPrice(
+  bidPrice: number,
+  askPrice: number,
+  side: 'sell' | 'buy',
+): number {
+  const safeBid = Math.max(0.01, bidPrice);
+  const safeAsk = Math.max(safeBid, askPrice);
+  const raw = side === 'sell' ? (safeBid + safeAsk) / 2 : safeBid + (safeAsk - safeBid) * 0.65;
+  const rounded = Number(raw.toFixed(2));
+  return Math.max(safeBid, Math.min(safeAsk, rounded));
+}
+
+/**
+ * Client-safe closed daily bar sanitizer matching server-side `selectClosedValidDailyCandles`.
+ */
+export function selectClosedValidDailyCandlesFrontend<
+  T extends { timestamp?: number; open?: number; high?: number; low?: number; close?: number; volume?: number },
+>(input: T[], nowMs: number = Date.now()): T[] {
+  if (!Array.isArray(input)) return [];
+  const oneDayMs = 24 * 60 * 60 * 1000;
+  const closed = input.filter((candle) => {
+    const ts = Number(candle?.timestamp);
+    return Number.isFinite(ts) && ts > 0 && ts + oneDayMs <= nowMs;
+  });
+  let prevTs = -Infinity;
+  const valid: T[] = [];
+  for (const candle of closed) {
+    const ts = Number(candle.timestamp);
+    const o = Number(candle.open);
+    const h = Number(candle.high);
+    const l = Number(candle.low);
+    const c = Number(candle.close);
+    const v = Number(candle.volume ?? 0);
+    if (
+      ts <= prevTs ||
+      ![o, h, l, c, v].every(Number.isFinite) ||
+      o <= 0 ||
+      h <= 0 ||
+      l <= 0 ||
+      c <= 0 ||
+      v < 0 ||
+      h < Math.max(o, c, l) ||
+      l > Math.min(o, c, h)
+    ) {
+      continue;
+    }
+    prevTs = ts;
+    valid.push(candle);
+  }
+  return valid;
+}
+
+/**
+ * Evaluates learned Bayesian K=8 OPTIONS regime multiplier for live market health.
+ */
+export function evaluateOptionRegimePolicy(
+  regimeStats: Record<string, RegimePerformanceStat> | undefined,
+  marketHealth?: MarketHealthReport | null,
+): { multiplier: number; shouldThrottleWeakSetups: boolean; shouldFavorQuality: boolean; note: string } {
+  if (!regimeStats || !marketHealth?.current) {
+    return { multiplier: 1, shouldThrottleWeakSetups: false, shouldFavorQuality: false, note: 'Neutral regime prior (1.00x)' };
+  }
+  const sentimentKey = `OPTIONS|SENT|${marketHealth.current.label}`;
+  const vix = marketHealth.current.vix;
+  const vixBucket =
+    typeof vix !== 'number' || !Number.isFinite(vix) || vix <= 0
+      ? 'UNKNOWN'
+      : vix < 16
+      ? 'LOW_VIX_<16'
+      : vix < 22
+      ? 'NORMAL_VIX_16_22'
+      : vix < 28
+      ? 'ELEVATED_VIX_22_28'
+      : 'CRISIS_VIX_>28';
+  const vixKey = `OPTIONS|VIX|${vixBucket}`;
+
+  const matched = [regimeStats[sentimentKey], regimeStats[vixKey]].filter(
+    (row): row is RegimePerformanceStat => Boolean(row && row.tradesCount >= 3),
+  );
+  if (matched.length === 0) {
+    return { multiplier: 1, shouldThrottleWeakSetups: false, shouldFavorQuality: false, note: 'Insufficient regime sample (1.00x)' };
+  }
+  const avgMultiplier = Number(
+    (matched.reduce((sum, r) => sum + r.shrunkMultiplier, 0) / matched.length).toFixed(2),
+  );
+  return {
+    multiplier: avgMultiplier,
+    shouldThrottleWeakSetups: avgMultiplier <= 0.78,
+    shouldFavorQuality: avgMultiplier >= 1.08,
+    note: `Regime scale ${avgMultiplier.toFixed(2)}x (${matched.map((m) => `${m.label}:${m.shrunkMultiplier}x`).join(', ')})`,
+  };
+}
+
+export interface VerticalSpreadContractQuoteInput {
+  symbol: string;
+  expiration_date: string;
+  type: 'put' | 'call';
+  strike_price: number;
+  tradable?: boolean;
+  quote?: {
+    isUsable: boolean;
+    bidPrice: number | null;
+    askPrice: number | null;
+    spreadPercent: number | null;
+    delta: number | null;
+    impliedVolatility?: number | null;
+  } | null;
+}
+
+export type VerticalCreditSpreadSelection =
+  | {
+      selected: true;
+      spreadType: 'BULL_PUT_CREDIT_SPREAD' | 'BEAR_CALL_CREDIT_SPREAD';
+      shortSymbol: string;
+      longSymbol: string;
+      shortStrike: number;
+      longStrike: number;
+      width: number;
+      netCreditPerShare: number;
+      /** Signed Alpaca multi-leg limit price (negative = minimum net credit received). */
+      limitPrice: number;
+      maxLossUsd: number;
+      maxLossPct: number;
+      popPercent: number;
+      returnOnRiskPct: number;
+      shortDelta: number | null;
+      impliedVolatility: number | null;
+      expirationDate: string;
+    }
+  | {
+      selected: false;
+      reason: string;
+    };
+
+/**
+ * Selects the optimal defined-risk Bull Put or Bear Call Vertical Credit Spread
+ * on high-priced symbols so worst-case max loss (width - netCredit) * 100 stays
+ * strictly under the portfolio per-trade equity cap (default 1%).
+ */
+export function selectVerticalCreditSpreadCandidate(params: {
+  strategyType: 'BULL_PUT_SPREAD' | 'BEAR_CALL_SPREAD';
+  underlyingPrice: number;
+  equity: number;
+  contracts: VerticalSpreadContractQuoteInput[];
+  targetDelta?: number;
+  floorOrCeilingStrike?: number | null;
+  maxSingleOptionLossPct?: number;
+  minCreditPerShare?: number;
+  minCreditToWidthRatio?: number;
+  excludedSymbols?: Set<string>;
+}): VerticalCreditSpreadSelection {
+  const {
+    strategyType,
+    underlyingPrice,
+    equity,
+    contracts,
+    targetDelta = 0.16,
+    floorOrCeilingStrike = null,
+    maxSingleOptionLossPct = 1.0,
+    minCreditPerShare = 0.15,
+    minCreditToWidthRatio = 0.12,
+    excludedSymbols,
+  } = params;
+
+  if (!Number.isFinite(underlyingPrice) || underlyingPrice <= 0 || !Number.isFinite(equity) || equity <= 0) {
+    return { selected: false, reason: 'Invalid underlying price or equity for spread sizing.' };
+  }
+
+  const expectedOptionType: 'put' | 'call' = strategyType === 'BULL_PUT_SPREAD' ? 'put' : 'call';
+  const eligibleLegs = contracts.filter((c) => {
+    const q = c.quote;
+    return Boolean(
+      c.tradable !== false &&
+      c.type === expectedOptionType &&
+      (!excludedSymbols || !excludedSymbols.has(String(c.symbol).toUpperCase())) &&
+      q?.isUsable &&
+      q.bidPrice !== null &&
+      q.bidPrice > 0 &&
+      q.askPrice !== null &&
+      q.askPrice >= q.bidPrice &&
+      q.spreadPercent !== null &&
+      q.spreadPercent <= 25
+    );
+  });
+
+  if (eligibleLegs.length < 2) {
+    return {
+      selected: false,
+      reason: `Fewer than 2 tradable ${expectedOptionType.toUpperCase()} legs with fresh OPRA quotes.`,
+    };
+  }
+
+  const byExpiration = new Map<string, VerticalSpreadContractQuoteInput[]>();
+  for (const leg of eligibleLegs) {
+    const exp = String(leg.expiration_date || '');
+    const list = byExpiration.get(exp) ?? [];
+    list.push(leg);
+    byExpiration.set(exp, list);
+  }
+
+  const maxAllowedLossUsd = (equity * maxSingleOptionLossPct) / 100;
+  let best: {
+    score: number;
+    selection: Extract<VerticalCreditSpreadSelection, { selected: true }>;
+  } | null = null;
+  let sawSpreadTooWide = false;
+  let sawInsufficientCredit = false;
+
+  for (const [exp, legs] of byExpiration.entries()) {
+    if (legs.length < 2) continue;
+
+    const shortCandidates = legs.filter((leg) => {
+      const strike = leg.strike_price;
+      const absDelta = leg.quote?.delta !== null && leg.quote?.delta !== undefined ? Math.abs(leg.quote.delta) : null;
+      if (absDelta !== null && (absDelta < 0.06 || absDelta > 0.34)) return false;
+
+      if (strategyType === 'BULL_PUT_SPREAD') {
+        if (strike >= underlyingPrice * 0.995) return false;
+        if (floorOrCeilingStrike !== null && Number.isFinite(floorOrCeilingStrike) && strike > floorOrCeilingStrike * 1.005) {
+          return false;
+        }
+        return true;
+      }
+
+      if (strike <= underlyingPrice * 1.005) return false;
+      if (floorOrCeilingStrike !== null && Number.isFinite(floorOrCeilingStrike) && strike < floorOrCeilingStrike * 0.995) {
+        return false;
+      }
+      return true;
+    });
+
+    for (const shortLeg of shortCandidates) {
+      for (const longLeg of legs) {
+        if (shortLeg.symbol === longLeg.symbol) continue;
+        const width =
+          strategyType === 'BULL_PUT_SPREAD'
+            ? Number((shortLeg.strike_price - longLeg.strike_price).toFixed(4))
+            : Number((longLeg.strike_price - shortLeg.strike_price).toFixed(4));
+        if (width <= 0 || width > 25) continue;
+
+        const shortMid = ((shortLeg.quote!.bidPrice! + shortLeg.quote!.askPrice!) / 2);
+        const longMid = ((longLeg.quote!.bidPrice! + longLeg.quote!.askPrice!) / 2);
+        const rawNetCredit = Number((shortMid - longMid).toFixed(2));
+        if (!Number.isFinite(rawNetCredit) || rawNetCredit < minCreditPerShare || rawNetCredit >= width) {
+          if (width * 100 <= maxAllowedLossUsd * 1.5) sawInsufficientCredit = true;
+          continue;
+        }
+        if (rawNetCredit / width < minCreditToWidthRatio) {
+          sawInsufficientCredit = true;
+          continue;
+        }
+
+        const riskCheck = evaluateVerticalCreditSpreadOrderRisk({
+          shortSymbol: shortLeg.symbol,
+          longSymbol: longLeg.symbol,
+          contracts: 1,
+          netCreditPerShare: rawNetCredit,
+          equity,
+          maxSingleOptionLossPct,
+        });
+
+        if (!riskCheck.allowed || !riskCheck.spreadType) {
+          sawSpreadTooWide = true;
+          continue;
+        }
+
+        const maxRiskDollars = Math.max(1, riskCheck.maxLossUsd);
+        const returnOnRiskPct = Number((((rawNetCredit * 100) / maxRiskDollars) * 100).toFixed(2));
+        const absDelta = shortLeg.quote?.delta !== null && shortLeg.quote?.delta !== undefined
+          ? Math.abs(shortLeg.quote.delta)
+          : targetDelta;
+        const popPercent = Number(((1 - Math.min(0.95, Math.max(0.05, absDelta))) * 100).toFixed(1));
+        const deltaPenalty = Math.abs(absDelta - targetDelta) * 120;
+        const spreadFriction = ((shortLeg.quote!.spreadPercent || 0) + (longLeg.quote!.spreadPercent || 0)) * 0.25;
+        const score = returnOnRiskPct + (popPercent - 75) * 0.6 - deltaPenalty - spreadFriction;
+
+        if (!best || score > best.score) {
+          best = {
+            score,
+            selection: {
+              selected: true,
+              spreadType: riskCheck.spreadType,
+              shortSymbol: shortLeg.symbol.toUpperCase(),
+              longSymbol: longLeg.symbol.toUpperCase(),
+              shortStrike: shortLeg.strike_price,
+              longStrike: longLeg.strike_price,
+              width: riskCheck.width,
+              netCreditPerShare: rawNetCredit,
+              limitPrice: Number((-rawNetCredit).toFixed(2)),
+              maxLossUsd: riskCheck.maxLossUsd,
+              maxLossPct: riskCheck.maxLossPct,
+              popPercent,
+              returnOnRiskPct,
+              shortDelta: shortLeg.quote?.delta ?? null,
+              impliedVolatility: shortLeg.quote?.impliedVolatility ?? null,
+              expirationDate: exp,
+            },
+          };
+        }
+      }
+    }
+  }
+
+  if (best) return best.selection;
+  if (sawSpreadTooWide) {
+    return {
+      selected: false,
+      reason: `All available ${strategyType === 'BULL_PUT_SPREAD' ? 'Bull Put' : 'Bear Call'} spreads exceeded the ${maxSingleOptionLossPct}% equity cap ($${maxAllowedLossUsd.toFixed(0)} max loss).`,
+    };
+  }
+  if (sawInsufficientCredit) {
+    return {
+      selected: false,
+      reason: `Available narrow spreads paid < $${minCreditPerShare.toFixed(2)} or < ${Math.round(minCreditToWidthRatio * 100)}% credit-to-width.`,
+    };
+  }
+  return {
+    selected: false,
+    reason: `No OTM ${strategyType === 'BULL_PUT_SPREAD' ? 'Bull Put' : 'Bear Call'} spread pair found under anchor floor/ceiling.`,
+  };
+}
+

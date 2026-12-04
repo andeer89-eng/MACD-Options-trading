@@ -1,5 +1,11 @@
-import { evaluatePortfolioRisk, evaluateLongOptionOrderRisk, evaluateShortPutOrderRisk, type PortfolioRiskOrder, type PortfolioRiskPosition } from '../../src/utils/portfolioRiskEngine.ts';
-import { applyOpraGreeksToRiskPositions } from '../../src/utils/portfolioRiskGreeks.ts';
+import {
+  evaluatePortfolioRisk,
+  evaluateLongOptionOrderRisk,
+  evaluateShortPutOrderRisk,
+  evaluateVerticalCreditSpreadOrderRisk,
+  isDefinedRiskVerticalCreditSpreadLegs,
+  type PortfolioRiskOrderLeg,
+} from '../../src/utils/portfolioRiskEngine.ts';
 import { estimateBlackScholesOptionGreeks, parseOccOptionFull } from '../../src/utils/optionBlackScholesFallback.ts';
 import { validateShortPutEntryQuote } from './optionQuotePolicy.ts';
 import { evaluateOrderSubmissionGate } from './orderGate.ts';
@@ -57,6 +63,13 @@ export interface AlpacaPositionItem {
   change_today: number;
 }
 
+export interface AlpacaOrderLegInput {
+  symbol: string;
+  side: 'buy' | 'sell';
+  ratio_qty: number;
+  position_intent?: 'buy_to_open' | 'sell_to_open' | 'buy_to_close' | 'sell_to_close';
+}
+
 export interface AlpacaOrderItem {
   id: string;
   client_order_id?: string;
@@ -71,6 +84,8 @@ export interface AlpacaOrderItem {
   limit_price: number | null;
   stop_price: number | null;
   status: string;
+  order_class?: string;
+  legs?: AlpacaOrderLegInput[];
   submitted_at: string;
   filled_at: string | null;
 }
@@ -133,29 +148,6 @@ export interface AlpacaHistoricalEquityBarsResult {
   complete: boolean;
 }
 
-export interface AlpacaHistoricalOptionBar {
-  symbol: string;
-  timestampMs: number;
-  open: number;
-  high: number;
-  low: number;
-  close: number;
-  volume: number;
-  tradeCount: number | null;
-  vwap: number | null;
-}
-
-export interface AlpacaHistoricalOptionBarsResult {
-  symbols: string[];
-  timeframe: '1Min' | '5Min' | '15Min' | '30Min' | '1Hour' | '4Hour' | '1Day' | '1Week';
-  feed: 'opra' | 'indicative';
-  fetchedAt: string;
-  start: string;
-  end: string;
-  barsBySymbol: Record<string, AlpacaHistoricalOptionBar[]>;
-  complete: boolean;
-}
-
 export interface AlpacaOptionSnapshotItem {
   symbol: string;
   feed: 'opra' | 'indicative';
@@ -214,7 +206,8 @@ export interface AlpacaOrderRequestInput {
   limit_price?: number;
   stop_price?: number;
   client_order_id?: string;
-  order_class?: 'simple' | 'bracket';
+  order_class?: 'simple' | 'bracket' | 'mleg';
+  legs?: AlpacaOrderLegInput[];
   take_profit?: { limit_price: number };
   stop_loss?: { stop_price: number; limit_price?: number };
 }
@@ -267,14 +260,6 @@ export interface OrderSubmissionLifecycleHooks {
   onRemoveAccountRiskReservation?: (input: {
     accountId: string; clientOrderId: string; fencingToken: number;
   }) => Promise<boolean>;
-  /**
-   * Optional audit seam: receives the exact enriched inputs handed to the
-   * pre-order portfolio risk gate. Callers must treat them as read-only.
-   */
-  onRiskGateInput?: (input: {
-    positions: PortfolioRiskPosition[];
-    openOrders: PortfolioRiskOrder[];
-  }) => void;
   onRiskApproved?: () => Promise<unknown> | unknown;
   onSubmissionPending?: () => Promise<unknown> | unknown;
 }
@@ -364,7 +349,107 @@ export function isOccOptionSymbol(symbol: string): boolean {
 
 export function validateOrderRequest(
   raw: Partial<AlpacaOrderRequestInput>
-): { ok: true; payload: AlpacaOrderRequestInput; isOption: boolean } | { ok: false; error: string } {
+): { ok: true; payload: AlpacaOrderRequestInput; isOption: boolean; isMleg: boolean } | { ok: false; error: string } {
+  const isMleg = String(raw.order_class || '').trim().toLowerCase() === 'mleg';
+  if (isMleg) {
+    const rawLegs = Array.isArray(raw.legs) ? raw.legs : [];
+    if (rawLegs.length !== 2) {
+      return { ok: false, error: 'Multi-leg vertical credit spread orders require exactly 2 option legs.' };
+    }
+    const normalizedLegs: AlpacaOrderLegInput[] = [];
+    for (const rawLeg of rawLegs) {
+      const legSymbol = typeof rawLeg?.symbol === 'string' ? rawLeg.symbol.trim().toUpperCase() : '';
+      if (!isOccOptionSymbol(legSymbol)) {
+        return { ok: false, error: `Multi-leg spread leg symbol "${legSymbol}" is not a valid OCC option symbol.` };
+      }
+      const legSide = rawLeg?.side;
+      if (legSide !== 'buy' && legSide !== 'sell') {
+        return { ok: false, error: 'Each multi-leg spread leg requires side "buy" or "sell".' };
+      }
+      const ratioQty = Number(rawLeg?.ratio_qty ?? 1);
+      if (!Number.isInteger(ratioQty) || ratioQty !== 1) {
+        return { ok: false, error: 'Multi-leg vertical spread legs require ratio_qty = 1.' };
+      }
+      const defaultIntent = legSide === 'sell' ? 'sell_to_open' : 'buy_to_open';
+      const intent = String(rawLeg?.position_intent || defaultIntent).trim().toLowerCase();
+      const validIntents = legSide === 'sell'
+        ? ['sell_to_open', 'sell_to_close']
+        : ['buy_to_open', 'buy_to_close'];
+      if (!validIntents.includes(intent)) {
+        return { ok: false, error: `Leg position_intent "${intent}" does not match leg side "${legSide}".` };
+      }
+      normalizedLegs.push({
+        symbol: legSymbol,
+        side: legSide,
+        ratio_qty: ratioQty,
+        position_intent: intent as AlpacaOrderLegInput['position_intent'],
+      });
+    }
+
+    const spreadCheck = isDefinedRiskVerticalCreditSpreadLegs(normalizedLegs as PortfolioRiskOrderLeg[]);
+    if (!spreadCheck.valid || !spreadCheck.shortLeg) {
+      return {
+        ok: false,
+        error: spreadCheck.reason || 'Multi-leg option orders must be defined-risk Bull Put or Bear Call vertical credit spreads.',
+      };
+    }
+
+    const qty = Number(raw.qty);
+    if (!Number.isFinite(qty) || qty <= 0 || !Number.isInteger(qty)) {
+      return { ok: false, error: 'Multi-leg option spread qty must be a positive whole integer.' };
+    }
+
+    const type = raw.type || 'limit';
+    if (type !== 'limit' && type !== 'market') {
+      return { ok: false, error: 'Multi-leg option spreads support "limit" or "market" order types only.' };
+    }
+
+    const tif = raw.time_in_force || 'day';
+    if (tif !== 'day') {
+      return { ok: false, error: 'Alpaca Paper multi-leg option orders require time_in_force="day".' };
+    }
+
+    let normalizedLimitPrice: number | undefined;
+    if (type === 'limit') {
+      const parsedLimit = Number(raw.limit_price);
+      if (!Number.isFinite(parsedLimit) || parsedLimit >= 0) {
+        return {
+          ok: false,
+          error: 'Vertical credit spread limit_price must be negative (minimum net credit received, e.g. -0.65).',
+        };
+      }
+      if (Math.abs(parsedLimit) >= spreadCheck.width) {
+        return {
+          ok: false,
+          error: `Net credit ($${Math.abs(parsedLimit).toFixed(2)}) must be strictly less than spread width ($${spreadCheck.width.toFixed(2)}).`,
+        };
+      }
+      normalizedLimitPrice = Number(parsedLimit.toFixed(2));
+    }
+
+    let clientOrderId: string | undefined;
+    if (raw.client_order_id !== undefined) {
+      const trimmed = typeof raw.client_order_id === 'string' ? raw.client_order_id.trim() : '';
+      if (!/^[A-Za-z0-9_-]{1,48}$/.test(trimmed)) {
+        return { ok: false, error: 'client_order_id must contain 1-48 alphanumeric, dash, or underscore characters.' };
+      }
+      clientOrderId = trimmed;
+    }
+
+    const payload: AlpacaOrderRequestInput = {
+      symbol: spreadCheck.shortLeg.symbol,
+      side: 'sell',
+      qty,
+      type,
+      time_in_force: 'day',
+      order_class: 'mleg',
+      legs: normalizedLegs,
+      ...(normalizedLimitPrice !== undefined ? { limit_price: normalizedLimitPrice } : {}),
+      ...(clientOrderId ? { client_order_id: clientOrderId } : {}),
+    };
+    return { ok: true, payload, isOption: true, isMleg: true };
+  }
+
   const symbol = typeof raw.symbol === 'string' ? raw.symbol.trim().toUpperCase() : '';
   if (!symbol || FUTURES_OR_UNSUPPORTED_REGEX.test(symbol)) {
     return {
@@ -451,7 +536,7 @@ export function validateOrderRequest(
     }
   }
 
-  return { ok: true, payload, isOption };
+  return { ok: true, payload, isOption, isMleg: false };
 }
 
 export class AlpacaApiError extends Error {
@@ -469,41 +554,6 @@ export function createAlpacaService(options: AlpacaServiceOptions = {}) {
   const fetchFn: FetchLike = options.fetchImpl || fetch;
   const now = options.now ?? Date.now;
   const getConfig = () => resolveAlpacaConfig(options.env ?? process.env);
-
-  async function getLatestEquityTrade(symbol: string): Promise<{
-    symbol: string;
-    price: number;
-    timestamp: string;
-    feed: 'iex';
-  }> {
-    const cleanSymbol = String(symbol || '').trim().toUpperCase();
-    if (!EQUITY_SYMBOL_REGEX.test(cleanSymbol) || FUTURES_OR_UNSUPPORTED_REGEX.test(cleanSymbol) ||
-        isOccOptionSymbol(cleanSymbol)) {
-      throw new AlpacaApiError(400, 'Latest IEX trades support US equity/ETF symbols only.');
-    }
-    const cfg = getConfig();
-    if (!cfg.configured || !cfg.keyId || !cfg.secretKey) {
-      throw new AlpacaApiError(503, 'Alpaca Paper credentials are unavailable for an underlying market-data check.');
-    }
-    const url = `${cfg.dataEndpoint}/v2/stocks/${encodeURIComponent(cleanSymbol)}/trades/latest?feed=iex`;
-    const response = await fetchFn(url, {
-      headers: {
-        'APCA-API-KEY-ID': cfg.keyId,
-        'APCA-API-SECRET-KEY': cfg.secretKey,
-        'Content-Type': 'application/json',
-      },
-    });
-    const body = await response.json().catch(() => null) as any;
-    const price = toNum(body?.trade?.p, 0);
-    const timestamp = String(body?.trade?.t || '');
-    const tradeTimestamp = Date.parse(timestamp);
-    const ageMs = now() - tradeTimestamp;
-    if (!response.ok || price <= 0 || !Number.isFinite(tradeTimestamp) ||
-        ageMs < -5_000 || ageMs > 90_000) {
-      throw new AlpacaApiError(503, `Unable to obtain a fresh Alpaca IEX underlying trade for ${cleanSymbol}.`);
-    }
-    return { symbol: cleanSymbol, price, timestamp: new Date(tradeTimestamp).toISOString(), feed: 'iex' };
-  }
 
   async function fetchLatestEquityPrice(symbol: string): Promise<number> {
     const cfg = getConfig();
@@ -898,14 +948,27 @@ export function createAlpacaService(options: AlpacaServiceOptions = {}) {
       const optionPositions = positions.filter((p) => p.asset_class === 'us_option');
 
       const orders: AlpacaOrderItem[] = (Array.isArray(rawOrders) ? rawOrders : []).map((o) => {
-        const sym = String(o?.symbol || '').toUpperCase();
-        const assetClass = o?.asset_class || (isOccOptionSymbol(sym) ? 'us_option' : 'us_equity');
+        const legs: AlpacaOrderLegInput[] | undefined =
+          Array.isArray(o?.legs) && o.legs.length > 0
+            ? o.legs.map((leg: any) => ({
+                symbol: String(leg?.symbol || '').toUpperCase(),
+                side: leg?.side === 'sell' ? ('sell' as const) : ('buy' as const),
+                ratio_qty: toNum(leg?.ratio_qty, 1),
+                ...(leg?.position_intent
+                  ? { position_intent: String(leg.position_intent) as AlpacaOrderLegInput['position_intent'] }
+                  : {}),
+              }))
+            : undefined;
+        const fallbackLegSym = legs?.find((l) => l.side === 'sell')?.symbol || legs?.[0]?.symbol || '';
+        const sym = String(o?.symbol || fallbackLegSym || '').toUpperCase();
+        const assetClass =
+          o?.asset_class || ((isOccOptionSymbol(sym) || o?.order_class === 'mleg') ? 'us_option' : 'us_equity');
         return {
           id: String(o?.id || ''),
           client_order_id: o?.client_order_id ? String(o.client_order_id) : undefined,
           symbol: sym,
           asset_class: assetClass,
-          side: o?.side === 'sell' ? 'sell' : 'buy',
+          side: o?.side === 'sell' ? 'sell' : (legs?.some((l) => l.side === 'sell') ? 'sell' : 'buy'),
           qty: toNum(o?.qty),
           filled_qty: toNum(o?.filled_qty),
           filled_avg_price: toNullableNum(o?.filled_avg_price),
@@ -914,6 +977,8 @@ export function createAlpacaService(options: AlpacaServiceOptions = {}) {
           limit_price: toNullableNum(o?.limit_price),
           stop_price: toNullableNum(o?.stop_price),
           status: String(o?.status || 'unknown'),
+          ...(o?.order_class ? { order_class: String(o.order_class) } : {}),
+          ...(legs ? { legs } : {}),
           submitted_at: String(o?.submitted_at || o?.created_at || ''),
           filled_at: o?.filled_at ? String(o.filled_at) : null,
         };
@@ -1122,87 +1187,6 @@ export function createAlpacaService(options: AlpacaServiceOptions = {}) {
     };
   }
 
-  async function getHistoricalOptionBars(params: {
-    symbols: string[];
-    start: string;
-    end: string;
-    timeframe: AlpacaHistoricalOptionBarsResult['timeframe'];
-    feed: 'opra' | 'indicative';
-    limit?: number;
-  }): Promise<AlpacaHistoricalOptionBarsResult> {
-    const symbols = [...new Set((params.symbols || []).map((symbol) => String(symbol).trim().toUpperCase()).filter(Boolean))];
-    if (symbols.length < 1 || symbols.length > 100 || symbols.some((symbol) => !isOccOptionSymbol(symbol))) {
-      throw new AlpacaApiError(400, 'Historical option bars require between 1 and 100 valid OCC contract symbols.');
-    }
-    const allowedTimeframes = new Set<AlpacaHistoricalOptionBarsResult['timeframe']>(['1Min', '5Min', '15Min', '30Min', '1Hour', '4Hour', '1Day', '1Week']);
-    if (!allowedTimeframes.has(params.timeframe)) throw new AlpacaApiError(400, 'Unsupported historical option timeframe.');
-    if (params.feed !== 'opra' && params.feed !== 'indicative') {
-      throw new AlpacaApiError(400, 'Historical option data feed must be explicitly opra or indicative.');
-    }
-    const start = String(params.start || '').trim();
-    const end = String(params.end || '').trim();
-    const startMs = Date.parse(start);
-    const endMs = Date.parse(end);
-    const hasTimezone = (value: string) => /(?:[Zz]|[+-]\d{2}:?\d{2})$/.test(value);
-    if (!start || !end || !Number.isFinite(startMs) || !Number.isFinite(endMs) || startMs >= endMs || !hasTimezone(start) || !hasTimezone(end)) {
-      throw new AlpacaApiError(400, 'Historical option start and end must be timezone-aware ISO-8601 timestamps with start before end.');
-    }
-    const requestedLimit = params.limit ?? 10000;
-    if (!Number.isInteger(requestedLimit) || requestedLimit < 1 || requestedLimit > 10000) {
-      throw new AlpacaApiError(400, 'Historical option bar limit must be an integer between 1 and 10000.');
-    }
-    const cfg = getConfig();
-    if (!cfg.configured || !cfg.keyId || !cfg.secretKey) {
-      throw new AlpacaApiError(503, 'Alpaca Paper credentials are unavailable for historical option research data.');
-    }
-    const barsBySymbol: Record<string, AlpacaHistoricalOptionBar[]> = Object.fromEntries(symbols.map(symbol => [symbol, []]));
-    const seen = new Set<string>();
-    let pageToken = '';
-    let complete = true;
-    const maxPages = 20;
-    for (let pageIndex = 0; pageIndex < maxPages; pageIndex++) {
-      const query = new URLSearchParams({ symbols: symbols.join(','), timeframe: params.timeframe, start, end, limit: String(requestedLimit), sort: 'asc', feed: params.feed });
-      if (pageToken) query.set('page_token', pageToken);
-      const response = await fetchFn(cfg.dataEndpoint + '/v1beta1/options/bars?' + query.toString(), {
-        headers: { 'APCA-API-KEY-ID': cfg.keyId, 'APCA-API-SECRET-KEY': cfg.secretKey, 'Content-Type': 'application/json' },
-      });
-      const rawText = await response.text();
-      let body: any = null;
-      try { body = rawText ? JSON.parse(rawText) : null; } catch { body = null; }
-      if (!response.ok) throw new AlpacaApiError(response.status, body?.message || body?.error || 'Alpaca historical option-data API returned HTTP ' + response.status + '.');
-      const rawBars = body?.bars && typeof body.bars === 'object' && !Array.isArray(body.bars) ? body.bars : {};
-      for (const [rawSymbol, rows] of Object.entries(rawBars)) {
-        const symbol = String(rawSymbol).toUpperCase();
-        if (!symbols.includes(symbol) || !Array.isArray(rows)) throw new AlpacaApiError(502, 'Alpaca returned an unexpected symbol or malformed historical option bars; research export aborted.');
-        for (const raw of rows as any[]) {
-          const timestampMs = Date.parse(String(raw?.t || ''));
-          const open = toNullableNum(raw?.o); const high = toNullableNum(raw?.h); const low = toNullableNum(raw?.l); const close = toNullableNum(raw?.c);
-          const volume = toNullableNum(raw?.v); const tradeCount = toNullableNum(raw?.n); const vwap = toNullableNum(raw?.vw);
-          if (!Number.isFinite(timestampMs) || open === null || high === null || low === null || close === null || volume === null ||
-              timestampMs < startMs || timestampMs > endMs || Math.min(open, high, low, close) < 0 || volume < 0 ||
-              high < Math.max(open, close, low) || low > Math.min(open, close, high) ||
-              (tradeCount !== null && (!Number.isInteger(tradeCount) || tradeCount < 0)) || (vwap !== null && vwap < 0)) {
-            throw new AlpacaApiError(502, 'Alpaca returned malformed historical option bars for ' + symbol + '; research export aborted.');
-          }
-          const key = symbol + '|' + timestampMs;
-          if (seen.has(key)) continue;
-          seen.add(key);
-          barsBySymbol[symbol].push({ symbol, timestampMs, open, high, low, close, volume, tradeCount, vwap });
-        }
-      }
-      const next = typeof body?.next_page_token === 'string' ? body.next_page_token : '';
-      if (!next) { complete = true; break; }
-      if (next === pageToken || pageIndex === maxPages - 1) { complete = false; break; }
-      pageToken = next;
-    }
-    for (const symbol of symbols) {
-      barsBySymbol[symbol].sort((a, b) => a.timestampMs - b.timestampMs);
-      for (let i = 1; i < barsBySymbol[symbol].length; i++) {
-        if (barsBySymbol[symbol][i].timestampMs <= barsBySymbol[symbol][i - 1].timestampMs) throw new AlpacaApiError(502, 'Alpaca historical option bars are not strictly chronological for ' + symbol + '.');
-      }
-    }
-    return { symbols, timeframe: params.timeframe, feed: params.feed, fetchedAt: new Date(now()).toISOString(), start, end, barsBySymbol, complete };
-  }
   async function getOptionSnapshots(params: {
     symbols: string[];
     feed?: 'opra' | 'indicative';
@@ -1410,22 +1394,44 @@ export function createAlpacaService(options: AlpacaServiceOptions = {}) {
       throw new AlpacaApiError(400, 'client_order_id is required. Generate one stable ID per order intent and reuse it for every retry.');
     }
 
+    const matchesSubmittedIntent = (brokerOrder: any): boolean => {
+      const brokerOrderClass = String(brokerOrder?.order_class || 'simple');
+      const targetOrderClass = String(validated.payload.order_class || 'simple');
+      if (brokerOrderClass !== targetOrderClass) return false;
+      if (
+        toNum(brokerOrder?.qty, NaN) !== validated.payload.qty ||
+        String(brokerOrder?.type || '') !== validated.payload.type ||
+        String(brokerOrder?.time_in_force || '') !== (validated.payload.time_in_force || 'day') ||
+        toNullableNum(brokerOrder?.limit_price) !== (validated.payload.limit_price ?? null)
+      ) {
+        return false;
+      }
+      if (validated.isMleg) {
+        const existingLegs = Array.isArray(brokerOrder?.legs) ? brokerOrder.legs : [];
+        const targetLegs = validated.payload.legs || [];
+        if (existingLegs.length !== targetLegs.length) return false;
+        const normExisting = existingLegs
+          .map((l: any) => `${String(l?.symbol || '').toUpperCase()}:${String(l?.side || '').toLowerCase()}:${toNum(l?.ratio_qty, 1)}`)
+          .sort();
+        const normTarget = targetLegs
+          .map((l) => `${l.symbol.toUpperCase()}:${l.side}:${l.ratio_qty}`)
+          .sort();
+        return normExisting.every((entry: string, idx: number) => entry === normTarget[idx]);
+      }
+      return (
+        String(brokerOrder?.symbol || '').toUpperCase() === validated.payload.symbol &&
+        String(brokerOrder?.side || '') === validated.payload.side &&
+        toNullableNum(brokerOrder?.stop_price) === (validated.payload.stop_price ?? null) &&
+        toNullableNum(brokerOrder?.take_profit?.limit_price) === (validated.payload.take_profit?.limit_price ?? null) &&
+        toNullableNum(brokerOrder?.stop_loss?.stop_price) === (validated.payload.stop_loss?.stop_price ?? null) &&
+        toNullableNum(brokerOrder?.stop_loss?.limit_price) === (validated.payload.stop_loss?.limit_price ?? null)
+      );
+    };
+
     // Resolve prior submissions before running risk checks or attempting another POST.
     const previouslySubmitted = await getOrderByClientOrderId(clientOrderId);
     if (previouslySubmitted) {
-      const sameIntent =
-        String(previouslySubmitted?.symbol || '').toUpperCase() === validated.payload.symbol &&
-        String(previouslySubmitted?.side || '') === validated.payload.side &&
-        toNum(previouslySubmitted?.qty, NaN) === validated.payload.qty &&
-        String(previouslySubmitted?.type || '') === validated.payload.type &&
-        String(previouslySubmitted?.time_in_force || '') === (validated.payload.time_in_force || 'day') &&
-        toNullableNum(previouslySubmitted?.limit_price) === (validated.payload.limit_price ?? null) &&
-        toNullableNum(previouslySubmitted?.stop_price) === (validated.payload.stop_price ?? null) &&
-        String(previouslySubmitted?.order_class || 'simple') === String(validated.payload.order_class || 'simple') &&
-        toNullableNum(previouslySubmitted?.take_profit?.limit_price) === (validated.payload.take_profit?.limit_price ?? null) &&
-        toNullableNum(previouslySubmitted?.stop_loss?.stop_price) === (validated.payload.stop_loss?.stop_price ?? null) &&
-        toNullableNum(previouslySubmitted?.stop_loss?.limit_price) === (validated.payload.stop_loss?.limit_price ?? null);
-      if (!sameIntent) {
+      if (!matchesSubmittedIntent(previouslySubmitted)) {
         throw new AlpacaApiError(409, 'client_order_id is already bound to a different order payload; use a new ID for a new order intent.');
       }
       return { order: previouslySubmitted, mode: 'PAPER' as const, isOption: validated.isOption, idempotentReplay: true };
@@ -1461,7 +1467,7 @@ export function createAlpacaService(options: AlpacaServiceOptions = {}) {
     try {
       // The browser risk gate is advisory. Rebuild a fresh broker snapshot
       // only after the account-level lease has been acquired.
-      const isShortPutSell = validated.isOption && validated.payload.side === 'sell' && /P\d{8}$/.test(validated.payload.symbol);
+      const isShortPutSell = !validated.isMleg && validated.isOption && validated.payload.side === 'sell' && /P\d{8}$/.test(validated.payload.symbol);
       const [rawAccount, rawPositions, openOrderHistory, rawHistory] = await Promise.all([
         alpacaRequest<any>('/v2/account'),
         alpacaRequest<any[]>('/v2/positions'),
@@ -1487,18 +1493,21 @@ export function createAlpacaService(options: AlpacaServiceOptions = {}) {
     }));
     const rawWorkingOrders = Array.isArray(rawOpenOrders) ? rawOpenOrders : [];
     // Count outstanding close-side quantities before allowing an additional exit.
-    const heldPosition = positions.find((p) => p.symbol === validated.payload.symbol);
+    const heldPosition = !validated.isMleg ? positions.find((p) => p.symbol === validated.payload.symbol) : undefined;
     const heldQty = Math.abs(Number(heldPosition?.qty) || 0);
     const positionSide = String(heldPosition?.side || (Number(heldPosition?.qty) < 0 ? 'short' : 'long'));
     const closeSide = positionSide === 'long' ? 'sell' : 'buy';
     const requestsClose = Boolean(
+      !validated.isMleg &&
       heldPosition && heldQty > 0 &&
       ((positionSide === 'long' && validated.payload.side === 'sell') ||
        (positionSide === 'short' && validated.payload.side === 'buy'))
     );
-    const pendingCloseQty = rawWorkingOrders
-      .filter((o) => String(o?.symbol || '').toUpperCase() === validated.payload.symbol && o?.side === closeSide)
-      .reduce((sum, o) => sum + Math.max(0, toNum(o?.qty) - toNum(o?.filled_qty)), 0);
+    const pendingCloseQty = !validated.isMleg
+      ? rawWorkingOrders
+          .filter((o) => String(o?.symbol || '').toUpperCase() === validated.payload.symbol && o?.side === closeSide)
+          .reduce((sum, o) => sum + Math.max(0, toNum(o?.qty) - toNum(o?.filled_qty)), 0)
+      : 0;
     if (requestsClose && validated.payload.qty > Math.max(0, heldQty - pendingCloseQty)) {
       throw new AlpacaApiError(409, `Close quantity exceeds the remaining ${validated.payload.symbol} position after accounting for ${pendingCloseQty} shares/contracts already working to close.`);
     }
@@ -1508,14 +1517,16 @@ export function createAlpacaService(options: AlpacaServiceOptions = {}) {
       throw new AlpacaApiError(423, halt.reason, halt.code);
     }
     const isOpeningShortPutSell = isShortPutSell && !isRiskReducing;
-    const isOpeningShortCallSell = validated.isOption &&
+    const isOpeningShortCallSell = !validated.isMleg &&
+      validated.isOption &&
       validated.payload.side === 'sell' &&
       /C\d{8}$/.test(validated.payload.symbol) &&
       !isRiskReducing;
     if (isOpeningShortCallSell) {
       throw new AlpacaApiError(409, 'Opening short calls are disabled: covered-call collateral and adjusted-deliverable risk are not certified by the current portfolio risk model.');
     }
-    const isOpeningLongOptionBuy = validated.isOption &&
+    const isOpeningLongOptionBuy = !validated.isMleg &&
+      validated.isOption &&
       validated.payload.side === 'buy' &&
       !isRiskReducing;
 
@@ -1555,7 +1566,42 @@ export function createAlpacaService(options: AlpacaServiceOptions = {}) {
     // Every working equity order contributes remaining notional to gross exposure.
     // If no order price is known, use the held position mark or a fresh IEX trade;
     // inability to price a working order fails closed rather than understating exposure.
-    const openOrders: PortfolioRiskOrder[] = await Promise.all(rawWorkingOrders.map(async (o) => {
+    const openOrders: Array<{
+      symbol: string;
+      asset_class: string;
+      side: 'buy' | 'sell';
+      qty: number;
+      status: string;
+      limit_price: number | null;
+      order_class?: string;
+      legs?: PortfolioRiskOrderLeg[];
+      estimated_exposure_usd?: number;
+    }> = await Promise.all(rawWorkingOrders.map(async (o) => {
+      if (o?.order_class === 'mleg' && Array.isArray(o?.legs) && o.legs.length === 2) {
+        const mappedLegs: PortfolioRiskOrderLeg[] = o.legs.map((leg: any) => ({
+          symbol: String(leg?.symbol || '').toUpperCase(),
+          side: leg?.side === 'sell' ? ('sell' as const) : ('buy' as const),
+          ratio_qty: toNum(leg?.ratio_qty, 1),
+          ...(leg?.position_intent ? { position_intent: String(leg.position_intent) } : {}),
+        }));
+        const remainingQty = Math.max(0, toNum(o?.qty) - toNum(o?.filled_qty));
+        const spreadCheck = isDefinedRiskVerticalCreditSpreadLegs(mappedLegs);
+        const shortSym = spreadCheck.shortLeg?.symbol || mappedLegs[0]?.symbol || '';
+        const estExposure = spreadCheck.valid
+          ? Math.max(0, spreadCheck.width * 100 * remainingQty - Math.abs(toNullableNum(o?.limit_price) || 0) * 100 * remainingQty)
+          : undefined;
+        return {
+          symbol: shortSym,
+          asset_class: 'us_option',
+          side: 'sell' as const,
+          qty: remainingQty,
+          status: String(o?.status || ''),
+          limit_price: toNullableNum(o?.limit_price),
+          order_class: 'mleg',
+          legs: mappedLegs,
+          ...(estExposure !== undefined ? { estimated_exposure_usd: estExposure } : {}),
+        };
+      }
       const symbol = String(o?.symbol || '').toUpperCase();
       const assetClass = String(o?.asset_class || '');
       const side = o?.side === 'sell' ? 'sell' as const : 'buy' as const;
@@ -1592,9 +1638,13 @@ export function createAlpacaService(options: AlpacaServiceOptions = {}) {
         String(order?.client_order_id || '').trim() === reservation.clientOrderId
       );
       if (brokerOrder) {
+        const legMatch = brokerOrder.order_class === 'mleg' && Array.isArray(brokerOrder.legs) &&
+          brokerOrder.legs.some((l: any) => String(l?.symbol || '').toUpperCase() === String(reservation.symbol || '').toUpperCase());
         const orderMatchesReservation =
-          String(brokerOrder.symbol || '').toUpperCase() === String(reservation.symbol || '').toUpperCase() &&
-          String(brokerOrder.side || '').toLowerCase() === String(reservation.side || '').toLowerCase() &&
+          (legMatch || (
+            String(brokerOrder.symbol || '').toUpperCase() === String(reservation.symbol || '').toUpperCase() &&
+            String(brokerOrder.side || '').toLowerCase() === String(reservation.side || '').toLowerCase()
+          )) &&
           Math.abs(toNum(brokerOrder.qty, NaN) - Number(reservation.qty)) <= 0.000001;
         if (orderMatchesReservation) {
           const filledQty = Math.max(0, toNum(brokerOrder.filled_qty));
@@ -1605,10 +1655,6 @@ export function createAlpacaService(options: AlpacaServiceOptions = {}) {
             ? (String(held.side) === 'short' ? -Math.abs(Number(held.qty)) : Math.abs(Number(held.qty)))
             : 0;
           const expectedPositionQty = Number(reservation.baselinePositionQty) + signedFillQty;
-          // Broker order visibility alone is not enough: only stop counting the
-          // reservation after the matching order's filled portion is reflected
-          // in the position. A client-ID collision/payload mismatch retains the
-          // original reservation as independent worst-case exposure.
           if (Number.isFinite(brokerPositionQty) &&
               Number.isFinite(expectedPositionQty) &&
               Math.abs(brokerPositionQty - expectedPositionQty) <= 0.000001) continue;
@@ -1626,7 +1672,51 @@ export function createAlpacaService(options: AlpacaServiceOptions = {}) {
     }
 
     let proposedRiskExposureUsd = 0;
-    if (isOpeningShortPutSell) {
+    if (validated.isMleg && validated.payload.legs) {
+      const spreadCheck = isDefinedRiskVerticalCreditSpreadLegs(validated.payload.legs as PortfolioRiskOrderLeg[]);
+      if (!spreadCheck.valid || !spreadCheck.shortLeg || !spreadCheck.longLeg) {
+        throw new AlpacaApiError(400, spreadCheck.reason || 'Invalid multi-leg credit spread legs.');
+      }
+      const spreadQuotes = await getOptionSnapshots({
+        symbols: [spreadCheck.shortLeg.symbol, spreadCheck.longLeg.symbol],
+        feed: 'opra',
+      });
+      const shortQuote = spreadQuotes.snapshots.find((s) => s.symbol === spreadCheck.shortLeg!.symbol);
+      const longQuote = spreadQuotes.snapshots.find((s) => s.symbol === spreadCheck.longLeg!.symbol);
+      const shortFresh = Boolean(shortQuote && shortQuote.quoteStatus === 'FRESH' && shortQuote.isUsable && shortQuote.bidPrice !== null && shortQuote.askPrice !== null);
+      const longFresh = Boolean(longQuote && longQuote.quoteStatus === 'FRESH' && longQuote.isUsable && longQuote.bidPrice !== null && longQuote.askPrice !== null);
+      if (validated.payload.limit_price === undefined && (!shortFresh || !longFresh)) {
+        throw new AlpacaApiError(503, `Fresh OPRA quotes are required for both spread legs (${spreadCheck.shortLeg.symbol} / ${spreadCheck.longLeg.symbol}).`);
+      }
+      const netCreditPerShare = validated.payload.limit_price !== undefined
+        ? Math.abs(validated.payload.limit_price)
+        : Math.max(
+            0.01,
+            Number((((shortQuote!.bidPrice! + shortQuote!.askPrice!) / 2) - ((longQuote!.bidPrice! + longQuote!.askPrice!) / 2)).toFixed(2)),
+          );
+      const spreadRisk = evaluateVerticalCreditSpreadOrderRisk({
+        shortSymbol: spreadCheck.shortLeg.symbol,
+        longSymbol: spreadCheck.longLeg.symbol,
+        contracts: validated.payload.qty,
+        netCreditPerShare,
+        equity,
+      });
+      if (!spreadRisk.allowed) {
+        throw new AlpacaApiError(409, spreadRisk.reason || 'Vertical credit spread max defined loss exceeds per-trade equity cap.');
+      }
+      proposedRiskExposureUsd = spreadRisk.maxLossUsd;
+      openOrders.push({
+        symbol: spreadCheck.shortLeg.symbol,
+        asset_class: 'us_option',
+        side: 'sell',
+        qty: validated.payload.qty,
+        status: 'new',
+        limit_price: validated.payload.limit_price ?? null,
+        order_class: 'mleg',
+        legs: validated.payload.legs as PortfolioRiskOrderLeg[],
+        estimated_exposure_usd: spreadRisk.maxLossUsd,
+      });
+    } else if (isOpeningShortPutSell) {
       const match = validated.payload.symbol.match(/P(\d{8})$/);
       proposedRiskExposureUsd = match ? (Number(match[1]) / 1000) * 100 * validated.payload.qty : 0;
       if (!(proposedRiskExposureUsd > 0)) {
@@ -1636,8 +1726,7 @@ export function createAlpacaService(options: AlpacaServiceOptions = {}) {
         symbol: validated.payload.symbol, asset_class: 'us_option', side: 'sell' as const,
         qty: validated.payload.qty, status: 'new', limit_price: validated.payload.limit_price ?? null,
       });
-    }
-    if (isOpeningLongOptionBuy) {
+    } else if (isOpeningLongOptionBuy) {
       const premiumCap = validated.payload.limit_price ?? resolveLongOptionAsk(validated.payload.symbol);
       const longOptionRisk = evaluateLongOptionOrderRisk({
         symbol: validated.payload.symbol,
@@ -1658,8 +1747,7 @@ export function createAlpacaService(options: AlpacaServiceOptions = {}) {
         limit_price: validated.payload.limit_price ?? null,
         estimated_exposure_usd: longOptionRisk.maxLossUsd,
       });
-    }
-    if (!validated.isOption && !isRiskReducing) {
+    } else if (!validated.isOption && !isRiskReducing) {
       const positionMark = positions.find((p) => p.symbol === validated.payload.symbol)?.current_price || 0;
       const orderReferencePrice = validated.payload.limit_price ?? validated.payload.stop_price ??
         (positionMark > 0 ? positionMark : await fetchLatestEquityPrice(validated.payload.symbol));
@@ -1670,46 +1758,6 @@ export function createAlpacaService(options: AlpacaServiceOptions = {}) {
         estimated_exposure_usd: proposedRiskExposureUsd,
       });
     }
-    // Enrich the pre-order gate with OPRA Vega/Theta for held OCC positions and
-    // the proposed option order. Quotes already fetched for long-option pricing
-    // are reused so a market buy does not trigger a duplicate snapshot request.
-    let riskPositions: PortfolioRiskPosition[] = positions;
-    const greeksBySymbol = new Map<string, AlpacaOptionSnapshotItem>(
-      [...optionAskBySymbol].map(([symbol, quote]) => [symbol.toUpperCase(), quote]),
-    );
-    if (!isRiskReducing) {
-      const heldOptionSymbols = [...new Set(
-        positions.filter((position) => isOccOptionSymbol(position.symbol)).map((position) => position.symbol),
-      )];
-      const proposedOptionSymbol = validated.isOption ? validated.payload.symbol : null;
-      const missingGreeksSymbols = [...new Set(
-        [...heldOptionSymbols, ...(proposedOptionSymbol ? [proposedOptionSymbol] : [])],
-      )].filter((symbol) => !greeksBySymbol.has(symbol));
-      if (missingGreeksSymbols.length > 0) {
-        try {
-          for (let offset = 0; offset < missingGreeksSymbols.length; offset += 100) {
-            const batch = await getOptionSnapshots({
-              symbols: missingGreeksSymbols.slice(offset, offset + 100),
-              feed: 'opra',
-            });
-            for (const quote of batch.snapshots) greeksBySymbol.set(quote.symbol.toUpperCase(), quote);
-          }
-        } catch {
-          // Greeks are reporting-only; an OPRA outage must not change order admission.
-        }
-      }
-      if (greeksBySymbol.size > 0) {
-        riskPositions = applyOpraGreeksToRiskPositions(positions, greeksBySymbol.values());
-        for (const order of openOrders) {
-          const quote = greeksBySymbol.get(String(order.symbol || '').toUpperCase());
-          if (!quote || quote.feed !== 'opra' || quote.quoteStatus !== 'FRESH') continue;
-          order.vega = quote.vega;
-          order.theta = quote.theta;
-          const timestampMs = quote.quoteTimestamp ? Date.parse(quote.quoteTimestamp) : NaN;
-          order.deltaTimestampMs = Number.isFinite(timestampMs) ? timestampMs : null;
-        }
-      }
-    }
     const timestamps = Array.isArray(rawHistory?.timestamp) ? rawHistory.timestamp : [];
     const historyValues = Array.isArray(rawHistory?.equity) ? rawHistory.equity : [];
     const equityHistory = timestamps.map((timestamp: unknown, index: number) => ({
@@ -1718,7 +1766,6 @@ export function createAlpacaService(options: AlpacaServiceOptions = {}) {
       Number.isFinite(point.timestamp) && Number.isFinite(point.equity) && point.equity > 0
     );
     if (!isRiskReducing) {
-      lifecycle.onRiskGateInput?.({ positions: riskPositions, openOrders });
       const riskReport = evaluatePortfolioRisk({
         account: {
           equity, day_pnl_pct: lastEquity > 0 ? ((equity - lastEquity) / lastEquity) * 100 : NaN,
@@ -1727,20 +1774,17 @@ export function createAlpacaService(options: AlpacaServiceOptions = {}) {
           account_blocked: Boolean(rawAccount?.account_blocked),
           trade_suspended_by_user: Boolean(rawAccount?.trade_suspended_by_user),
         },
-        positions: riskPositions, openOrders, equityHistory, fetchedAt: new Date().toISOString(),
+        positions, openOrders, equityHistory, fetchedAt: new Date().toISOString(),
       });
       if (!riskReport.allowNewEntries) {
         throw new AlpacaApiError(409, `Portfolio risk gate ${riskReport.status}: ${riskReport.reasons.join(' ')}`);
       }
     }
     if (isOpeningShortPutSell) {
-      const cachedShortPutQuote = greeksBySymbol.get(validated.payload.symbol);
-      const quoteSnapshot = cachedShortPutQuote
-        ? { snapshots: [cachedShortPutQuote] }
-        : await getOptionSnapshots({
-          symbols: [validated.payload.symbol],
-          feed: 'opra',
-        });
+      const quoteSnapshot = await getOptionSnapshots({
+        symbols: [validated.payload.symbol],
+        feed: 'opra',
+      });
       const quotePolicyError = validateShortPutEntryQuote(
         quoteSnapshot.snapshots[0],
         validated.payload.limit_price ?? null,
@@ -1788,12 +1832,24 @@ export function createAlpacaService(options: AlpacaServiceOptions = {}) {
       throw new AlpacaApiError(409, 'Account-level risk lease expired or was superseded before broker submission.');
     }
 
+    const brokerPostPayload = validated.isMleg
+      ? {
+          order_class: 'mleg',
+          type: validated.payload.type,
+          time_in_force: validated.payload.time_in_force || 'day',
+          qty: validated.payload.qty,
+          ...(validated.payload.limit_price !== undefined ? { limit_price: validated.payload.limit_price } : {}),
+          ...(validated.payload.client_order_id ? { client_order_id: validated.payload.client_order_id } : {}),
+          legs: validated.payload.legs,
+        }
+      : validated.payload;
+
     let order: any;
     try {
       brokerSubmissionAttempted = true;
       order = await alpacaRequest<any>('/v2/orders', {
         method: 'POST',
-        body: JSON.stringify(validated.payload),
+        body: JSON.stringify(brokerPostPayload),
       });
     } catch (submissionError) {
       // A timeout or duplicate-ID response may arrive after broker acceptance.
@@ -1801,19 +1857,7 @@ export function createAlpacaService(options: AlpacaServiceOptions = {}) {
       try {
         const recovered = await getOrderByClientOrderId(clientOrderId);
         if (recovered) {
-          const sameIntent =
-            String(recovered?.symbol || '').toUpperCase() === validated.payload.symbol &&
-            String(recovered?.side || '') === validated.payload.side &&
-            toNum(recovered?.qty, NaN) === validated.payload.qty &&
-            String(recovered?.type || '') === validated.payload.type &&
-            String(recovered?.time_in_force || '') === (validated.payload.time_in_force || 'day') &&
-            toNullableNum(recovered?.limit_price) === (validated.payload.limit_price ?? null) &&
-            toNullableNum(recovered?.stop_price) === (validated.payload.stop_price ?? null) &&
-            String(recovered?.order_class || 'simple') === String(validated.payload.order_class || 'simple') &&
-            toNullableNum(recovered?.take_profit?.limit_price) === (validated.payload.take_profit?.limit_price ?? null) &&
-            toNullableNum(recovered?.stop_loss?.stop_price) === (validated.payload.stop_loss?.stop_price ?? null) &&
-            toNullableNum(recovered?.stop_loss?.limit_price) === (validated.payload.stop_loss?.limit_price ?? null);
-          if (!sameIntent) {
+          if (!matchesSubmittedIntent(recovered)) {
             throw new AlpacaApiError(409, 'client_order_id is already bound to a different order payload; use a new ID for a new order intent.');
           }
           if (accountRiskReservationCreated && accountRiskLease && lifecycle.onSetAccountRiskReservationStatus) {
@@ -1944,8 +1988,6 @@ export function createAlpacaService(options: AlpacaServiceOptions = {}) {
     getOptionContracts,
     getOptionSnapshots,
     getHistoricalEquityBars,
-    getHistoricalOptionBars,
-    getLatestEquityTrade,
     submitOrder,
     closePosition,
     cancelOrder,

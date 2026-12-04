@@ -57,7 +57,14 @@ import {
   OptionsTradeRecord,
   OPTIONS_COMMISSION_PER_CONTRACT_MAX,
   resolveOptionsCommissionPerContract,
+  evaluateOptionPositionExitDecision,
+  computeOptionMidpointLimitPrice,
+  selectClosedValidDailyCandlesFrontend,
+  evaluateOptionRegimePolicy,
+  selectVerticalCreditSpreadCandidate,
+  type OptionCandidateFunnelDiagnostic,
   type OptionsBotStrategyMode,
+  type VerticalSpreadContractQuoteInput,
 } from '../utils/optionsAutomatedPortfolio';
 import { analyzeTradingWarzSetup, CandleOHLC } from '../utils/tradingWarzEngine';
 import { analyzeMarketStructuralContext } from '../utils/marketStructuralContext';
@@ -89,10 +96,26 @@ import {
   evaluateLongOptionOrderRisk,
   evaluatePortfolioRisk,
   evaluateShortPutOrderRisk,
+  evaluateVerticalCreditSpreadOrderRisk,
 } from '../utils/portfolioRiskEngine';
-import { applyOpraGreeksToRiskPositions } from '../utils/portfolioRiskGreeks';
 import { resolveOptionsProfitTakePolicy, resolveOptionsTargetDeltaPolicy } from '../utils/optionsDeltaPolicy';
 import { compareOptionDecisionParity, createOptionDecisionInputDigest, type OptionDecisionParityReport } from '../utils/optionsDecisionParity';
+import {
+  calibrateTargetDteFromVolatility,
+  computeAnnualizedHistoricalVolPct,
+  computeVixHistoricalPercentile,
+  evaluateOptionVrpSignal,
+} from '../utils/optionsVrpEngine';
+import {
+  PUT_WRITE_20Y_BENCHMARK_SUMMARY,
+  PUT_WRITE_VIX_REGIME_STATS,
+  evaluatePutWriteVixVelocityRegime,
+} from '../utils/putWriteHistoricalBenchmark';
+import {
+  loadPromotedLiveStrategyConfig,
+  PROMOTED_STRATEGY_EVENT,
+  type PromotedLiveStrategyConfig,
+} from '../utils/strategyOptimizer';
 import { TradingControlBar } from './TradingControlBar';
 import { ManualOrderTicket } from './ManualOrderTicket';
 
@@ -133,6 +156,11 @@ export const OptionsAutomatedPortfolioManager: React.FC<OptionsAutomatedPortfoli
   const [browserParityRun, setBrowserParityRun] = useState<{ status: string; inputDigest?: string; candidates?: any[] } | null>(null);
   const [browserParitySnapshot, setBrowserParitySnapshot] = useState<{ startedAt: string; snapshot: any; run: { status: string; inputDigest?: string; candidates?: any[] } } | null>(null);
   const [optionParityReport, setOptionParityReport] = useState<OptionDecisionParityReport | null>(null);
+  const [candidateFunnel, setCandidateFunnel] = useState<OptionCandidateFunnelDiagnostic[]>([]);
+  const [lastFunnelAt, setLastFunnelAt] = useState<string | null>(null);
+  const [promotedLiveConfig, setPromotedLiveConfig] = useState<PromotedLiveStrategyConfig | null>(() =>
+    loadPromotedLiveStrategyConfig()
+  );
 
   const isAlpacaConnected = Boolean(overview?.configured && overview?.account);
 
@@ -162,10 +190,13 @@ export const OptionsAutomatedPortfolioManager: React.FC<OptionsAutomatedPortfoli
 
   useEffect(() => {
     isMountedRef.current = true;
+    const syncPromoted = () => setPromotedLiveConfig(loadPromotedLiveStrategyConfig());
+    window.addEventListener(PROMOTED_STRATEGY_EVENT, syncPromoted);
     return () => {
       isMountedRef.current = false;
       cycleAbortRef.current?.abort();
       if (feedbackTimerRef.current) clearTimeout(feedbackTimerRef.current);
+      window.removeEventListener(PROMOTED_STRATEGY_EVENT, syncPromoted);
     };
   }, []);
 
@@ -229,6 +260,7 @@ export const OptionsAutomatedPortfolioManager: React.FC<OptionsAutomatedPortfoli
       maxOpenPositions: account.maxOpenPositions,
       optionStrategyMode: account.optionStrategyMode || 'BOTH',
       tradingWarzStrictFilter: account.tradingWarzStrictFilter,
+      useDynamicDteCalibration: account.useDynamicDteCalibration ?? true,
       lastUpdated: overview.fetchedAt,
       activeMemory: account.activeMemory,
     };
@@ -256,10 +288,12 @@ export const OptionsAutomatedPortfolioManager: React.FC<OptionsAutomatedPortfoli
             close: Number(b.close),
             volume: Number(b.volume ?? 0),
           }));
-          if (normalizedCandles.length < 5) {
+          const closedSanitized = selectClosedValidDailyCandlesFrontend(normalizedCandles);
+          const analysisCandles = closedSanitized.length >= 5 ? closedSanitized : normalizedCandles;
+          if (analysisCandles.length < 5) {
             return { symbol, error: 'INSUFFICIENT_UNDERLYING_CANDLES', providerError: false, rawCandles: normalizedCandles, candidate: null };
           }
-          const latestClose = Number(normalizedCandles[normalizedCandles.length - 1]?.close);
+          const latestClose = Number(analysisCandles[analysisCandles.length - 1]?.close);
           if (!Number.isFinite(latestClose) || latestClose <= 0) {
             return { symbol, error: 'INVALID_UNDERLYING_PRICE', providerError: false, rawCandles: normalizedCandles, candidate: null };
           }
@@ -271,8 +305,8 @@ export const OptionsAutomatedPortfolioManager: React.FC<OptionsAutomatedPortfoli
             candidate: {
               symbol,
               currentPrice: latestClose,
-              fullCandles: normalizedCandles,
-              candles: normalizedCandles.map((b) => ({
+              fullCandles: analysisCandles,
+              candles: analysisCandles.map((b) => ({
                 open: b.open,
                 high: b.high,
                 low: b.low,
@@ -360,22 +394,6 @@ export const OptionsAutomatedPortfolioManager: React.FC<OptionsAutomatedPortfoli
       );
     }
     const riskNowMs = Date.now();
-    const heldOptionSymbols = (activeOverview.optionPositions || [])
-      .map((position) => String(position.symbol || '').trim().toUpperCase())
-      .filter(Boolean);
-    const heldGreeks =
-      heldOptionSymbols.length > 0
-        ? await fetchAlpacaOptionSnapshots(heldOptionSymbols.slice(0, 100), 'opra')
-        : null;
-    if (heldGreeks && !heldGreeks.ok) {
-      actionsLog.push(
-        `Held option Greeks unavailable (${heldGreeks.error || 'feed error'}); Vega/Theta coverage will be partial.`
-      );
-    }
-    const riskPositions = applyOpraGreeksToRiskPositions(
-      [...(activeOverview.equityPositions || []), ...(activeOverview.optionPositions || [])],
-      heldGreeks?.ok ? heldGreeks.snapshots : []
-    );
     const currentOpenPositions = alpacaPositionsToOptionsPositions(
       activeOverview.optionPositions || [],
       activeOverview.orders || [],
@@ -383,7 +401,10 @@ export const OptionsAutomatedPortfolioManager: React.FC<OptionsAutomatedPortfoli
     );
     const portfolioRisk = evaluatePortfolioRisk({
       account: activeOverview.account,
-      positions: riskPositions,
+      positions: [
+        ...(activeOverview.equityPositions || []),
+        ...(activeOverview.optionPositions || []),
+      ],
       openOrders: activeOverview.orders || [],
       equityHistory: activeOverview.portfolioHistory || [],
       fetchedAt: activeOverview.fetchedAt,
@@ -392,16 +413,16 @@ export const OptionsAutomatedPortfolioManager: React.FC<OptionsAutomatedPortfoli
     if (!portfolioRisk.allowNewEntries) {
       actionsLog.push(`Portfolio risk gate ${portfolioRisk.status}: ${portfolioRisk.reasons.join(' ')} New option entries blocked; risk-reducing exits remain enabled.`);
     }
-    const greeks = portfolioRisk.crossBotConcentration;
-    const greeksExposureCount = greeks.optionGreeksCoverage.optionPositionCount + greeks.optionGreeksCoverage.optionOrderCount;
-    const signedUsd = (value: number) => `${value >= 0 ? '+' : '-'}$${Math.abs(value).toFixed(2)}`;
-    actionsLog.push(
-      `Option Greeks: net Vega ${signedUsd(greeks.netVegaUsdPerVolPoint)}/IV pt · net Theta ${signedUsd(greeks.netThetaUsdPerDay)}/day · coverage ${greeks.optionGreeksCoverage.status} (Vega ${greeks.optionGreeksCoverage.vegaPricedCount}/${greeksExposureCount}, Theta ${greeks.optionGreeksCoverage.thetaPricedCount}/${greeksExposureCount})`
-    );
 
-    // 1. Evaluate open Alpaca OCC option positions for TP / expiration exits (Deterministic: #1 Cancel -> #2 Close)
+    // 1. Evaluate open Alpaca OCC option positions for TP / DTE / Stop-Loss / Strike Defense exits (Deterministic: #1 Cancel -> #2 Close)
+    const liveSpotBySymbol = new Map(marketCandidates.map((c) => [c.symbol.toUpperCase(), c.currentPrice]));
     for (const pos of currentOpenPositions) {
-      if (pos.unrealizedPnLPercent >= profitTakePercent || pos.dteDaysRemaining <= 0) {
+      const exitDecision = evaluateOptionPositionExitDecision(
+        pos,
+        profitTakePercent,
+        liveSpotBySymbol.get(pos.ticker.toUpperCase()),
+      );
+      if (exitDecision.shouldExit) {
         const cancelRes = await cancelWorkingOrdersForContract({
           symbol: pos.contract,
           openOrders: activeOverview.orders || [],
@@ -416,20 +437,25 @@ export const OptionsAutomatedPortfolioManager: React.FC<OptionsAutomatedPortfoli
         }
         const res = await closePosition(pos.contract, { cancelOrders: true });
         if (res.ok) {
-          actionsLog.push(`Buy-to-Close ${pos.contract} (${pos.unrealizedPnLPercent.toFixed(1)}% profit)`);
+          actionsLog.push(`Closed ${pos.contract} [${exitDecision.reasonCode}]: ${exitDecision.reason}`);
         } else if (res.error) {
           actionsLog.push(`Exit rejected ${pos.contract}: ${res.error}`);
         }
       }
     }
 
-    // 2. Scan for new short put opportunities if under maxOpenPositions
+    // 2. Scan for new short put / vertical credit spread / long opportunities if under maxOpenPositions
     const openUnderlyings = new Set(currentOpenPositions.map((p) => p.ticker));
-    const pendingSymbols = new Set(
-      (activeOverview.orders || [])
-        .filter((o) => ['new', 'accepted', 'pending_new', 'partially_filled'].includes(o.status))
-        .map((o) => o.symbol.toUpperCase())
-    );
+    const pendingSymbols = new Set<string>();
+    for (const o of activeOverview.orders || []) {
+      if (!['new', 'accepted', 'pending_new', 'partially_filled'].includes(o.status)) continue;
+      if (o.symbol) pendingSymbols.add(o.symbol.toUpperCase());
+      if (Array.isArray(o.legs)) {
+        for (const leg of o.legs) {
+          if (leg?.symbol) pendingSymbols.add(String(leg.symbol).toUpperCase());
+        }
+      }
+    }
 
     let openSlots = Math.max(0, latestAccount.maxOpenPositions - currentOpenPositions.length);
     const optionsLevel = activeOverview.account.options_approved_level ?? 0;
@@ -440,45 +466,185 @@ export const OptionsAutomatedPortfolioManager: React.FC<OptionsAutomatedPortfoli
 
     const strategyMode: OptionsBotStrategyMode = latestAccount.optionStrategyMode || 'BOTH';
     const allowShortPut = strategyMode === 'SELL_PUT' || strategyMode === 'BOTH';
+    const allowCreditSpread = strategyMode === 'CREDIT_SPREAD' || strategyMode === 'BOTH';
     const allowLongBuy = strategyMode === 'BUY_LONG' || strategyMode === 'BOTH';
+    const useDynamicDte = latestAccount.useDynamicDteCalibration !== false;
+
+    const projectedOrders = [...(activeOverview.orders || [])];
+    const regimePolicy = evaluateOptionRegimePolicy(latestAccount.activeMemory?.regimeStats, activeHealth);
+    if (regimePolicy.shouldThrottleWeakSetups) {
+      actionsLog.push(`Active Memory Regime Filter active (${regimePolicy.note}): restricting entries to A+ TradingWarz setups.`);
+    }
+
+    const funnelDiagnostics: OptionCandidateFunnelDiagnostic[] = [];
+    const buildGlobalDteNote = (hv30: number | null) => {
+      const liveVixSpot = activeHealth?.current.vix ?? null;
+      const vixPct = computeVixHistoricalPercentile(liveVixSpot);
+      const vrpRegime =
+        vixPct !== null && vixPct >= 70 ? 'VRP_RICH' : vixPct !== null && vixPct < 35 ? 'VRP_CHEAP' : 'VRP_FAIR';
+      const cal = calibrateTargetDteFromVolatility({
+        baseMinDte: latestAccount.minDte,
+        strategyIntent: allowCreditSpread ? 'CREDIT_SPREAD' : allowLongBuy && !allowShortPut ? 'LONG_DIRECTIONAL' : 'SHORT_PUT',
+        vixSpot: liveVixSpot,
+        vrpAssessment: vixPct !== null ? { vrpRegime, vrpSpreadPct: null, vixHistoricalPercentile: vixPct, vrpHistoricalPercentile: null } : null,
+      });
+      return {
+        cal,
+        dteLabel: useDynamicDte ? `${cal.minDte}–${cal.maxDte}d (${cal.regimeTag})` : `${latestAccount.minDte}–${latestAccount.minDte + 14}d`,
+      };
+    };
 
     const contractEvaluationNowMs = Date.now();
     if (openSlots > 0 && !portfolioRisk.allowNewEntries) {
       // The portfolio-wide gate is authoritative for both equity and options entries.
+      const globalBlock = portfolioRisk.reasons.join(' ') || `Portfolio risk ${portfolioRisk.status}`;
+      for (const cand of marketCandidates) {
+        const tw = analyzeTradingWarzSetup(cand.candles, cand.currentPrice);
+        const hv30 = computeAnnualizedHistoricalVolPct(cand.fullCandles, 30);
+        const { dteLabel } = buildGlobalDteNote(hv30);
+        funnelDiagnostics.push({
+          symbol: cand.symbol,
+          spotPrice: cand.currentPrice,
+          patternLabel: tw.patternLabel,
+          setupGrade: tw.setupGrade,
+          direction: tw.fibLevels.isUptrendSwing ? 'BULLISH' : 'NEUTRAL',
+          structuralRegime: 'PORTFOLIO_GATE',
+          hv30Pct: hv30,
+          vrpSpreadPct: null,
+          calibratedDteLabel: dteLabel,
+          modeEvaluated: strategyMode,
+          outcome: 'SKIPPED',
+          reason: `Portfolio Risk Gate (${portfolioRisk.status}): ${globalBlock}`,
+        });
+      }
     } else if (openSlots > 0 && optionsCrashHalted && activeHealth) {
       const netVolStr =
         activeHealth.current.netVolume1MBillions < 0
           ? `-$${Math.abs(activeHealth.current.netVolume1MBillions).toFixed(1)}B`
           : `+$${activeHealth.current.netVolume1MBillions.toFixed(1)}B`;
-      actionsLog.push(
-        `Market Health Crash Defense halted new options entries (Health ${activeHealth.current.score}/100 ${activeHealth.current.label}, VIX ${
-          activeHealth.current.vix !== null ? activeHealth.current.vix.toFixed(1) : 'N/A'
-        }, 1M Net Vol ${netVolStr})`
-      );
+      const crashMsg = `Market Health Crash Defense halted new options entries (Health ${activeHealth.current.score}/100 ${activeHealth.current.label}, VIX ${
+        activeHealth.current.vix !== null ? activeHealth.current.vix.toFixed(1) : 'N/A'
+      }, 1M Net Vol ${netVolStr})`;
+      actionsLog.push(crashMsg);
+      for (const cand of marketCandidates) {
+        const tw = analyzeTradingWarzSetup(cand.candles, cand.currentPrice);
+        const hv30 = computeAnnualizedHistoricalVolPct(cand.fullCandles, 30);
+        const { dteLabel } = buildGlobalDteNote(hv30);
+        funnelDiagnostics.push({
+          symbol: cand.symbol,
+          spotPrice: cand.currentPrice,
+          patternLabel: tw.patternLabel,
+          setupGrade: tw.setupGrade,
+          direction: tw.fibLevels.isUptrendSwing ? 'BULLISH' : 'NEUTRAL',
+          structuralRegime: 'CRASH_DEFENSE',
+          hv30Pct: hv30,
+          vrpSpreadPct: null,
+          calibratedDteLabel: dteLabel,
+          modeEvaluated: strategyMode,
+          outcome: 'SKIPPED',
+          reason: crashMsg,
+        });
+      }
     } else if (openSlots > 0 && optionsLevel < 1) {
-      actionsLog.push(
-        `Alpaca Paper Options Level ${optionsLevel} detected. Enable Options Level 1+ in Alpaca Paper settings to route option orders.`
-      );
+      const lvlMsg = `Alpaca Paper Options Level ${optionsLevel} detected. Enable Options Level 1+ in Alpaca Paper settings to route option orders.`;
+      actionsLog.push(lvlMsg);
+      for (const cand of marketCandidates) {
+        const tw = analyzeTradingWarzSetup(cand.candles, cand.currentPrice);
+        const hv30 = computeAnnualizedHistoricalVolPct(cand.fullCandles, 30);
+        const { dteLabel } = buildGlobalDteNote(hv30);
+        funnelDiagnostics.push({
+          symbol: cand.symbol,
+          spotPrice: cand.currentPrice,
+          patternLabel: tw.patternLabel,
+          setupGrade: tw.setupGrade,
+          direction: tw.fibLevels.isUptrendSwing ? 'BULLISH' : 'NEUTRAL',
+          structuralRegime: `OPT_LVL_${optionsLevel}`,
+          hv30Pct: hv30,
+          vrpSpreadPct: null,
+          calibratedDteLabel: dteLabel,
+          modeEvaluated: strategyMode,
+          outcome: 'SKIPPED',
+          reason: lvlMsg,
+        });
+      }
     } else if (openSlots > 0) {
-      if (allowShortPut && optionsLevel < 2) {
+      if ((allowShortPut || allowCreditSpread) && optionsLevel < 2) {
         actionsLog.push(
-          `Options Level ${optionsLevel} cannot sell short puts (Level 2+ required); scanning Long Call/Put entries only.`
+          `Options Level ${optionsLevel} cannot sell short puts or vertical credit spreads (Level 2+ required); scanning Long Call/Put entries only.`
         );
       }
 
       for (const cand of marketCandidates) {
-        if (openSlots <= 0) break;
-        if (openUnderlyings.has(cand.symbol)) continue;
-
         const twAnalysis = analyzeTradingWarzSetup(cand.candles, cand.currentPrice);
         const structural = analyzeMarketStructuralContext({
           symbol: cand.symbol,
           dailyCandles: cand.fullCandles,
         });
+        const candHv30Pct = computeAnnualizedHistoricalVolPct(cand.fullCandles, 30);
+        const liveVixSpot = activeHealth?.current.vix ?? null;
+        const liveVix5dChangePct = activeHealth?.current.vix5dChangePct ?? null;
+        const { cal: defaultCreditDteCal } = buildGlobalDteNote(candHv30Pct);
+        const creditMinDte = useDynamicDte ? defaultCreditDteCal.minDte : latestAccount.minDte;
+        const creditMaxDte = useDynamicDte ? defaultCreditDteCal.maxDte : latestAccount.minDte + 14;
+        const longVixPct = computeVixHistoricalPercentile(liveVixSpot);
+        const longVrpRegime =
+          longVixPct !== null && longVixPct >= 70 ? 'VRP_RICH' : longVixPct !== null && longVixPct < 35 ? 'VRP_CHEAP' : 'VRP_FAIR';
+        const longDteCal = calibrateTargetDteFromVolatility({
+          baseMinDte: latestAccount.minDte,
+          strategyIntent: 'LONG_DIRECTIONAL',
+          vixSpot: liveVixSpot,
+          vrpAssessment: longVixPct !== null ? { vrpRegime: longVrpRegime, vrpSpreadPct: null, vixHistoricalPercentile: longVixPct, vrpHistoricalPercentile: null } : null,
+        });
+        const longMinDte = useDynamicDte ? longDteCal.minDte : Math.max(7, latestAccount.minDte);
+        const longMaxDte = useDynamicDte ? longDteCal.maxDte : Math.max(latestAccount.minDte + 21, 35);
+        const defaultDteLabel = `${creditMinDte}–${creditMaxDte}d (${defaultCreditDteCal.regimeTag})`;
+        const setupDirection: OptionCandidateFunnelDiagnostic['direction'] = twAnalysis.fibLevels.isUptrendSwing
+          ? 'BULLISH'
+          : structural && structural.mtfVolumeSentiment <= -4
+          ? 'BEARISH'
+          : 'NEUTRAL';
+
+        const baseFunnel = {
+          symbol: cand.symbol,
+          spotPrice: cand.currentPrice,
+          patternLabel: twAnalysis.patternLabel,
+          setupGrade: twAnalysis.setupGrade,
+          direction: setupDirection,
+          structuralRegime: structural?.regime || 'NORMAL',
+          hv30Pct: candHv30Pct,
+          vrpSpreadPct: null as number | null,
+          calibratedDteLabel: defaultDteLabel,
+        };
+
+        if (openSlots <= 0) {
+          funnelDiagnostics.push({
+            ...baseFunnel,
+            modeEvaluated: strategyMode,
+            outcome: 'SKIPPED',
+            reason: `Max simultaneous option positions (${latestAccount.maxOpenPositions}) filled during this cycle.`,
+          });
+          continue;
+        }
+        if (openUnderlyings.has(cand.symbol)) {
+          funnelDiagnostics.push({
+            ...baseFunnel,
+            modeEvaluated: strategyMode,
+            outcome: 'SKIPPED',
+            reason: `Open option position already exists in ${cand.symbol} (one position per underlying).`,
+          });
+          continue;
+        }
+
         if (
-          activeHealth?.current.safetyStatus === 'CAUTIOUS' &&
+          (activeHealth?.current.safetyStatus === 'CAUTIOUS' || regimePolicy.shouldThrottleWeakSetups) &&
           twAnalysis.setupGrade !== 'A+'
         ) {
+          funnelDiagnostics.push({
+            ...baseFunnel,
+            modeEvaluated: strategyMode,
+            outcome: 'SKIPPED',
+            reason: `Market Guard CAUTIOUS / Active Memory throttle requires A+ TradingWarz setup; detected ${twAnalysis.setupGrade} (${twAnalysis.patternLabel}).`,
+          });
           continue;
         }
         if (
@@ -486,57 +652,84 @@ export const OptionsAutomatedPortfolioManager: React.FC<OptionsAutomatedPortfoli
           twAnalysis.setupGrade !== 'A' &&
           latestAccount.tradingWarzStrictFilter
         ) {
+          funnelDiagnostics.push({
+            ...baseFunnel,
+            modeEvaluated: strategyMode,
+            outcome: 'SKIPPED',
+            reason: `Strict TradingWarz filter active: requires Grade A+ or A; detected Grade ${twAnalysis.setupGrade} (${twAnalysis.patternLabel}).`,
+          });
           continue;
         }
 
         let placedForUnderlying = false;
+        let lastUnderlyingSkipReason = '';
+        let lastStrategyAttempted: string = strategyMode;
+        let lastMaxLossPct: number | undefined;
+        let lastVrpSpreadPct: number | null = null;
+        let lastSelectedContract: string | undefined;
 
-        // Path A: Cash-Secured Short Put (SELL)
-        if (allowShortPut && optionsLevel >= 2) {
+        const anchoredMaxStrike =
+          structural?.recommendedPutFloor && Number.isFinite(structural.recommendedPutFloor)
+            ? Number(Math.min(twAnalysis.recommendedPutStrike, structural.recommendedPutFloor * 0.995).toFixed(2))
+            : twAnalysis.recommendedPutStrike;
+        const deltaPolicy = resolveOptionsTargetDeltaPolicy(
+          latestAccount.targetDelta,
+          latestAccount.activeMemory?.calibratedMaxDelta,
+        );
+        const targetDelta = deltaPolicy.effectiveTargetDelta;
+
+        // Path A1: Cash-Secured Short Put (SELL) — attempted when SELL_PUT or when BOTH fits under 1% naked collateral
+        const nakedNotionalPct = ((anchoredMaxStrike * 100) / Math.max(1, portfolioRisk.equity)) * 100;
+        const skipNakedBecauseSpreadBetter = strategyMode === 'BOTH' && nakedNotionalPct > 1.05;
+        if (allowShortPut && optionsLevel >= 2 && !skipNakedBecauseSpreadBetter) {
+          lastStrategyAttempted = 'SHORT_PUT';
           if (structural?.regime === 'IN_VOLUME_GAP') {
-            actionsLog.push(
-              `Skipped ${cand.symbol} short put (LVN Volume Gap air pocket $${structural.activeVolumeGap?.low.toFixed(0)}–$${structural.activeVolumeGap?.high.toFixed(0)})`
-            );
+            lastUnderlyingSkipReason = `Skipped short put: LVN Volume Gap air pocket ($${structural.activeVolumeGap?.low.toFixed(0)}–$${structural.activeVolumeGap?.high.toFixed(0)})`;
+            actionsLog.push(`Skipped ${cand.symbol} short put (${lastUnderlyingSkipReason})`);
           } else if (structural && structural.mtfVolumeSentiment <= -6 && !structural.isChurnAbsorption) {
-            actionsLog.push(
-              `Skipped ${cand.symbol} short put (Heavy MTF Vol Sell ${structural.mtfVolumeSentiment}/10 without absorption)`
-            );
+            lastUnderlyingSkipReason = `Skipped short put: Heavy MTF Vol Sell (${structural.mtfVolumeSentiment}/10 without absorption)`;
+            actionsLog.push(`Skipped ${cand.symbol} short put (${lastUnderlyingSkipReason})`);
           } else {
-            const anchoredMaxStrike =
-              structural?.recommendedPutFloor && Number.isFinite(structural.recommendedPutFloor)
-                ? Number(Math.min(twAnalysis.recommendedPutStrike, structural.recommendedPutFloor * 0.995).toFixed(2))
-                : twAnalysis.recommendedPutStrike;
-
             const chainRes = await fetchAlpacaOptionContracts({
               underlying: cand.symbol,
               type: 'put',
-              minDte: latestAccount.minDte,
-              maxDte: latestAccount.minDte + 14,
+              minDte: creditMinDte,
+              maxDte: creditMaxDte,
               maxStrike: anchoredMaxStrike,
               limit: 12,
             });
             if (!chainRes.ok) {
-              parityScanErrors.push({ underlying: cand.symbol, error: chainRes.error || 'OPTIONS_DATA_ERROR' });
-            } else if (chainRes.contracts.length > 0) {
+              lastUnderlyingSkipReason = chainRes.error || 'OPTIONS_DATA_ERROR';
+              parityScanErrors.push({ underlying: cand.symbol, error: lastUnderlyingSkipReason });
+            } else if (chainRes.contracts.length === 0) {
+              lastUnderlyingSkipReason = `No put contracts matched DTE ${creditMinDte}–${creditMaxDte}d below strike $${anchoredMaxStrike.toFixed(0)}`;
+            } else {
               parityContracts.push(...chainRes.contracts);
               const tradable = chainRes.contracts
                 .filter((c) => c.tradable && !pendingSymbols.has(c.symbol.toUpperCase()))
                 .sort((a, b) => b.strike_price - a.strike_price);
-              if (tradable.length > 0) {
+              if (tradable.length === 0) {
+                lastUnderlyingSkipReason = 'All matching put contracts are non-tradable or already have pending orders.';
+              } else {
                 const snapshotRes = await fetchAlpacaOptionSnapshots(tradable.slice(0, 100).map((c) => c.symbol), 'opra');
                 if (!snapshotRes.ok) {
-                  actionsLog.push(`Skipped ${cand.symbol} short put: option quotes unavailable — ${snapshotRes.error || 'feed error'}`);
+                  lastUnderlyingSkipReason = `Option quotes unavailable: ${snapshotRes.error || 'feed error'}`;
+                  actionsLog.push(`Skipped ${cand.symbol} short put: ${lastUnderlyingSkipReason}`);
                 } else {
                   paritySnapshots.push(...snapshotRes.snapshots);
                   paritySnapshotsFetchedAt = new Date().toISOString();
                   const snapshotsBySymbol = new Map(snapshotRes.snapshots.map((snapshot) => [snapshot.symbol, snapshot]));
-                  const deltaPolicy = resolveOptionsTargetDeltaPolicy(
-                    latestAccount.targetDelta,
-                    latestAccount.activeMemory?.calibratedMaxDelta,
-                  );
-                  const targetDelta = deltaPolicy.effectiveTargetDelta;
                   const candidates = tradable
-                    .map((contract) => ({ contract, quote: snapshotsBySymbol.get(contract.symbol.toUpperCase()) }))
+                    .map((contract) => {
+                      const quote = snapshotsBySymbol.get(contract.symbol.toUpperCase());
+                      const vrp = evaluateOptionVrpSignal({
+                        impliedVolatility: quote?.impliedVolatility,
+                        hv30PctOverride: candHv30Pct,
+                        vixSpot: liveVixSpot,
+                        vix5dChangePct: liveVix5dChangePct,
+                      });
+                      return { contract, quote, vrp };
+                    })
                     .filter((item) => {
                       const quote = item.quote;
                       return Boolean(
@@ -544,33 +737,35 @@ export const OptionsAutomatedPortfolioManager: React.FC<OptionsAutomatedPortfoli
                         quote.bidPrice !== null && quote.bidPrice >= 0.15 &&
                         quote.askPrice !== null && quote.askPrice >= quote.bidPrice &&
                         quote.spreadPercent !== null && quote.spreadPercent <= 20 &&
-                        quote.delta !== null && Math.abs(quote.delta) >= Math.max(0.05, targetDelta - 0.04) &&
-                        Math.abs(quote.delta) <= Math.min(0.20, targetDelta + 0.04)
+                        quote.delta !== null && Math.abs(quote.delta) >= Math.max(0.08, targetDelta - 0.04) &&
+                        Math.abs(quote.delta) <= Math.min(0.16, targetDelta + 0.04) &&
+                        item.vrp.shortPutEligible
                       );
                     })
                     .sort((a, b) =>
-                      Math.abs(Math.abs(a.quote!.delta!) - targetDelta) - Math.abs(Math.abs(b.quote!.delta!) - targetDelta) ||
+                      (Math.abs(Math.abs(a.quote!.delta!) - targetDelta) - a.vrp.scoreBonusForShortPut * 0.0005) -
+                      (Math.abs(Math.abs(b.quote!.delta!) - targetDelta) - b.vrp.scoreBonusForShortPut * 0.0005) ||
                       (a.quote!.spreadPercent! - b.quote!.spreadPercent!)
                     );
                   const chosenCandidate = candidates[0];
                   if (chosenCandidate) {
                     const chosen = chosenCandidate.contract;
                     const chosenQuote = chosenCandidate.quote!;
+                    const chosenVrp = chosenCandidate.vrp;
+                    const limitPrice = computeOptionMidpointLimitPrice(
+                      chosenQuote.bidPrice!,
+                      chosenQuote.askPrice!,
+                      'sell',
+                    );
                     const proposedPortfolioRisk = evaluatePortfolioRisk({
                       account: activeOverview.account,
-                      positions: riskPositions,
+                      positions: [
+                        ...(activeOverview.equityPositions || []),
+                        ...(activeOverview.optionPositions || []),
+                      ],
                       openOrders: [
-                        ...(activeOverview.orders || []),
-                        {
-                          symbol: chosen.symbol,
-                          asset_class: 'us_option',
-                          side: 'sell' as const,
-                          qty: 1,
-                          status: 'new',
-                          vega: chosenQuote.vega,
-                          theta: chosenQuote.theta,
-                          deltaTimestampMs: chosenQuote.quoteTimestamp ? Date.parse(chosenQuote.quoteTimestamp) : null,
-                        },
+                        ...projectedOrders,
+                        { symbol: chosen.symbol, asset_class: 'us_option', side: 'sell' as const, qty: 1, status: 'new' },
                       ],
                       equityHistory: activeOverview.portfolioHistory || [],
                       fetchedAt: activeOverview.fetchedAt,
@@ -579,16 +774,19 @@ export const OptionsAutomatedPortfolioManager: React.FC<OptionsAutomatedPortfoli
                     const orderRisk = evaluateShortPutOrderRisk({
                       symbol: chosen.symbol,
                       contracts: 1,
-                      premiumPerShare: chosenQuote.bidPrice ?? 0,
+                      premiumPerShare: limitPrice,
                       equity: portfolioRisk.equity,
                     });
+                    lastMaxLossPct = orderRisk.maxLossPct;
+                    lastVrpSpreadPct = chosenVrp.vrpSpreadPct;
+                    lastSelectedContract = chosen.symbol;
                     const clientOrderId = buildIdempotentClientOrderId({
                       symbol: chosen.symbol,
                       side: 'sell',
                       qty: 1,
                       prefix: 'trullas_opt',
                     });
-                    const hasDuplicateId = (activeOverview.orders || []).some(
+                    const hasDuplicateId = projectedOrders.some(
                       (o) => o.client_order_id === clientOrderId
                     );
                     if (proposedPortfolioRisk.allowNewEntries && orderRisk.allowed && !hasDuplicateId) {
@@ -610,17 +808,289 @@ export const OptionsAutomatedPortfolioManager: React.FC<OptionsAutomatedPortfoli
                           initialRiskDollars: chosen.strike_price * 100 * 0.05,
                           assetMode: 'OPTIONS',
                         }),
-                        limit_price: Number((chosenQuote.bidPrice || 0).toFixed(2)),
+                        limit_price: limitPrice,
                       }, 'BOT');
 
                       if (orderRes.ok) {
                         openSlots -= 1;
                         openUnderlyings.add(cand.symbol);
                         placedForUnderlying = true;
-                        actionsLog.push(`Sold 1x ${chosen.symbol} (TradingWarz ${twAnalysis.patternLabel})`);
+                        projectedOrders.push({
+                          id: clientOrderId,
+                          client_order_id: clientOrderId,
+                          symbol: chosen.symbol,
+                          asset_class: 'us_option',
+                          side: 'sell',
+                          qty: 1,
+                          filled_qty: 0,
+                          filled_avg_price: null,
+                          type: 'limit',
+                          time_in_force: 'day',
+                          limit_price: limitPrice,
+                          stop_price: null,
+                          status: 'new',
+                          submitted_at: new Date().toISOString(),
+                          filled_at: null,
+                        });
+                        const okMsg = `Sold 1x ${chosen.symbol} @ $${limitPrice.toFixed(2)} mid (TradingWarz ${twAnalysis.patternLabel} · ${chosenVrp.shortPutNote})`;
+                        actionsLog.push(okMsg);
+                        funnelDiagnostics.push({
+                          ...baseFunnel,
+                          vrpSpreadPct: chosenVrp.vrpSpreadPct,
+                          modeEvaluated: 'SHORT_PUT',
+                          selectedContract: chosen.symbol,
+                          maxLossPctEquity: orderRisk.maxLossPct,
+                          outcome: 'SUBMITTED',
+                          reason: okMsg,
+                        });
                       } else if (orderRes.error) {
+                        lastUnderlyingSkipReason = `Order rejected: ${orderRes.error}`;
                         actionsLog.push(`Order rejected ${chosen.symbol}: ${orderRes.error}`);
                       }
+                    } else if (!hasDuplicateId) {
+                      lastUnderlyingSkipReason = !orderRisk.allowed
+                        ? (orderRisk.reason || 'per-trade 1% equity risk limit exceeded')
+                        : (proposedPortfolioRisk.reasons.join(' ') || 'portfolio exposure cap reached');
+                      actionsLog.push(`Skipped ${chosen.symbol} short put (${lastUnderlyingSkipReason})`);
+                    }
+                  } else {
+                    const skippedUnderpriced = candHv30Pct !== null && tradable.some((c) => {
+                      const q = snapshotsBySymbol.get(c.symbol.toUpperCase());
+                      if (!q?.isUsable || q.delta === null) return false;
+                      return !evaluateOptionVrpSignal({
+                        impliedVolatility: q.impliedVolatility,
+                        hv30PctOverride: candHv30Pct,
+                        vixSpot: liveVixSpot,
+                        vix5dChangePct: liveVix5dChangePct,
+                      }).shortPutEligible;
+                    });
+                    lastUnderlyingSkipReason = skippedUnderpriced
+                      ? `Underpriced IV vs HV30 (${candHv30Pct!.toFixed(1)}%) — short put skipped`
+                      : `No OTM put cleared Delta (0.08–0.16), bid ≥ $0.15, and spread ≤ 20%`;
+                    if (skippedUnderpriced) {
+                      actionsLog.push(`Skipped ${cand.symbol} short put (${lastUnderlyingSkipReason})`);
+                    }
+                  }
+                }
+              }
+            }
+          }
+        } else if (allowShortPut && skipNakedBecauseSpreadBetter) {
+          lastUnderlyingSkipReason = `Naked short put collateral (~${nakedNotionalPct.toFixed(1)}% equity) > 1% cap — routing to Vertical Credit Spread`;
+        }
+
+        // Path A2: Defined-Risk Vertical Credit Spread (Bull Put / Bear Call Spread ≤ 1% Equity Risk)
+        if (!placedForUnderlying && allowCreditSpread && openSlots > 0 && optionsLevel >= 2) {
+          const heavyBearishFlow = Boolean(structural && structural.mtfVolumeSentiment <= -6 && !structural.isChurnAbsorption);
+          const prefersBearCall = !twAnalysis.fibLevels.isUptrendSwing || heavyBearishFlow;
+          const spreadIntent: 'BULL_PUT_SPREAD' | 'BEAR_CALL_SPREAD' =
+            prefersBearCall ? 'BEAR_CALL_SPREAD' : 'BULL_PUT_SPREAD';
+          lastStrategyAttempted = spreadIntent;
+
+          if (spreadIntent === 'BULL_PUT_SPREAD' && structural?.regime === 'IN_VOLUME_GAP') {
+            lastUnderlyingSkipReason = `Skipped Bull Put Spread: LVN Volume Gap air pocket ($${structural.activeVolumeGap?.low.toFixed(0)}–$${structural.activeVolumeGap?.high.toFixed(0)})`;
+            actionsLog.push(`Skipped ${cand.symbol} Bull Put Spread (${lastUnderlyingSkipReason})`);
+          } else {
+            const chainType: 'put' | 'call' = spreadIntent === 'BULL_PUT_SPREAD' ? 'put' : 'call';
+            const spreadChain = await fetchAlpacaOptionContracts({
+              underlying: cand.symbol,
+              type: chainType,
+              minDte: creditMinDte,
+              maxDte: creditMaxDte,
+              minStrike: chainType === 'put'
+                ? Number((cand.currentPrice * 0.80).toFixed(2))
+                : Number((cand.currentPrice * 1.005).toFixed(2)),
+              maxStrike: chainType === 'put'
+                ? Number((cand.currentPrice * 0.995).toFixed(2))
+                : Number((cand.currentPrice * 1.16).toFixed(2)),
+              limit: 24,
+            });
+            if (!spreadChain.ok) {
+              lastUnderlyingSkipReason = spreadChain.error || 'OPTIONS_CHAIN_UNAVAILABLE';
+              parityScanErrors.push({ underlying: cand.symbol, error: lastUnderlyingSkipReason });
+            } else if (spreadChain.contracts.length < 2) {
+              lastUnderlyingSkipReason = `Fewer than 2 ${chainType.toUpperCase()} contracts found for DTE ${creditMinDte}–${creditMaxDte}d`;
+            } else {
+              const tradableSpreadLegs = spreadChain.contracts.filter(
+                (c) => c.tradable && !pendingSymbols.has(c.symbol.toUpperCase()),
+              );
+              const snapRes = await fetchAlpacaOptionSnapshots(
+                tradableSpreadLegs.slice(0, 60).map((c) => c.symbol),
+                'opra',
+              );
+              if (!snapRes.ok) {
+                lastUnderlyingSkipReason = `OPRA quotes unavailable for spread legs: ${snapRes.error || 'feed error'}`;
+                actionsLog.push(`Skipped ${cand.symbol} credit spread: ${lastUnderlyingSkipReason}`);
+              } else {
+                const snapBySym = new Map(snapRes.snapshots.map((s) => [s.symbol.toUpperCase(), s]));
+                const quoteInputs: VerticalSpreadContractQuoteInput[] = tradableSpreadLegs.map((c) => {
+                  const q = snapBySym.get(c.symbol.toUpperCase());
+                  return {
+                    symbol: c.symbol,
+                    expiration_date: c.expiration_date,
+                    type: c.type,
+                    strike_price: c.strike_price,
+                    tradable: c.tradable,
+                    quote: q
+                      ? {
+                          isUsable: q.isUsable,
+                          bidPrice: q.bidPrice,
+                          askPrice: q.askPrice,
+                          spreadPercent: q.spreadPercent,
+                          delta: q.delta,
+                          impliedVolatility: q.impliedVolatility,
+                        }
+                      : null,
+                  };
+                });
+
+                const spreadCandidate = selectVerticalCreditSpreadCandidate({
+                  strategyType: spreadIntent,
+                  underlyingPrice: cand.currentPrice,
+                  equity: portfolioRisk.equity,
+                  contracts: quoteInputs,
+                  targetDelta: Math.min(0.24, Math.max(0.10, targetDelta + 0.04)),
+                  floorOrCeilingStrike:
+                    spreadIntent === 'BULL_PUT_SPREAD'
+                      ? anchoredMaxStrike
+                      : Number((cand.currentPrice * 1.015).toFixed(2)),
+                  maxSingleOptionLossPct: 1.0,
+                  minCreditPerShare: 0.15,
+                  minCreditToWidthRatio: 0.12,
+                  excludedSymbols: pendingSymbols,
+                });
+
+                if (!spreadCandidate.selected) {
+                  lastUnderlyingSkipReason = spreadCandidate.reason;
+                } else {
+                  const spreadVrp = evaluateOptionVrpSignal({
+                    impliedVolatility: spreadCandidate.impliedVolatility,
+                    hv30PctOverride: candHv30Pct,
+                    vixSpot: liveVixSpot,
+                    vix5dChangePct: liveVix5dChangePct,
+                  });
+                  lastMaxLossPct = spreadCandidate.maxLossPct;
+                  lastVrpSpreadPct = spreadVrp.vrpSpreadPct;
+                  lastSelectedContract = `${spreadCandidate.shortSymbol} / ${spreadCandidate.longSymbol}`;
+
+                  if (!spreadVrp.shortPutEligible) {
+                    lastUnderlyingSkipReason = `Credit spread blocked by VRP (${spreadVrp.vrpRegime}): ${spreadVrp.shortPutNote}`;
+                  } else {
+                    const mlegLegs = [
+                      {
+                        symbol: spreadCandidate.shortSymbol,
+                        side: 'sell' as const,
+                        ratio_qty: 1,
+                        position_intent: 'sell_to_open' as const,
+                      },
+                      {
+                        symbol: spreadCandidate.longSymbol,
+                        side: 'buy' as const,
+                        ratio_qty: 1,
+                        position_intent: 'buy_to_open' as const,
+                      },
+                    ];
+                    const spreadRisk = evaluateVerticalCreditSpreadOrderRisk({
+                      shortSymbol: spreadCandidate.shortSymbol,
+                      longSymbol: spreadCandidate.longSymbol,
+                      contracts: 1,
+                      netCreditPerShare: spreadCandidate.netCreditPerShare,
+                      equity: portfolioRisk.equity,
+                    });
+                    const proposedSpreadRisk = evaluatePortfolioRisk({
+                      account: activeOverview.account,
+                      positions: [
+                        ...(activeOverview.equityPositions || []),
+                        ...(activeOverview.optionPositions || []),
+                      ],
+                      openOrders: [
+                        ...projectedOrders,
+                        {
+                          symbol: spreadCandidate.shortSymbol,
+                          asset_class: 'us_option',
+                          order_class: 'mleg',
+                          side: 'sell' as const,
+                          qty: 1,
+                          status: 'new',
+                          estimated_exposure_usd: spreadCandidate.maxLossUsd,
+                          legs: mlegLegs,
+                        },
+                      ],
+                      equityHistory: activeOverview.portfolioHistory || [],
+                      fetchedAt: activeOverview.fetchedAt,
+                      now: new Date(riskNowMs),
+                    });
+                    const clientOrderId = buildIdempotentClientOrderId({
+                      symbol: `${spreadCandidate.shortSymbol}_${spreadCandidate.longSymbol}`,
+                      side: 'sell',
+                      qty: 1,
+                      prefix: 'trullas_spr',
+                    });
+                    const hasDuplicateId = projectedOrders.some((o) => o.client_order_id === clientOrderId);
+                    if (spreadRisk.allowed && proposedSpreadRisk.allowNewEntries && !hasDuplicateId) {
+                      const orderRes = await submitOrder({
+                        symbol: spreadCandidate.shortSymbol,
+                        side: 'sell',
+                        qty: 1,
+                        type: 'limit',
+                        time_in_force: 'day',
+                        order_class: 'mleg',
+                        limit_price: spreadCandidate.limitPrice,
+                        client_order_id: clientOrderId,
+                        legs: mlegLegs,
+                        entryMarketContext: buildEntryMarketContextFromReport(activeHealth, {
+                          symbolStructural: structural,
+                          initialRiskDollars: spreadCandidate.maxLossUsd,
+                          assetMode: 'OPTIONS',
+                        }),
+                      }, 'BOT');
+
+                      if (orderRes.ok) {
+                        openSlots -= 1;
+                        openUnderlyings.add(cand.symbol);
+                        pendingSymbols.add(spreadCandidate.shortSymbol);
+                        pendingSymbols.add(spreadCandidate.longSymbol);
+                        placedForUnderlying = true;
+                        projectedOrders.push({
+                          id: clientOrderId,
+                          client_order_id: clientOrderId,
+                          symbol: spreadCandidate.shortSymbol,
+                          asset_class: 'us_option',
+                          order_class: 'mleg',
+                          legs: mlegLegs,
+                          side: 'sell',
+                          qty: 1,
+                          filled_qty: 0,
+                          filled_avg_price: null,
+                          type: 'limit',
+                          time_in_force: 'day',
+                          limit_price: spreadCandidate.limitPrice,
+                          stop_price: null,
+                          status: 'new',
+                          submitted_at: new Date().toISOString(),
+                          filled_at: null,
+                        });
+                        const spreadSummary = `${spreadCandidate.spreadType === 'BULL_PUT_CREDIT_SPREAD' ? 'Bull Put' : 'Bear Call'} $${spreadCandidate.shortStrike}/$${spreadCandidate.longStrike} @ $${spreadCandidate.netCreditPerShare.toFixed(2)} cr (Max Risk $${spreadCandidate.maxLossUsd.toFixed(0)} = ${spreadCandidate.maxLossPct.toFixed(2)}% eq, POP ${spreadCandidate.popPercent}%)`;
+                        actionsLog.push(`Opened 1x ${cand.symbol} ${spreadSummary}`);
+                        funnelDiagnostics.push({
+                          ...baseFunnel,
+                          vrpSpreadPct: spreadVrp.vrpSpreadPct,
+                          calibratedDteLabel: `${creditMinDte}–${creditMaxDte}d (${defaultCreditDteCal.regimeTag})`,
+                          modeEvaluated: spreadIntent,
+                          selectedContract: `${spreadCandidate.shortSymbol} / ${spreadCandidate.longSymbol}`,
+                          maxLossPctEquity: spreadCandidate.maxLossPct,
+                          outcome: 'SUBMITTED',
+                          reason: spreadSummary,
+                        });
+                      } else if (orderRes.error) {
+                        lastUnderlyingSkipReason = `Spread rejected: ${orderRes.error}`;
+                        actionsLog.push(`Spread rejected ${cand.symbol}: ${orderRes.error}`);
+                      }
+                    } else if (!hasDuplicateId) {
+                      lastUnderlyingSkipReason = !spreadRisk.allowed
+                        ? (spreadRisk.reason || '1% spread loss limit exceeded')
+                        : (proposedSpreadRisk.reasons.join(' ') || 'portfolio exposure cap reached');
+                      actionsLog.push(`Skipped ${cand.symbol} credit spread (${lastUnderlyingSkipReason})`);
                     }
                   }
                 }
@@ -631,18 +1101,23 @@ export const OptionsAutomatedPortfolioManager: React.FC<OptionsAutomatedPortfoli
 
         // Path B: Directional Long Option (BUY Call on bullish swing/flow, BUY Put on bearish swing/flow)
         if (!placedForUnderlying && allowLongBuy && openSlots > 0 && optionsLevel >= 1) {
+          lastStrategyAttempted = 'BUY_LONG';
           const bullishSetup = twAnalysis.fibLevels.isUptrendSwing || (structural ? structural.mtfVolumeSentiment >= 2 : false);
           const longType: 'call' | 'put' = bullishSetup ? 'call' : 'put';
           const longChain = await fetchAlpacaOptionContracts({
             underlying: cand.symbol,
             type: longType,
-            minDte: Math.max(7, latestAccount.minDte),
-            maxDte: Math.max(latestAccount.minDte + 21, 35),
+            minDte: longMinDte,
+            maxDte: longMaxDte,
             minStrike: longType === 'call' ? Number((cand.currentPrice * 0.96).toFixed(2)) : Number((cand.currentPrice * 0.88).toFixed(2)),
             maxStrike: longType === 'call' ? Number((cand.currentPrice * 1.12).toFixed(2)) : Number((cand.currentPrice * 1.04).toFixed(2)),
             limit: 16,
           });
-          if (longChain.ok && longChain.contracts.length > 0) {
+          if (!longChain.ok) {
+            lastUnderlyingSkipReason = lastUnderlyingSkipReason || longChain.error || 'LONG_CHAIN_ERROR';
+          } else if (longChain.contracts.length === 0) {
+            lastUnderlyingSkipReason = lastUnderlyingSkipReason || `No ${longType.toUpperCase()} contracts matched DTE ${longMinDte}–${longMaxDte}d`;
+          } else {
             const tradableLong = longChain.contracts
               .filter((c) => c.tradable && !pendingSymbols.has(c.symbol.toUpperCase()))
               .sort((a, b) => Math.abs(a.strike_price - cand.currentPrice) - Math.abs(b.strike_price - cand.currentPrice));
@@ -651,7 +1126,16 @@ export const OptionsAutomatedPortfolioManager: React.FC<OptionsAutomatedPortfoli
               if (snapRes.ok) {
                 const snapBySym = new Map(snapRes.snapshots.map((s) => [s.symbol, s]));
                 const longCandidates = tradableLong
-                  .map((contract) => ({ contract, quote: snapBySym.get(contract.symbol.toUpperCase()) }))
+                  .map((contract) => {
+                    const quote = snapBySym.get(contract.symbol.toUpperCase());
+                    const vrp = evaluateOptionVrpSignal({
+                      impliedVolatility: quote?.impliedVolatility,
+                      hv30PctOverride: candHv30Pct,
+                      vixSpot: liveVixSpot,
+                      vix5dChangePct: liveVix5dChangePct,
+                    });
+                    return { contract, quote, vrp };
+                  })
                   .filter((item) => {
                     const q = item.quote;
                     return Boolean(
@@ -659,39 +1143,49 @@ export const OptionsAutomatedPortfolioManager: React.FC<OptionsAutomatedPortfoli
                       q.askPrice !== null && q.askPrice >= 0.20 &&
                       q.bidPrice !== null && q.bidPrice > 0 &&
                       q.spreadPercent !== null && q.spreadPercent <= 20 &&
-                      q.delta !== null && Math.abs(q.delta) >= 0.25 && Math.abs(q.delta) <= 0.70
+                      q.delta !== null && Math.abs(q.delta) >= 0.25 && Math.abs(q.delta) <= 0.70 &&
+                      item.vrp.longBuyEligible
                     );
                   })
                   .sort((a, b) =>
-                    Math.abs(Math.abs(a.quote!.delta!) - 0.45) - Math.abs(Math.abs(b.quote!.delta!) - 0.45) ||
+                    (Math.abs(Math.abs(a.quote!.delta!) - 0.45) - a.vrp.scoreBonusForLongBuy * 0.001) -
+                    (Math.abs(Math.abs(b.quote!.delta!) - 0.45) - b.vrp.scoreBonusForLongBuy * 0.001) ||
                     (a.quote!.spreadPercent! - b.quote!.spreadPercent!)
                   );
                 const chosenLong = longCandidates[0];
                 if (chosenLong) {
                   const chosen = chosenLong.contract;
                   const quote = chosenLong.quote!;
-                  const askLimit = Number((quote.askPrice || 0).toFixed(2));
+                  const chosenVrp = chosenLong.vrp;
+                  const longLimit = computeOptionMidpointLimitPrice(
+                    quote.bidPrice!,
+                    quote.askPrice!,
+                    'buy',
+                  );
                   const longRisk = evaluateLongOptionOrderRisk({
                     symbol: chosen.symbol,
                     contracts: 1,
-                    premiumPerShare: askLimit,
+                    premiumPerShare: longLimit,
                     equity: portfolioRisk.equity,
                   });
+                  lastMaxLossPct = longRisk.maxLossPct;
+                  lastVrpSpreadPct = chosenVrp.vrpSpreadPct;
+                  lastSelectedContract = chosen.symbol;
                   const proposedLongRisk = evaluatePortfolioRisk({
                     account: activeOverview.account,
-                    positions: riskPositions,
+                    positions: [
+                      ...(activeOverview.equityPositions || []),
+                      ...(activeOverview.optionPositions || []),
+                    ],
                     openOrders: [
-                      ...(activeOverview.orders || []),
+                      ...projectedOrders,
                       {
                         symbol: chosen.symbol,
                         asset_class: 'us_option',
                         side: 'buy' as const,
                         qty: 1,
                         status: 'new',
-                        estimated_exposure_usd: askLimit * 100,
-                        vega: quote.vega,
-                        theta: quote.theta,
-                        deltaTimestampMs: quote.quoteTimestamp ? Date.parse(quote.quoteTimestamp) : null,
+                        estimated_exposure_usd: longLimit * 100,
                       },
                     ],
                     equityHistory: activeOverview.portfolioHistory || [],
@@ -704,7 +1198,7 @@ export const OptionsAutomatedPortfolioManager: React.FC<OptionsAutomatedPortfoli
                     qty: 1,
                     prefix: 'trullas_lopt',
                   });
-                  const hasDup = (activeOverview.orders || []).some((o) => o.client_order_id === clientOrderId);
+                  const hasDup = projectedOrders.some((o) => o.client_order_id === clientOrderId);
                   if (longRisk.allowed && proposedLongRisk.allowNewEntries && !hasDup) {
                     const orderRes = await submitOrder({
                       symbol: chosen.symbol,
@@ -712,28 +1206,83 @@ export const OptionsAutomatedPortfolioManager: React.FC<OptionsAutomatedPortfoli
                       qty: 1,
                       type: 'limit',
                       time_in_force: 'day',
-                      limit_price: askLimit,
+                      limit_price: longLimit,
                       client_order_id: clientOrderId,
                       entryMarketContext: buildEntryMarketContextFromReport(activeHealth, {
                         symbolStructural: structural,
-                        initialRiskDollars: askLimit * 100,
+                        initialRiskDollars: longLimit * 100,
                         assetMode: 'OPTIONS',
                       }),
                     }, 'BOT');
                     if (orderRes.ok) {
                       openSlots -= 1;
                       openUnderlyings.add(cand.symbol);
-                      actionsLog.push(`Bought 1x ${chosen.symbol} (${longType.toUpperCase()} @ $${askLimit.toFixed(2)})`);
+                      placedForUnderlying = true;
+                      projectedOrders.push({
+                        id: clientOrderId,
+                        client_order_id: clientOrderId,
+                        symbol: chosen.symbol,
+                        asset_class: 'us_option',
+                        side: 'buy',
+                        qty: 1,
+                        filled_qty: 0,
+                        filled_avg_price: null,
+                        type: 'limit',
+                        time_in_force: 'day',
+                        limit_price: longLimit,
+                        stop_price: null,
+                        status: 'new',
+                        submitted_at: new Date().toISOString(),
+                        filled_at: null,
+                      });
+                      const longMsg = `Bought 1x ${chosen.symbol} (${longType.toUpperCase()} @ $${longLimit.toFixed(2)} · ${chosenVrp.longBuyNote})`;
+                      actionsLog.push(longMsg);
+                      funnelDiagnostics.push({
+                        ...baseFunnel,
+                        vrpSpreadPct: chosenVrp.vrpSpreadPct,
+                        calibratedDteLabel: `${longMinDte}–${longMaxDte}d (${longDteCal.regimeTag})`,
+                        modeEvaluated: 'BUY_LONG',
+                        selectedContract: chosen.symbol,
+                        maxLossPctEquity: longRisk.maxLossPct,
+                        outcome: 'SUBMITTED',
+                        reason: longMsg,
+                      });
                     } else if (orderRes.error) {
+                      lastUnderlyingSkipReason = `Long option rejected: ${orderRes.error}`;
                       actionsLog.push(`Long option rejected ${chosen.symbol}: ${orderRes.error}`);
                     }
+                  } else if (!hasDup) {
+                    const blockDetail = !longRisk.allowed
+                      ? (longRisk.reason || '1% option premium risk cap exceeded')
+                      : (proposedLongRisk.reasons.join(' ') || 'portfolio risk limit reached');
+                    lastUnderlyingSkipReason = blockDetail;
+                    actionsLog.push(`Skipped ${chosen.symbol} long ${longType} (${blockDetail})`);
                   }
+                } else {
+                  lastUnderlyingSkipReason = lastUnderlyingSkipReason || `No ${longType.toUpperCase()} cleared Delta (0.25–0.70), spread ≤ 20%, and VRP filter`;
                 }
               }
             }
           }
         }
+
+        if (!placedForUnderlying) {
+          funnelDiagnostics.push({
+            ...baseFunnel,
+            vrpSpreadPct: lastVrpSpreadPct,
+            modeEvaluated: lastStrategyAttempted,
+            ...(lastSelectedContract ? { selectedContract: lastSelectedContract } : {}),
+            maxLossPctEquity: lastMaxLossPct ?? null,
+            outcome: 'SKIPPED',
+            reason: lastUnderlyingSkipReason || 'No contract satisfied liquidity, VRP, and 1% risk criteria.',
+          });
+        }
       }
+    }
+
+    if (isMountedRef.current) {
+      setCandidateFunnel(funnelDiagnostics);
+      setLastFunnelAt(new Date().toISOString());
     }
 
     const safeNumber = (value: unknown): number | null => {
@@ -903,6 +1452,7 @@ export const OptionsAutomatedPortfolioManager: React.FC<OptionsAutomatedPortfoli
     account.optionStrategyMode || 'BOTH'
   );
   const [tempStrictFilter, setTempStrictFilter] = useState(account.tradingWarzStrictFilter ?? true);
+  const [tempUseDynamicDte, setTempUseDynamicDte] = useState(account.useDynamicDteCalibration ?? true);
 
   // Manual Close Modal State
   const [positionToClose, setPositionToClose] = useState<OptionsPosition | null>(null);
@@ -913,6 +1463,60 @@ export const OptionsAutomatedPortfolioManager: React.FC<OptionsAutomatedPortfoli
     [liveOptionsAccount]
   );
   const marketSession = useMemo(() => getMarketSessionStatus(), [currentTime]);
+  const liveDteCalibration = useMemo(() => {
+    const vixSpot = marketHealth?.current.vix ?? null;
+    const vixPct = computeVixHistoricalPercentile(vixSpot);
+    const vrpRegime =
+      vixPct !== null && vixPct >= 70 ? 'VRP_RICH' : vixPct !== null && vixPct < 35 ? 'VRP_CHEAP' : 'VRP_FAIR';
+    const strategyIntent =
+      account.optionStrategyMode === 'BUY_LONG'
+        ? 'LONG_DIRECTIONAL'
+        : account.optionStrategyMode === 'SELL_PUT'
+        ? 'SHORT_PUT'
+        : 'CREDIT_SPREAD';
+    return calibrateTargetDteFromVolatility({
+      baseMinDte: account.minDte || 5,
+      strategyIntent,
+      vixSpot,
+      vrpAssessment:
+        vixPct !== null
+          ? {
+              vrpRegime,
+              vrpSpreadPct: null,
+              vixHistoricalPercentile: vixPct,
+              vrpHistoricalPercentile: null,
+            }
+          : null,
+    });
+  }, [account.minDte, account.optionStrategyMode, marketHealth?.current.vix]);
+
+  // Automatic Continual Learning sync whenever live closed Alpaca option trades update
+  const lastAutoRelearnSigRef = useRef<string>('');
+  useEffect(() => {
+    const history = liveOptionsAccount.tradeHistory || [];
+    if (history.length === 0) return;
+    const latestId = history[0]?.id ?? '';
+    const sig = `${history.length}|${latestId}|${marketHealth?.asOf ?? ''}`;
+    if (lastAutoRelearnSigRef.current === sig) return;
+    if (
+      accountRef.current.activeMemory.episodes.length === history.length &&
+      accountRef.current.activeMemory.episodes[0]?.contract === history[0]?.contract &&
+      lastAutoRelearnSigRef.current !== ''
+    ) {
+      lastAutoRelearnSigRef.current = sig;
+      return;
+    }
+    lastAutoRelearnSigRef.current = sig;
+    const updated = relearnOptionsMemoryFromHistory(
+      {
+        ...accountRef.current,
+        tradeHistory: history,
+        legacyHistory: [],
+      },
+      marketHealthRef.current,
+    );
+    setAccount(updated);
+  }, [liveOptionsAccount.tradeHistory, marketHealth?.asOf]);
 
   // Combine active open positions and closed Alpaca trade history for Options Trade Journal
   const combinedActiveJournal = useMemo(() => {
@@ -1230,6 +1834,7 @@ export const OptionsAutomatedPortfolioManager: React.FC<OptionsAutomatedPortfoli
       optionStrategyMode: tempStrategyMode,
       commissionPerContract,
       tradingWarzStrictFilter: tempStrictFilter,
+      useDynamicDteCalibration: tempUseDynamicDte,
       lastUpdated: new Date().toISOString(),
     };
     setAccount(updated);
@@ -1339,6 +1944,32 @@ export const OptionsAutomatedPortfolioManager: React.FC<OptionsAutomatedPortfoli
                     : marketHealth.structuralContext.spy.regime.replace(/_/g, ' ')}
                 </span>
               )}
+              <span
+                data-testid="options-dynamic-dte-badge"
+                title={liveDteCalibration.rationale}
+                className={`inline-flex items-center space-x-1.5 px-2.5 py-0.5 rounded text-xs font-mono font-semibold border ${
+                  account.useDynamicDteCalibration !== false
+                    ? 'bg-cyan-500/10 text-cyan-300 border-cyan-500/30'
+                    : 'bg-zinc-800 text-zinc-300 border-zinc-700'
+                }`}
+              >
+                <Clock className="w-3 h-3" />
+                <span>
+                  {account.useDynamicDteCalibration !== false
+                    ? `Dynamic DTE: ${liveDteCalibration.minDte}–${liveDteCalibration.maxDte}d (${
+                        liveDteCalibration.ivRankPct !== null ? `IVR ${liveDteCalibration.ivRankPct.toFixed(0)}%` : liveDteCalibration.regimeTag
+                      })`
+                    : `Fixed DTE: ${account.minDte}–${account.minDte + 14}d`}
+                </span>
+              </span>
+              {promotedLiveConfig && (
+                <span
+                  data-testid="options-promoted-live-profile-badge"
+                  className="inline-flex items-center px-2.5 py-0.5 rounded text-xs font-mono font-semibold bg-indigo-500/15 text-indigo-300 border border-indigo-500/30"
+                >
+                  DSR Promoted: {promotedLiveConfig.symbol} (Min Score {promotedLiveConfig.minQualityScore}% · DSR {promotedLiveConfig.deflatedSharpePct.toFixed(0)}%)
+                </span>
+              )}
             </div>
             <div className="mt-2 flex items-baseline space-x-3">
               <span className="text-3xl font-extrabold text-white font-mono tracking-tight">
@@ -1419,7 +2050,18 @@ export const OptionsAutomatedPortfolioManager: React.FC<OptionsAutomatedPortfoli
             </button>
 
             <button
-              onClick={() => setShowSettingsModal(true)}
+              onClick={() => {
+                setTempDelta(account.targetDelta || 0.12);
+                setTempProfitTake(account.profitTakePercent || 75);
+                setTempMinDte(account.minDte || 5);
+                setTempMaxPositions(account.maxOpenPositions || 4);
+                setTempCommission(resolveOptionsCommissionPerContract(account.commissionPerContract));
+                setTempStrategyMode(account.optionStrategyMode || 'BOTH');
+                setTempStrictFilter(account.tradingWarzStrictFilter ?? true);
+                setTempUseDynamicDte(account.useDynamicDteCalibration ?? true);
+                setShowSettingsModal(true);
+              }}
+              data-testid="options-controls-btn"
               className="flex items-center space-x-1.5 px-3 py-2 rounded-lg text-xs font-medium bg-zinc-800 hover:bg-zinc-700 text-zinc-300 border border-zinc-700 transition-colors"
             >
               <Sliders className="w-3.5 h-3.5 text-purple-400" />
@@ -1588,15 +2230,15 @@ export const OptionsAutomatedPortfolioManager: React.FC<OptionsAutomatedPortfoli
         </div>
         <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
           <div className="bg-zinc-950/50 p-3 rounded-lg border border-zinc-800/80">
-            <span className="font-semibold text-emerald-400">1. Delta & Safe Strike Selection:</span>
+            <span className="font-semibold text-emerald-400">1. Defined-Risk Spreads &amp; Delta Selection:</span>
             <p className="text-zinc-400 mt-1">
-              Sells cash-secured Out-of-the-Money US Equity/ETF Puts strictly at <strong>0.08 - 0.14 Delta</strong> (86% - 94% theoretical probability of expiring worthless), keeping strikes 2.5% to 4.5% below current price.
+              Routes multi-leg <strong>Bull Put / Bear Call Vertical Credit Spreads</strong> (max loss capped ≤ <strong>1% equity</strong>) on high-priced symbols (SPY, QQQ, NVDA, AAPL, MSFT) and OTM Short Puts at 0.08–0.16 Delta.
             </p>
           </div>
           <div className="bg-zinc-950/50 p-3 rounded-lg border border-zinc-800/80">
-            <span className="font-semibold text-indigo-400">2. TradingWarz Golden Zone Cushion:</span>
+            <span className="font-semibold text-indigo-400">2. Dynamic DTE &amp; TradingWarz Golden Zone:</span>
             <p className="text-zinc-400 mt-1">
-              Short strikes are placed <strong>strictly below the 61.8% Fibonacci Golden Zone</strong> and beneath the Mother Bar swing low of Inside Bars (IB), The Holy Grail (OBIB), or The Nirvana (IBOB) compression.
+              Calibrates target DTE dynamically from live IV Rank &amp; VRP ({liveDteCalibration.label}) while anchoring short strikes beyond the <strong>61.8% Fib Golden Zone</strong> and Mother Bar compression.
             </p>
           </div>
           <div className="bg-zinc-950/50 p-3 rounded-lg border border-zinc-800/80">
@@ -1606,6 +2248,132 @@ export const OptionsAutomatedPortfolioManager: React.FC<OptionsAutomatedPortfoli
             </p>
           </div>
         </div>
+      </div>
+
+      {/* LIVE SIGNAL & CANDIDATE FUNNEL DIAGNOSTICS */}
+      <div
+        data-testid="options-candidate-funnel"
+        className="bg-zinc-900/85 border border-zinc-800 rounded-xl p-4 space-y-3"
+      >
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+          <div>
+            <div className="flex items-center space-x-2 text-xs font-bold uppercase tracking-wider text-zinc-200">
+              <Search className="w-4 h-4 text-cyan-400" />
+              <span>Live Signal &amp; Candidate Funnel (SPY · QQQ · IWM · AAPL · NVDA · MSFT)</span>
+            </div>
+            <p className="text-[11px] text-zinc-400 mt-0.5">
+              Polls every 60s when Auto-Pilot ACTIVE + NYSE OPEN + Option Bot ARMED · Mode:{' '}
+              <span className="font-mono text-zinc-200">{account.optionStrategyMode || 'BOTH'}</span> ·{' '}
+              <span className="font-mono text-cyan-300">{liveDteCalibration.label}</span>
+            </p>
+          </div>
+          <div className="text-[11px] font-mono text-zinc-400">
+            {lastFunnelAt
+              ? `Last scan: ${new Date(lastFunnelAt).toLocaleTimeString()} · ${candidateFunnel.filter((f) => f.outcome === 'SUBMITTED').length} submitted / ${candidateFunnel.length} evaluated`
+              : 'Press "Run Options Auto-Pilot Cycle" or wait for NYSE 60s poll to populate live funnel'}
+          </div>
+        </div>
+
+        {candidateFunnel.length > 0 ? (
+          <div className="overflow-x-auto border border-zinc-800/80 rounded-lg bg-zinc-950/60">
+            <table className="w-full text-left text-xs">
+              <thead className="bg-zinc-950 border-b border-zinc-800 text-[10px] uppercase font-bold text-zinc-400">
+                <tr>
+                  <th className="py-2 px-3">Underlying</th>
+                  <th className="py-2 px-3">TradingWarz Setup</th>
+                  <th className="py-2 px-3">Grade</th>
+                  <th className="py-2 px-3">VRP / Dyn DTE</th>
+                  <th className="py-2 px-3">Strategy</th>
+                  <th className="py-2 px-3">Risk % Eq</th>
+                  <th className="py-2 px-3">Funnel Decision &amp; Reason</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-zinc-800/60">
+                {candidateFunnel.map((item) => (
+                  <tr key={item.symbol} className="hover:bg-zinc-900/50">
+                    <td className="py-2 px-3 font-mono font-bold text-white">
+                      {item.symbol}{' '}
+                      <span className="text-zinc-500 font-normal">
+                        {item.spotPrice !== null ? `$${item.spotPrice.toFixed(2)}` : 'N/A'}
+                      </span>
+                    </td>
+                    <td className="py-2 px-3 text-zinc-300">
+                      {item.patternLabel}
+                      {item.selectedContract && (
+                        <span className="block text-[10px] font-mono text-emerald-300">
+                          {item.selectedContract}
+                        </span>
+                      )}
+                    </td>
+                    <td className="py-2 px-3 font-mono">
+                      <span
+                        className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${
+                          item.setupGrade === 'A+'
+                            ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/30'
+                            : item.setupGrade === 'A'
+                            ? 'bg-cyan-500/20 text-cyan-300 border border-cyan-500/30'
+                            : 'bg-zinc-800 text-zinc-400 border border-zinc-700'
+                        }`}
+                      >
+                        {item.setupGrade}
+                      </span>
+                    </td>
+                    <td className="py-2 px-3 font-mono text-[11px] text-zinc-300">
+                      <div>{item.calibratedDteLabel}</div>
+                      <div className="text-[10px] text-zinc-500">
+                        {item.hv30Pct !== null ? `HV30 ${item.hv30Pct.toFixed(1)}%` : 'HV30 N/A'}
+                        {item.vrpSpreadPct !== null
+                          ? ` · VRP ${item.vrpSpreadPct >= 0 ? '+' : ''}${item.vrpSpreadPct.toFixed(1)}%`
+                          : ''}
+                      </div>
+                    </td>
+                    <td className="py-2 px-3 font-mono text-[11px] text-indigo-300">
+                      {item.modeEvaluated}
+                    </td>
+                    <td className="py-2 px-3 font-mono text-[11px]">
+                      {item.maxLossPctEquity !== undefined && item.maxLossPctEquity !== null ? (
+                        <span className={item.maxLossPctEquity <= 1.0 ? 'text-emerald-400' : 'text-rose-400'}>
+                          {item.maxLossPctEquity.toFixed(2)}%
+                        </span>
+                      ) : (
+                        <span className="text-zinc-500">—</span>
+                      )}
+                    </td>
+                    <td className="py-2 px-3 text-[11px]">
+                      <span
+                        className={`inline-block mr-2 px-1.5 py-0.5 rounded text-[10px] font-bold uppercase ${
+                          item.outcome === 'SUBMITTED'
+                            ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/30'
+                            : item.outcome === 'ERROR'
+                            ? 'bg-rose-500/20 text-rose-300 border border-rose-500/30'
+                            : 'bg-amber-500/15 text-amber-300 border border-amber-500/30'
+                        }`}
+                      >
+                        {item.outcome}
+                      </span>
+                      <span className="text-zinc-300">{item.reason}</span>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5 text-[11px] bg-zinc-950/60 border border-zinc-800/80 rounded-lg p-3 text-zinc-400">
+            <div>
+              <span className="font-semibold text-zinc-200 block">1. Market Scan Trigger</span>
+              Auto-runs every 60s only when Auto-Pilot ACTIVE + NYSE Session OPEN ({marketSession}) + Alpaca Connected + Option Bot ARMED.
+            </div>
+            <div>
+              <span className="font-semibold text-zinc-200 block">2. Setup &amp; Grade Qualification</span>
+              Evaluates 6mo daily bars with TradingWarz OBIB/IBOB + 61.8% Fib Golden Zone. In CAUTIOUS markets, only Grade A+ clears.
+            </div>
+            <div>
+              <span className="font-semibold text-zinc-200 block">3. Vertical Credit Spread Sizing</span>
+              High-priced tickers route as 2-leg Bull Put / Bear Call Spreads (width − credit ≤ 1% equity) instead of failing the naked collateral cap.
+            </div>
+          </div>
+        )}
       </div>
 
       {/* TAB NAVIGATION: Trade Journal, Open Positions, Brain */}
@@ -1847,8 +2615,14 @@ export const OptionsAutomatedPortfolioManager: React.FC<OptionsAutomatedPortfoli
                             </div>
                           </td>
                           <td className="py-3 px-4 whitespace-nowrap">
-                            <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-500/30">
-                              SOLD PUT
+                            <span
+                              className={`px-2 py-0.5 rounded text-[10px] font-bold border ${
+                                trade.boughtSold === 'Bought'
+                                  ? 'bg-sky-500/20 text-sky-300 border-sky-500/30'
+                                  : 'bg-emerald-500/20 text-emerald-300 border-emerald-500/30'
+                              }`}
+                            >
+                              {trade.boughtSold === 'Bought' ? 'BOUGHT' : 'SOLD'} {trade.optionType || 'PUT'}
                             </span>
                           </td>
                           <td className="py-3 px-4 whitespace-nowrap text-zinc-300">
@@ -2263,6 +3037,112 @@ export const OptionsAutomatedPortfolioManager: React.FC<OptionsAutomatedPortfoli
               })()}
             </div>
 
+            {/* 20-Year CBOE PUT vs SPX & VIX Velocity Regime Benchmark */}
+            <div className="mt-5" data-testid="putwrite-20y-benchmark">
+              {(() => {
+                const livePutAssessment = evaluatePutWriteVixVelocityRegime(
+                  marketHealth?.current.vix ?? null,
+                  marketHealth?.current.vix5dChangePct ?? null,
+                );
+                const summary = PUT_WRITE_20Y_BENCHMARK_SUMMARY;
+                return (
+                  <div className="rounded-lg bg-zinc-950/75 border border-zinc-800/90 p-3.5 space-y-3">
+                    <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+                      <div className="flex items-center space-x-2">
+                        <Scale className="w-3.5 h-3.5 text-emerald-400" />
+                        <h4 className="text-xs font-bold text-zinc-200 uppercase tracking-wider">
+                          20Y Empirical PutWrite Benchmark (CBOE PUT vs SPX · 2007–2026)
+                        </h4>
+                      </div>
+                      <span
+                        className={`text-[11px] font-mono px-2 py-0.5 rounded border ${
+                          livePutAssessment.avoidShortPut
+                            ? 'bg-rose-500/15 text-rose-300 border-rose-500/30'
+                            : livePutAssessment.action === 'SWEET_SPOT_RECOVERY'
+                            ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
+                            : 'bg-zinc-900 text-zinc-300 border-zinc-700'
+                        }`}
+                      >
+                        Live: {livePutAssessment.note}
+                      </span>
+                    </div>
+
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
+                      <div className="bg-zinc-900/70 border border-zinc-800 rounded p-2">
+                        <div className="text-[10px] text-zinc-500 uppercase">Sharpe (2007–2026)</div>
+                        <div className="font-mono font-bold text-emerald-400 mt-0.5">
+                          {summary.putIndex.sharpeRatio.toFixed(3)} <span className="text-zinc-500 font-normal text-[11px]">vs {summary.spxIndex.sharpeRatio.toFixed(3)} SPX</span>
+                        </div>
+                      </div>
+                      <div className="bg-zinc-900/70 border border-zinc-800 rounded p-2">
+                        <div className="text-[10px] text-zinc-500 uppercase">Annualized Vol</div>
+                        <div className="font-mono font-bold text-cyan-300 mt-0.5">
+                          {summary.putIndex.annualizedVolPct}% <span className="text-zinc-500 font-normal text-[11px]">vs {summary.spxIndex.annualizedVolPct}% SPX</span>
+                        </div>
+                      </div>
+                      <div className="bg-zinc-900/70 border border-zinc-800 rounded p-2">
+                        <div className="text-[10px] text-zinc-500 uppercase">Max Drawdown</div>
+                        <div className="font-mono font-bold text-emerald-400 mt-0.5">
+                          {summary.putIndex.maxDrawdownPct}% <span className="text-zinc-500 font-normal text-[11px]">vs {summary.spxIndex.maxDrawdownPct}% SPX</span>
+                        </div>
+                      </div>
+                      <div className="bg-zinc-900/70 border border-zinc-800 rounded p-2">
+                        <div className="text-[10px] text-zinc-500 uppercase">2008 / 2022 DD</div>
+                        <div className="font-mono font-bold text-zinc-200 mt-0.5">
+                          {summary.putIndex.gfc2008DrawdownPct}% / {summary.putIndex.bear2022DrawdownPct}%
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="overflow-x-auto border border-zinc-800/80 rounded-lg">
+                      <table className="w-full text-left text-[11px]">
+                        <thead className="border-b border-zinc-800 text-[10px] uppercase tracking-wider text-zinc-400 bg-zinc-900/60">
+                          <tr>
+                            <th className="py-1.5 px-2.5">VIX Regime (2007–2026)</th>
+                            <th className="py-1.5 px-2.5 text-right">Days</th>
+                            <th className="py-1.5 px-2.5 text-right">21D Win</th>
+                            <th className="py-1.5 px-2.5 text-right">21D Mean PUT</th>
+                            <th className="py-1.5 px-2.5 text-right">P5 Tail (21D)</th>
+                            <th className="py-1.5 px-2.5 text-right">Bot Policy</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-zinc-800/60 font-mono tabular-nums">
+                          {PUT_WRITE_VIX_REGIME_STATS.map((row) => {
+                            const isActive = livePutAssessment.regimeKey === row.key;
+                            return (
+                              <tr key={row.key} className={isActive ? 'bg-cyan-500/10' : undefined}>
+                                <td className="py-1.5 px-2.5 font-sans text-zinc-200 font-medium">
+                                  {row.vixCondition}
+                                  {isActive && <span className="ml-1.5 text-[10px] text-cyan-300 font-mono">[ACTIVE]</span>}
+                                </td>
+                                <td className="py-1.5 px-2.5 text-right text-zinc-400">{row.sampleDays}</td>
+                                <td className="py-1.5 px-2.5 text-right text-emerald-400 font-semibold">{row.forward21dWinRatePct}%</td>
+                                <td className="py-1.5 px-2.5 text-right text-zinc-200">+{row.forward21dMeanPutPct.toFixed(2)}%</td>
+                                <td className={`py-1.5 px-2.5 text-right ${row.forward21dP5PutPct <= -12 ? 'text-rose-400 font-bold' : 'text-zinc-400'}`}>
+                                  {row.forward21dP5PutPct.toFixed(1)}%
+                                </td>
+                                <td className="py-1.5 px-2.5 text-right">
+                                  {row.action === 'TAIL_EXPANSION_AVOID' ? (
+                                    <span className="text-rose-400 font-bold">Avoid Short Put</span>
+                                  ) : row.action === 'SWEET_SPOT_RECOVERY' ? (
+                                    <span className="text-emerald-400 font-bold">Sweet Spot (+8)</span>
+                                  ) : row.action === 'CAUTIOUS_LOW_VRP' ? (
+                                    <span className="text-amber-300">Selective VRP</span>
+                                  ) : (
+                                    <span className="text-zinc-300">Standard Carry</span>
+                                  )}
+                                </td>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                );
+              })()}
+            </div>
+
             {/* Autonomous Policy Rules Formulated by Memory Brain */}
             <div className="mt-5">
               <h4 className="text-xs font-bold text-zinc-300 uppercase tracking-wider mb-2 flex items-center space-x-1.5">
@@ -2537,20 +3417,36 @@ export const OptionsAutomatedPortfolioManager: React.FC<OptionsAutomatedPortfoli
                   Automated Options Strategy Mode:
                 </label>
                 <select
+                  data-testid="options-strategy-mode-select"
                   value={tempStrategyMode}
                   onChange={(e) => setTempStrategyMode(e.target.value as OptionsBotStrategyMode)}
                   className="w-full bg-zinc-950 border border-zinc-800 rounded-lg p-2 text-white font-mono"
                 >
-                  <option value="BOTH">BOTH (Short Puts + Long Calls/Puts)</option>
+                  <option value="BOTH">BOTH / ADAPTIVE (Vertical Credit Spreads + Short Puts + Longs)</option>
+                  <option value="CREDIT_SPREAD">CREDIT SPREAD ONLY (Bull Put / Bear Call Spread ≤ 1% Risk)</option>
                   <option value="BUY_LONG">BUY LONG ONLY (Long Calls / Long Puts)</option>
                   <option value="SELL_PUT">SELL PUT ONLY (Cash-Secured Short Puts)</option>
                 </select>
                 <span className="text-[11px] text-zinc-500 mt-1 block">
-                  Long Calls/Puts use directional TradingWarz setups capped at 1% equity premium risk per contract.
+                  Vertical Credit Spreads cap max loss at (width − credit) × $100 ≤ 1% equity so SPY/QQQ/NVDA can execute safely.
                 </span>
               </div>
 
               <div className="flex items-center space-x-2 pt-2">
+                <input
+                  type="checkbox"
+                  id="dynamicDteCalibration"
+                  data-testid="options-dynamic-dte-checkbox"
+                  checked={tempUseDynamicDte}
+                  onChange={(e) => setTempUseDynamicDte(e.target.checked)}
+                  className="rounded bg-zinc-950 border-zinc-800 text-cyan-500 focus:ring-0"
+                />
+                <label htmlFor="dynamicDteCalibration" className="text-zinc-300 font-medium cursor-pointer">
+                  Calibrate Target DTE dynamically from Live IV Rank &amp; VRP
+                </label>
+              </div>
+
+              <div className="flex items-center space-x-2 pt-1">
                 <input
                   type="checkbox"
                   id="strictFilter"

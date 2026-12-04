@@ -96,3 +96,28 @@ test('order intent captures bracket exits as part of the immutable payload', () 
   assert.equal(intent.stopLossStopPrice, 190);
   assert.equal(intent.stopLossLimitPrice, 189.5);
 });
+
+test('order intent captures 2-leg mleg option credit spreads with negative net-credit limit price', () => {
+  const intent = createOrderIntent({
+    ownerId: 'owner-1',
+    source: 'OPTION_BOT',
+    order: {
+      client_order_id: 'trullas-spr-001',
+      order_class: 'mleg',
+      qty: 1,
+      type: 'limit',
+      time_in_force: 'day',
+      limit_price: -1.15,
+      legs: [
+        { symbol: 'spy261218p00560000', side: 'sell', ratio_qty: 1, position_intent: 'sell_to_open' },
+        { symbol: 'spy261218p00555000', side: 'buy', ratio_qty: 1, position_intent: 'buy_to_open' },
+      ],
+    },
+  });
+  assert.equal(intent.orderClass, 'mleg');
+  assert.equal(intent.assetClass, 'OPTION');
+  assert.equal(intent.symbol, 'SPY261218P00560000');
+  assert.equal(intent.side, 'sell');
+  assert.equal(intent.limitPrice, -1.15);
+  assert.equal(intent.legs?.length, 2);
+});

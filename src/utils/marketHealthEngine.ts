@@ -19,6 +19,12 @@ import {
   analyzeMarketTiming,
   type MarketTimingReport,
 } from './marketTimingEngine.ts';
+import {
+  classifyVixHistoricalRegime,
+  computeVix5dVelocityPct,
+  computeVixHistoricalPercentile,
+  type VixHistoricalRegime,
+} from './vixHistoricalBaseline.ts';
 
 export type SentimentLabel =
   | 'Extreme Fear'
@@ -99,6 +105,9 @@ export interface MarketHealthReport {
     vix3m: number | null;
     vvix?: number | null;
     vixSma50?: number | null;
+    vixHistoricalPercentile?: number | null;
+    vixHistoricalRegime?: VixHistoricalRegime;
+    vix5dChangePct?: number | null;
     vixTermStructure: 'CONTANGO' | 'FLAT' | 'BACKWARDATION' | 'UNAVAILABLE';
     spyPrice: number;
     spyChangePct: number;
@@ -765,6 +774,9 @@ export function computeMarketHealthReport(inputs: MarketHealthInputs): MarketHea
       vix3m: latest.vix3m,
       vvix: latest.vvix ?? null,
       vixSma50: latest.vixSma50 ?? null,
+      vixHistoricalPercentile: computeVixHistoricalPercentile(latest.vix),
+      vixHistoricalRegime: classifyVixHistoricalRegime(computeVixHistoricalPercentile(latest.vix)),
+      vix5dChangePct: computeVix5dVelocityPct(inputs.vixCandles),
       vixTermStructure,
       spyPrice: latest.spyClose,
       spyChangePct: latest.spyChangePct,

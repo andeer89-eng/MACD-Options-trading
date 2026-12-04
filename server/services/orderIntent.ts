@@ -21,6 +21,13 @@ export class OrderIntentValidationError extends Error {
   }
 }
 
+export interface OrderIntentLeg {
+  symbol: string;
+  side: 'buy' | 'sell';
+  ratio_qty: number;
+  position_intent: string;
+}
+
 export interface OrderIntent {
   intentId: string;
   ownerId: string;
@@ -34,7 +41,8 @@ export interface OrderIntent {
   timeInForce: 'day' | 'gtc';
   limitPrice: number | null;
   stopPrice: number | null;
-  orderClass: 'simple' | 'bracket';
+  orderClass: 'simple' | 'bracket' | 'mleg';
+  legs?: OrderIntentLeg[];
   takeProfitLimitPrice: number | null;
   stopLossStopPrice: number | null;
   stopLossLimitPrice: number | null;
@@ -49,8 +57,44 @@ export function createOrderIntent(input: {
 }): OrderIntent {
   const ownerId = String(input.ownerId || '').trim();
   const clientOrderId = String(input.order.client_order_id || '').trim();
-  const symbol = String(input.order.symbol || '').trim().toUpperCase();
-  const side = String(input.order.side || '');
+  const orderClass = String(input.order.order_class || 'simple');
+  const isMleg = orderClass === 'mleg';
+  const rawLegs = Array.isArray(input.order.legs) ? input.order.legs : [];
+  let normalizedLegs: OrderIntentLeg[] | undefined;
+
+  if (isMleg) {
+    if (rawLegs.length !== 2) {
+      throw new OrderIntentValidationError('Multi-leg option spread intents require exactly 2 option legs.');
+    }
+    normalizedLegs = rawLegs.map((rawLeg: any) => {
+      const legSymbol = String(rawLeg?.symbol || '').trim().toUpperCase();
+      const legSide = String(rawLeg?.side || '').toLowerCase();
+      const ratioQty = Number(rawLeg?.ratio_qty ?? 1);
+      const posIntent = String(rawLeg?.position_intent || (legSide === 'sell' ? 'sell_to_open' : 'buy_to_open')).toLowerCase();
+      if (!/^[A-Z]{1,6}\d{6}[CP]\d{8}$/.test(legSymbol)) {
+        throw new OrderIntentValidationError(`Multi-leg option leg symbol "${legSymbol}" is invalid.`);
+      }
+      if (legSide !== 'buy' && legSide !== 'sell') {
+        throw new OrderIntentValidationError('Multi-leg leg side must be buy or sell.');
+      }
+      if (!Number.isInteger(ratioQty) || ratioQty !== 1) {
+        throw new OrderIntentValidationError('Multi-leg spread ratio_qty must equal 1.');
+      }
+      if (!['buy_to_open', 'sell_to_open', 'buy_to_close', 'sell_to_close'].includes(posIntent)) {
+        throw new OrderIntentValidationError('Multi-leg leg position_intent is invalid.');
+      }
+      return {
+        symbol: legSymbol,
+        side: legSide as 'buy' | 'sell',
+        ratio_qty: ratioQty,
+        position_intent: posIntent,
+      };
+    });
+  }
+
+  const fallbackLeg = normalizedLegs?.find((l) => l.side === 'sell') || normalizedLegs?.[0];
+  const symbol = String(input.order.symbol || fallbackLeg?.symbol || '').trim().toUpperCase();
+  const side = String(input.order.side || fallbackLeg?.side || '');
   const type = String(input.order.type || '');
   const qty = Number(input.order.qty);
   const timeInForce = String(input.order.time_in_force || 'day');
@@ -64,7 +108,8 @@ export function createOrderIntent(input: {
   if (!['market', 'limit', 'stop', 'stop_limit'].includes(type)) throw new OrderIntentValidationError('Order intent type is invalid.');
   if (timeInForce !== 'day' && timeInForce !== 'gtc') throw new OrderIntentValidationError('Order intent time_in_force is invalid.');
 
-  const assetClass: OrderIntentAssetClass = /^[A-Z]{1,6}\d{6}[CP]\d{8}$/.test(symbol) ? 'OPTION' : 'STOCK';
+  const assetClass: OrderIntentAssetClass =
+    isMleg || /^[A-Z]{1,6}\d{6}[CP]\d{8}$/.test(symbol) ? 'OPTION' : 'STOCK';
   if (input.source === 'STOCK_BOT' && assetClass !== 'STOCK') {
     throw new OrderIntentValidationError('STOCK_BOT cannot create OPTION intents.');
   }
@@ -74,7 +119,6 @@ export function createOrderIntent(input: {
 
   const limitPrice = input.order.limit_price === undefined ? null : Number(input.order.limit_price);
   const stopPrice = input.order.stop_price === undefined ? null : Number(input.order.stop_price);
-  const orderClass = String(input.order.order_class || 'simple');
   const takeProfitLimitPrice = input.order.take_profit && typeof input.order.take_profit === 'object'
     ? Number((input.order.take_profit as Record<string, unknown>).limit_price)
     : null;
@@ -85,7 +129,7 @@ export function createOrderIntent(input: {
     ? (input.order.stop_loss as Record<string, unknown>).limit_price
     : undefined;
   const stopLossLimitPrice = stopLossLimitRaw === undefined ? null : Number(stopLossLimitRaw);
-  if (orderClass !== 'simple' && orderClass !== 'bracket') {
+  if (orderClass !== 'simple' && orderClass !== 'bracket' && orderClass !== 'mleg') {
     throw new OrderIntentValidationError('Order intent order_class is invalid.');
   }
   if (orderClass === 'bracket' &&
@@ -96,8 +140,14 @@ export function createOrderIntent(input: {
   if (stopLossLimitPrice !== null && (!Number.isFinite(stopLossLimitPrice) || stopLossLimitPrice <= 0)) {
     throw new OrderIntentValidationError('Order intent stop-loss limit price must be positive.');
   }
-  if (limitPrice !== null && (!Number.isFinite(limitPrice) || limitPrice <= 0)) {
-    throw new OrderIntentValidationError('Order intent limit_price must be positive.');
+  if (limitPrice !== null) {
+    if (isMleg) {
+      if (!Number.isFinite(limitPrice) || limitPrice === 0) {
+        throw new OrderIntentValidationError('Multi-leg spread limit_price must be a non-zero finite net credit (negative) or debit (positive).');
+      }
+    } else if (!Number.isFinite(limitPrice) || limitPrice <= 0) {
+      throw new OrderIntentValidationError('Order intent limit_price must be positive.');
+    }
   }
   if (stopPrice !== null && (!Number.isFinite(stopPrice) || stopPrice <= 0)) {
     throw new OrderIntentValidationError('Order intent stop_price must be positive.');
@@ -118,6 +168,7 @@ export function createOrderIntent(input: {
     limitPrice,
     stopPrice,
     orderClass: orderClass as OrderIntent['orderClass'],
+    ...(normalizedLegs ? { legs: normalizedLegs } : {}),
     takeProfitLimitPrice: Number.isFinite(takeProfitLimitPrice) ? takeProfitLimitPrice : null,
     stopLossStopPrice: Number.isFinite(stopLossStopPrice) ? stopLossStopPrice : null,
     stopLossLimitPrice,

@@ -1,6 +1,6 @@
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
-import { optimizeStrategyParameters } from './strategyOptimizer';
+import { optimizeStrategyParameters, evaluateWalkForwardDsrPromotionGate } from './strategyOptimizer';
 import { Candle } from './trullasStrategy';
 import { BacktestConfig } from './backtestEngine';
 
@@ -195,5 +195,111 @@ describe('Strategy Optimizer Unit Tests', () => {
     if (report.optimalCandidate.winRatePct > 1) {
       assert.ok(report.optimalCandidate.winRatePct >= 1 && report.optimalCandidate.winRatePct <= 100);
     }
+
+    // CSCV PBO integration check across all 54 grid trials
+    assert.equal(report.pboAudit.available, true);
+    assert.ok(report.pboAudit.candidateCount >= 54);
+    assert.ok(report.pboAudit.splitCount === 70);
+    assert.ok(report.pboAudit.pbo !== null && report.pboAudit.pbo >= 0 && report.pboAudit.pbo <= 1);
+    assert.ok(['LOW', 'MODERATE', 'HIGH'].includes(report.pboAudit.overfitRisk));
+  });
+
+  test('evaluateWalkForwardDsrPromotionGate enforces Walk-Forward OOS + DSR + PBO readiness before live promotion', () => {
+    const liveReady = evaluateWalkForwardDsrPromotionGate({
+      walkForward: {
+        available: true,
+        inSampleCandles: 160,
+        outOfSampleCandles: 70,
+        splitDate: '2026-09-01',
+        inSampleBestParams: { minQualityScore: 70, rsiOversoldThreshold: 30, rsiOverboughtThreshold: 70, targetMode: 'tranches' },
+        inSampleSharpe: 1.8,
+        inSampleNetPnl: 1200,
+        inSampleTrades: 14,
+        outOfSampleSharpe: 1.35,
+        outOfSampleNetPnl: 450,
+        outOfSampleWinRatePct: 68,
+        outOfSampleTrades: 7,
+        baselineOosSharpe: 0.9,
+        oosDegradationPct: 25,
+        passedOutOfSample: true,
+        note: 'OOS validated',
+      },
+      deflatedSharpe: {
+        trialsTested: 55,
+        observedTradeSharpe: 0.45,
+        benchmarkNullSharpe: 0.18,
+        deflatedSharpeProb: 0.88,
+        deflatedSharpePct: 88,
+        returnSkewness: 0.3,
+        returnKurtosis: 3.1,
+        sampleTrades: 18,
+        isStatisticallySignificant: false,
+        overfitRisk: 'LOW',
+        summary: 'Strong DSR',
+      },
+      pboAudit: {
+        available: true,
+        pbo: 0.18,
+        pboPct: 18,
+        splitCount: 70,
+        sliceCount: 8,
+        candidateCount: 54,
+        tieDominatedSplitFraction: 0.1,
+        sufficientlySampled: true,
+        overfitRisk: 'LOW',
+        summary: 'Low PBO',
+      },
+    });
+    assert.equal(liveReady.status, 'LIVE_READY');
+    assert.equal(liveReady.allowAutoPromote, true);
+
+    const blocked = evaluateWalkForwardDsrPromotionGate({
+      walkForward: {
+        available: true,
+        inSampleCandles: 160,
+        outOfSampleCandles: 70,
+        splitDate: '2026-09-01',
+        inSampleBestParams: { minQualityScore: 70, rsiOversoldThreshold: 30, rsiOverboughtThreshold: 70, targetMode: 'tranches' },
+        inSampleSharpe: 2.1,
+        inSampleNetPnl: 1400,
+        inSampleTrades: 14,
+        outOfSampleSharpe: -0.6,
+        outOfSampleNetPnl: -180,
+        outOfSampleWinRatePct: 33,
+        outOfSampleTrades: 6,
+        baselineOosSharpe: 0.1,
+        oosDegradationPct: 128,
+        passedOutOfSample: false,
+        note: 'OOS degraded',
+      },
+      deflatedSharpe: {
+        trialsTested: 55,
+        observedTradeSharpe: 0.05,
+        benchmarkNullSharpe: 0.25,
+        deflatedSharpeProb: 0.28,
+        deflatedSharpePct: 28,
+        returnSkewness: -0.5,
+        returnKurtosis: 4.5,
+        sampleTrades: 10,
+        isStatisticallySignificant: false,
+        overfitRisk: 'HIGH',
+        summary: 'Overfit',
+      },
+      pboAudit: {
+        available: true,
+        pbo: 0.72,
+        pboPct: 72,
+        splitCount: 70,
+        sliceCount: 8,
+        candidateCount: 54,
+        tieDominatedSplitFraction: 0.1,
+        sufficientlySampled: true,
+        overfitRisk: 'HIGH',
+        summary: 'High PBO',
+      },
+    });
+    assert.equal(blocked.status, 'OVERFIT_BLOCKED');
+    assert.equal(blocked.allowAutoPromote, false);
+    assert.equal(blocked.reasons.length, 3);
   });
 });

@@ -123,3 +123,30 @@ test('createUnavailableCboeOverview marks unavailable state explicitly without f
   assert.equal(unavailable.vixIndex, null);
   assert.equal(unavailable.totalMarketGexMillions, null);
 });
+
+test('summarizeCboeOptionsChain guards VRP against delayed near-zero (<3%) ATM IV glitches', () => {
+  const closes = Array.from({ length: 35 }, (_, i) => 200 + Math.sin(i * 0.6) * 5);
+  const summary = summarizeCboeOptionsChain({
+    symbol: 'AAPL',
+    underlyingPrice: 200,
+    closes,
+    rawOptions: [
+      {
+        option: 'AAPL281215C00200000',
+        bid: 0.1,
+        ask: 0.2,
+        last_trade_price: 0.15,
+        iv: 0.008, // 0.8% delayed feed artifact
+        delta: 0.5,
+        gamma: 0.02,
+        theta: -0.05,
+        vega: 0.1,
+        volume: 100,
+        open_interest: 500,
+      },
+    ],
+  });
+  assert.equal(summary.vrpSpreadPct, null);
+  assert.equal(summary.vrpRegime, 'UNAVAILABLE');
+});
+

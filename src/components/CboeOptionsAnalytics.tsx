@@ -535,6 +535,30 @@ export const CboeOptionsAnalytics: React.FC<CboeOptionsAnalyticsProps> = ({
                   <strong className="text-zinc-300 font-mono">
                     {fmtNum(optionsSummary.historicalVol30dPct, 1, '', '%')}
                   </strong>{' '}
+                  {optionsSummary.vrpSpreadPct !== null &&
+                    optionsSummary.vrpSpreadPct !== undefined && (
+                      <>
+                        &bull; VRP (IV–HV):{' '}
+                        <strong
+                          className={`font-mono ${
+                            optionsSummary.vrpRegime === 'VRP_RICH'
+                              ? 'text-emerald-400'
+                              : optionsSummary.vrpRegime === 'VRP_CHEAP'
+                              ? 'text-amber-300'
+                              : 'text-zinc-200'
+                          }`}
+                        >
+                          {optionsSummary.vrpSpreadPct >= 0 ? '+' : ''}
+                          {optionsSummary.vrpSpreadPct.toFixed(1)}pp (
+                          {optionsSummary.vrpRegime === 'VRP_RICH'
+                            ? 'Rich · Favors Sell'
+                            : optionsSummary.vrpRegime === 'VRP_CHEAP'
+                            ? 'Cheap · Favors Buy'
+                            : 'Fair'}
+                          )
+                        </strong>{' '}
+                      </>
+                    )}
                   &bull; Put/Call:{' '}
                   <strong className="text-cyan-300 font-mono">
                     {fmtNum(optionsSummary.putCallRatio, 2)}

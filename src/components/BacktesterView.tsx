@@ -26,7 +26,15 @@ import {
   BacktestStrategyMode,
   SimulatedTrade,
 } from '../utils/backtestEngine';
-import { StrategyOptimizationReport, OptimizationCandidate } from '../utils/strategyOptimizer';
+import {
+  StrategyOptimizationReport,
+  OptimizationCandidate,
+  evaluateWalkForwardDsrPromotionGate,
+  savePromotedLiveStrategyConfig,
+  loadPromotedLiveStrategyConfig,
+  clearPromotedLiveStrategyConfig,
+  type PromotedLiveStrategyConfig,
+} from '../utils/strategyOptimizer';
 import { fetchJsonSafe } from '../utils/safeFetchJson';
 
 interface BacktesterViewProps {
@@ -53,9 +61,13 @@ export const BacktesterView: React.FC<BacktesterViewProps> = ({
   const [activeTab, setActiveTab] = useState<'equity' | 'breakdowns' | 'trades' | 'optimizer'>('equity');
   const [tradeFilter, setTradeFilter] = useState<'ALL' | 'WIN' | 'LOSS' | 'BREAKEVEN'>('ALL');
 
-  // Strategy Optimizer state
+  // Strategy Optimizer & Walk-Forward / DSR Live Promotion Gate state
   const [optimizationReport, setOptimizationReport] = useState<StrategyOptimizationReport | null>(null);
   const [optimizing, setOptimizing] = useState<boolean>(false);
+  const [promotedLiveConfig, setPromotedLiveConfig] = useState<PromotedLiveStrategyConfig | null>(() =>
+    loadPromotedLiveStrategyConfig()
+  );
+  const [overridePromoteConfirmed, setOverridePromoteConfirmed] = useState<boolean>(false);
 
   // Quick preset chips
   const PRESET_SYMBOLS = ['AAPL', 'NVDA', 'TSLA', 'MSFT', 'AMD', 'SPY', 'QQQ', 'BTC-USD', 'ETH-USD'];
@@ -152,9 +164,42 @@ export const BacktesterView: React.FC<BacktesterViewProps> = ({
     executeBacktest();
   }, []);
 
+  const promoteValidatedSettingsToLive = (
+    report: StrategyOptimizationReport,
+    overrideAccepted: boolean
+  ) => {
+    const gate = evaluateWalkForwardDsrPromotionGate(report);
+    if (!gate.allowAutoPromote && !overrideAccepted) return;
+    const rec = report.recommendedThresholds;
+    const config: PromotedLiveStrategyConfig = {
+      symbol: report.symbol,
+      timeframe: report.timeframe,
+      range: report.range,
+      minQualityScore: rec.minQualityScore,
+      rsiOversold: rec.rsiOversold,
+      rsiOverbought: rec.rsiOverbought,
+      targetMode: rec.targetMode,
+      deflatedSharpePct: report.deflatedSharpe.deflatedSharpePct,
+      outOfSampleSharpe: report.walkForward.outOfSampleSharpe,
+      outOfSampleWinRatePct: report.walkForward.outOfSampleWinRatePct,
+      pboPct: report.pboAudit?.pboPct ?? null,
+      promotionStatus: gate.status,
+      overrideAccepted,
+      promotedAt: new Date().toISOString(),
+    };
+    savePromotedLiveStrategyConfig(config);
+    setPromotedLiveConfig(config);
+  };
+
+  const handleClearPromotedLiveConfig = () => {
+    clearPromotedLiveStrategyConfig();
+    setPromotedLiveConfig(null);
+  };
+
   // Clear stale optimization report whenever backtest config parameters change
   useEffect(() => {
     setOptimizationReport(null);
+    setOverridePromoteConfirmed(false);
   }, [symbol, timeframe, range, initialBalance, riskPerTradePct]);
 
   // Trigger optimization when optimizer tab is active and report needs refresh
@@ -1188,197 +1233,308 @@ export const BacktesterView: React.FC<BacktesterViewProps> = ({
                   </div>
                 </div>
 
-                {/* Walk-Forward Out-of-Sample & Deflated Sharpe Ratio (DSR) Audit */}
-                {(optimizationReport.walkForward || optimizationReport.deflatedSharpe) && (
-                  <div
-                    data-testid="optimizer-validation-audit"
-                    className="grid grid-cols-1 lg:grid-cols-2 gap-4"
-                  >
-                    {optimizationReport.walkForward && (
-                      <div className="bg-zinc-900/60 border border-zinc-800 rounded-xl p-4 space-y-3">
-                        <div className="flex items-center justify-between">
-                          <div className="flex items-center space-x-2 text-xs font-bold uppercase tracking-wider text-zinc-200">
-                            <Layers className="w-4 h-4 text-cyan-400" />
-                            <span>Walk-Forward Validation (70% IS / 30% OOS)</span>
-                          </div>
-                          <span
-                            className={`px-2 py-0.5 rounded text-[10px] font-bold uppercase border ${
-                              !optimizationReport.walkForward.available
-                                ? 'bg-zinc-800 text-zinc-400 border-zinc-700'
-                                : optimizationReport.walkForward.passedOutOfSample
-                                ? 'bg-emerald-500/15 text-emerald-400 border-emerald-500/30'
-                                : 'bg-amber-500/15 text-amber-300 border-amber-500/30'
-                            }`}
-                          >
-                            {!optimizationReport.walkForward.available
-                              ? 'Needs ≥ 90 Bars'
-                              : optimizationReport.walkForward.passedOutOfSample
-                              ? 'OOS Validated'
-                              : 'OOS Degraded'}
-                          </span>
-                        </div>
-
-                        {optimizationReport.walkForward.available ? (
-                          <div className="grid grid-cols-3 gap-3 bg-zinc-950/70 border border-zinc-800/80 rounded-lg p-3 font-mono text-xs">
-                            <div>
-                              <span className="text-[10px] text-zinc-500 font-sans block">In-Sample Sharpe (70%)</span>
-                              <span className="text-sm font-bold text-indigo-300">
-                                {optimizationReport.walkForward.inSampleSharpe.toFixed(2)}
-                              </span>
-                              <span className="text-[10px] text-zinc-500 block font-sans">
-                                {optimizationReport.walkForward.inSampleTrades} trades
-                              </span>
+                {/* Unified Walk-Forward Validation & Deflated Sharpe Ratio (DSR) Live Promotion Gate */}
+                {(optimizationReport.walkForward || optimizationReport.deflatedSharpe) && (() => {
+                  const gate = evaluateWalkForwardDsrPromotionGate(optimizationReport);
+                  const canPromote = gate.allowAutoPromote || overridePromoteConfirmed;
+                  return (
+                    <div
+                      data-testid="optimizer-validation-audit"
+                      className="space-y-4"
+                    >
+                      <div
+                        data-testid="walk-forward-dsr-promotion-panel"
+                        className="bg-zinc-900/75 border border-zinc-800 rounded-xl p-5 space-y-4 shadow-xl"
+                      >
+                        <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 pb-3 border-b border-zinc-800">
+                          <div className="space-y-1">
+                            <div className="flex items-center space-x-2 text-xs font-bold uppercase tracking-wider text-zinc-100">
+                              <Layers className="w-4 h-4 text-cyan-400" />
+                              <span>Walk-Forward Validation &amp; Deflated Sharpe (DSR) Live Promotion Gate</span>
                             </div>
-                            <div>
-                              <span className="text-[10px] text-zinc-500 font-sans block">Out-of-Sample (30%)</span>
-                              <span
-                                className={`text-sm font-bold ${
-                                  optimizationReport.walkForward.outOfSampleSharpe >= 0
-                                    ? 'text-emerald-400'
-                                    : 'text-rose-400'
-                                }`}
-                              >
-                                {optimizationReport.walkForward.outOfSampleSharpe.toFixed(2)}
-                              </span>
-                              <span className="text-[10px] text-zinc-500 block font-sans">
-                                {optimizationReport.walkForward.outOfSampleTrades} trades ·{' '}
-                                {optimizationReport.walkForward.outOfSampleWinRatePct.toFixed(0)}% WR
-                              </span>
-                            </div>
-                            <div>
-                              <span className="text-[10px] text-zinc-500 font-sans block">OOS Net P&amp;L</span>
-                              <span
-                                className={`text-sm font-bold ${
-                                  optimizationReport.walkForward.outOfSampleNetPnl >= 0
-                                    ? 'text-emerald-400'
-                                    : 'text-rose-400'
-                                }`}
-                              >
-                                {optimizationReport.walkForward.outOfSampleNetPnl >= 0 ? '+' : ''}$
-                                {optimizationReport.walkForward.outOfSampleNetPnl.toFixed(2)}
-                              </span>
-                              <span className="text-[10px] text-zinc-500 block font-sans">
-                                Split {optimizationReport.walkForward.splitDate}
-                              </span>
-                            </div>
+                            <p className="text-[11px] text-zinc-400">
+                              Out-of-sample generalization (70% IS / 30% OOS), Lopez de Prado Deflated Sharpe multiple-testing audit (N={optimizationReport.deflatedSharpe.trialsTested}), and CSCV PBO are combined before promoting settings to Live Auto-Bot mode.
+                            </p>
                           </div>
-                        ) : null}
 
-                        <p className="text-[11px] text-zinc-400 leading-relaxed">
-                          {optimizationReport.walkForward.note}
-                        </p>
-                      </div>
-                    )}
-
-                    {optimizationReport.probabilityBacktestOverfitting ? (
-                      <div className="bg-zinc-900/60 border border-zinc-800 rounded-xl p-4 space-y-3" data-testid="optimizer-pbo-audit">
-                        <div className="flex items-center justify-between gap-2">
-                          <div className="flex items-center space-x-2 text-xs font-bold uppercase tracking-wider text-zinc-200">
-                            <CheckCircle2 className="w-4 h-4 text-cyan-400" />
-                            <span>Probability of Backtest Overfitting (CSCV)</span>
-                          </div>
-                          <span className={`px-2 py-0.5 rounded text-[10px] font-bold uppercase border ${optimizationReport.probabilityBacktestOverfitting.pbo <= 0.10 ? 'bg-emerald-500/15 text-emerald-400 border-emerald-500/30' : optimizationReport.probabilityBacktestOverfitting.pbo <= 0.25 ? 'bg-amber-500/15 text-amber-300 border-amber-500/30' : 'bg-rose-500/15 text-rose-400 border-rose-500/30'}`}>
-                            PBO {(optimizationReport.probabilityBacktestOverfitting.pbo * 100).toFixed(1)}%
-                          </span>
-                        </div>
-                        <div className="grid grid-cols-3 gap-3 bg-zinc-950/70 border border-zinc-800/80 rounded-lg p-3 font-mono text-xs">
-                          <div>
-                            <span className="text-[10px] text-zinc-500 font-sans block">Declared trials</span>
-                            <span className="text-sm font-bold text-zinc-100">{optimizationReport.probabilityBacktestOverfitting.sample.candidateCount}</span>
-                          </div>
-                          <div>
-                            <span className="text-[10px] text-zinc-500 font-sans block">CSCV splits</span>
-                            <span className="text-sm font-bold text-zinc-100">{optimizationReport.probabilityBacktestOverfitting.sample.splitCount}</span>
-                          </div>
-                          <div>
-                            <span className="text-[10px] text-zinc-500 font-sans block">Synchronized bars</span>
-                            <span className="text-sm font-bold text-zinc-100">{optimizationReport.probabilityBacktestOverfitting.sample.observationCount}</span>
-                          </div>
-                        </div>
-                        <p className="text-[11px] text-zinc-400 leading-relaxed">
-                          CSCV ranks all declared grid trials across synchronized per-bar net returns. The current simulator records exit-bar realized P&amp;L and a terminal mark for open trades; it does not provide a full mark-to-market equity series. Treat PBO as a diagnostic, not a standalone promotion decision.
-                        </p>
-                        {optimizationReport.probabilityBacktestOverfitting.tieDominatedSplitFraction > 0.25 && (
-                          <p className="text-[10px] text-amber-300">
-                            Tie-dominated splits: {(optimizationReport.probabilityBacktestOverfitting.tieDominatedSplitFraction * 100).toFixed(1)}%; ranking resolution is limited.
-                          </p>
-                        )}
-                      </div>
-                    ) : (
-                      <div className="bg-zinc-900/60 border border-zinc-800 rounded-xl p-4 space-y-2" data-testid="optimizer-pbo-unavailable">
-                        <div className="text-xs font-bold uppercase tracking-wider text-zinc-200">Probability of Backtest Overfitting (CSCV)</div>
-                        <div className="text-sm font-semibold text-amber-300">Insufficient history — PBO not calculated</div>
-                        <p className="text-[11px] text-zinc-400">At least 140 synchronized bars are required. An unavailable PBO is not interpreted as low overfitting risk.</p>
-                      </div>
-                    )}
-
-                    {optimizationReport.deflatedSharpe && (
-                      <div className="bg-zinc-900/60 border border-zinc-800 rounded-xl p-4 space-y-3">
-                        <div className="flex items-center justify-between">
-                          <div className="flex items-center space-x-2 text-xs font-bold uppercase tracking-wider text-zinc-200">
-                            <ShieldAlert className="w-4 h-4 text-amber-400" />
-                            <span>Deflated Sharpe Ratio (DSR) Overfit Audit</span>
-                          </div>
-                          <span
-                            className={`px-2 py-0.5 rounded text-[10px] font-bold uppercase border ${
-                              optimizationReport.deflatedSharpe.overfitRisk === 'LOW'
-                                ? 'bg-emerald-500/15 text-emerald-400 border-emerald-500/30'
-                                : optimizationReport.deflatedSharpe.overfitRisk === 'MODERATE'
-                                ? 'bg-amber-500/15 text-amber-300 border-amber-500/30'
-                                : 'bg-rose-500/15 text-rose-400 border-rose-500/30'
-                            }`}
-                          >
-                            {optimizationReport.deflatedSharpe.overfitRisk} OVERFIT RISK
-                          </span>
-                        </div>
-
-                        <div className="grid grid-cols-3 gap-3 bg-zinc-950/70 border border-zinc-800/80 rounded-lg p-3 font-mono text-xs">
-                          <div>
-                            <span className="text-[10px] text-zinc-500 font-sans block">DSR Confidence</span>
+                          <div className="flex items-center gap-2 shrink-0">
                             <span
-                              className={`text-sm font-bold ${
-                                optimizationReport.deflatedSharpe.deflatedSharpePct >= 70
-                                  ? 'text-emerald-400'
-                                  : optimizationReport.deflatedSharpe.deflatedSharpePct >= 45
-                                  ? 'text-amber-300'
-                                  : 'text-rose-400'
+                              data-testid="live-promotion-gate-badge"
+                              className={`px-2.5 py-1 rounded text-[11px] font-bold uppercase border ${
+                                gate.status === 'LIVE_READY'
+                                  ? 'bg-emerald-500/15 text-emerald-400 border-emerald-500/30'
+                                  : gate.status === 'CAUTION'
+                                  ? 'bg-amber-500/15 text-amber-300 border-amber-500/30'
+                                  : 'bg-rose-500/15 text-rose-400 border-rose-500/30'
                               }`}
                             >
-                              {optimizationReport.deflatedSharpe.deflatedSharpePct.toFixed(1)}%
-                            </span>
-                            <span className="text-[10px] text-zinc-500 block font-sans">
-                              {optimizationReport.deflatedSharpe.isStatisticallySignificant
-                                ? '≥ 90% Significant'
-                                : 'Exploratory'}
-                            </span>
-                          </div>
-                          <div>
-                            <span className="text-[10px] text-zinc-500 font-sans block">Multiple Trials</span>
-                            <span className="text-sm font-bold text-zinc-200">
-                              N = {optimizationReport.deflatedSharpe.trialsTested}
-                            </span>
-                            <span className="text-[10px] text-zinc-500 block font-sans">
-                              Null SR₀: {optimizationReport.deflatedSharpe.benchmarkNullSharpe.toFixed(2)}
-                            </span>
-                          </div>
-                          <div>
-                            <span className="text-[10px] text-zinc-500 font-sans block">Return Moments</span>
-                            <span className="text-sm font-bold text-cyan-400">
-                              Skew {optimizationReport.deflatedSharpe.returnSkewness.toFixed(2)}
-                            </span>
-                            <span className="text-[10px] text-zinc-500 block font-sans">
-                              Kurt {optimizationReport.deflatedSharpe.returnKurtosis.toFixed(2)} (n={optimizationReport.deflatedSharpe.sampleTrades})
+                              {gate.status === 'LIVE_READY'
+                                ? 'LIVE READY'
+                                : gate.status === 'CAUTION'
+                                ? 'CAUTION'
+                                : 'OVERFIT BLOCKED'}
                             </span>
                           </div>
                         </div>
 
-                        <p className="text-[11px] text-zinc-400 leading-relaxed">
-                          {optimizationReport.deflatedSharpe.summary}
-                        </p>
+                        {/* 3-Check Institutional Readiness Strip */}
+                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-xs">
+                          <div className={`flex items-center justify-between px-3 py-2 rounded-lg border ${
+                            gate.checks.walkForwardPassed
+                              ? 'bg-emerald-950/30 border-emerald-500/30 text-emerald-300'
+                              : 'bg-zinc-950/70 border-zinc-800 text-zinc-300'
+                          }`}>
+                            <span className="font-semibold">1. Walk-Forward OOS (30%)</span>
+                            <span className="font-mono font-bold">
+                              {gate.checks.walkForwardPassed ? 'PASS' : optimizationReport.walkForward.available ? 'DEGRADED' : '< 90 BARS'}
+                            </span>
+                          </div>
+                          <div className={`flex items-center justify-between px-3 py-2 rounded-lg border ${
+                            gate.checks.dsrPassed
+                              ? 'bg-emerald-950/30 border-emerald-500/30 text-emerald-300'
+                              : 'bg-zinc-950/70 border-zinc-800 text-zinc-300'
+                          }`}>
+                            <span className="font-semibold">2. DSR Confidence (≥ 70%)</span>
+                            <span className="font-mono font-bold">
+                              {optimizationReport.deflatedSharpe.deflatedSharpePct.toFixed(1)}% ({gate.checks.dsrPassed ? 'PASS' : 'FAIL'})
+                            </span>
+                          </div>
+                          <div className={`flex items-center justify-between px-3 py-2 rounded-lg border ${
+                            gate.checks.pboPassed
+                              ? 'bg-emerald-950/30 border-emerald-500/30 text-emerald-300'
+                              : 'bg-rose-950/30 border-rose-500/30 text-rose-300'
+                          }`}>
+                            <span className="font-semibold">3. CSCV PBO (&lt; 50%)</span>
+                            <span className="font-mono font-bold">
+                              {optimizationReport.pboAudit?.available && optimizationReport.pboAudit.pboPct !== null
+                                ? `${optimizationReport.pboAudit.pboPct.toFixed(1)}% (${gate.checks.pboPassed ? 'PASS' : 'FAIL'})`
+                                : 'N/A'}
+                            </span>
+                          </div>
+                        </div>
+
+                        {/* Combined Walk-Forward + DSR Metrics Grid */}
+                        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                          {optimizationReport.walkForward && (
+                            <div className="bg-zinc-950/70 border border-zinc-800/80 rounded-lg p-3.5 space-y-2.5">
+                              <div className="flex items-center justify-between text-[11px] font-bold uppercase tracking-wider text-zinc-300">
+                                <span>Walk-Forward Split (70% IS / 30% OOS)</span>
+                                <span className={optimizationReport.walkForward.passedOutOfSample ? 'text-emerald-400' : 'text-amber-300'}>
+                                  {!optimizationReport.walkForward.available
+                                    ? 'Needs ≥ 90 Bars'
+                                    : optimizationReport.walkForward.passedOutOfSample
+                                    ? 'OOS Validated'
+                                    : 'OOS Degraded'}
+                                </span>
+                              </div>
+                              {optimizationReport.walkForward.available && (
+                                <div className="grid grid-cols-3 gap-3 font-mono text-xs">
+                                  <div>
+                                    <span className="text-[10px] text-zinc-500 font-sans block">In-Sample Sharpe (70%)</span>
+                                    <span className="text-sm font-bold text-indigo-300">
+                                      {optimizationReport.walkForward.inSampleSharpe.toFixed(2)}
+                                    </span>
+                                    <span className="text-[10px] text-zinc-500 block font-sans">
+                                      {optimizationReport.walkForward.inSampleTrades} trades
+                                    </span>
+                                  </div>
+                                  <div>
+                                    <span className="text-[10px] text-zinc-500 font-sans block">Out-of-Sample (30%)</span>
+                                    <span
+                                      className={`text-sm font-bold ${
+                                        optimizationReport.walkForward.outOfSampleSharpe >= 0
+                                          ? 'text-emerald-400'
+                                          : 'text-rose-400'
+                                      }`}
+                                    >
+                                      {optimizationReport.walkForward.outOfSampleSharpe.toFixed(2)}
+                                    </span>
+                                    <span className="text-[10px] text-zinc-500 block font-sans">
+                                      {optimizationReport.walkForward.outOfSampleTrades} trades ·{' '}
+                                      {optimizationReport.walkForward.outOfSampleWinRatePct.toFixed(0)}% WR
+                                    </span>
+                                  </div>
+                                  <div>
+                                    <span className="text-[10px] text-zinc-500 font-sans block">OOS Net P&amp;L</span>
+                                    <span
+                                      className={`text-sm font-bold ${
+                                        optimizationReport.walkForward.outOfSampleNetPnl >= 0
+                                          ? 'text-emerald-400'
+                                          : 'text-rose-400'
+                                      }`}
+                                    >
+                                      {optimizationReport.walkForward.outOfSampleNetPnl >= 0 ? '+' : ''}$
+                                      {optimizationReport.walkForward.outOfSampleNetPnl.toFixed(2)}
+                                    </span>
+                                    <span className="text-[10px] text-zinc-500 block font-sans">
+                                      Split {optimizationReport.walkForward.splitDate}
+                                    </span>
+                                  </div>
+                                </div>
+                              )}
+                              <p className="text-[11px] text-zinc-400 leading-relaxed">
+                                {optimizationReport.walkForward.note}
+                              </p>
+                            </div>
+                          )}
+
+                          {optimizationReport.deflatedSharpe && (
+                            <div className="bg-zinc-950/70 border border-zinc-800/80 rounded-lg p-3.5 space-y-2.5">
+                              <div className="flex items-center justify-between text-[11px] font-bold uppercase tracking-wider text-zinc-300">
+                                <span className="flex items-center space-x-1.5">
+                                  <ShieldAlert className="w-3.5 h-3.5 text-amber-400" />
+                                  <span>Deflated Sharpe (DSR) &amp; CSCV Audit</span>
+                                </span>
+                                <span
+                                  className={
+                                    optimizationReport.deflatedSharpe.overfitRisk === 'LOW'
+                                      ? 'text-emerald-400'
+                                      : optimizationReport.deflatedSharpe.overfitRisk === 'MODERATE'
+                                      ? 'text-amber-300'
+                                      : 'text-rose-400'
+                                  }
+                                >
+                                  {optimizationReport.deflatedSharpe.overfitRisk} OVERFIT RISK
+                                </span>
+                              </div>
+                              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 font-mono text-xs">
+                                <div>
+                                  <span className="text-[10px] text-zinc-500 font-sans block">DSR Confidence</span>
+                                  <span
+                                    className={`text-sm font-bold ${
+                                      optimizationReport.deflatedSharpe.deflatedSharpePct >= 70
+                                        ? 'text-emerald-400'
+                                        : optimizationReport.deflatedSharpe.deflatedSharpePct >= 45
+                                        ? 'text-amber-300'
+                                        : 'text-rose-400'
+                                    }`}
+                                  >
+                                    {optimizationReport.deflatedSharpe.deflatedSharpePct.toFixed(1)}%
+                                  </span>
+                                  <span className="text-[10px] text-zinc-500 block font-sans">
+                                    {optimizationReport.deflatedSharpe.isStatisticallySignificant
+                                      ? '≥ 90% Significant'
+                                      : 'Exploratory'}
+                                  </span>
+                                </div>
+                                <div>
+                                  <span className="text-[10px] text-zinc-500 font-sans block">CSCV PBO Overfit</span>
+                                  <span
+                                    className={`text-sm font-bold ${
+                                      !optimizationReport.pboAudit?.available
+                                        ? 'text-zinc-400'
+                                        : (optimizationReport.pboAudit.pboPct ?? 100) < 25
+                                        ? 'text-emerald-400'
+                                        : (optimizationReport.pboAudit.pboPct ?? 100) < 50
+                                        ? 'text-amber-300'
+                                        : 'text-rose-400'
+                                    }`}
+                                  >
+                                    {optimizationReport.pboAudit?.available &&
+                                    optimizationReport.pboAudit.pboPct !== null
+                                      ? `${optimizationReport.pboAudit.pboPct.toFixed(1)}%`
+                                      : 'N/A'}
+                                  </span>
+                                  <span className="text-[10px] text-zinc-500 block font-sans">
+                                    {optimizationReport.pboAudit?.available
+                                      ? `${optimizationReport.pboAudit.splitCount} CSCV splits`
+                                      : 'Short series'}
+                                  </span>
+                                </div>
+                                <div>
+                                  <span className="text-[10px] text-zinc-500 font-sans block">Multiple Trials</span>
+                                  <span className="text-sm font-bold text-zinc-200">
+                                    N = {optimizationReport.deflatedSharpe.trialsTested}
+                                  </span>
+                                  <span className="text-[10px] text-zinc-500 block font-sans">
+                                    Null SR₀: {optimizationReport.deflatedSharpe.benchmarkNullSharpe.toFixed(2)}
+                                  </span>
+                                </div>
+                                <div>
+                                  <span className="text-[10px] text-zinc-500 font-sans block">Return Moments</span>
+                                  <span className="text-sm font-bold text-cyan-400">
+                                    Skew {optimizationReport.deflatedSharpe.returnSkewness.toFixed(2)}
+                                  </span>
+                                  <span className="text-[10px] text-zinc-500 block font-sans">
+                                    Kurt {optimizationReport.deflatedSharpe.returnKurtosis.toFixed(2)} (n={optimizationReport.deflatedSharpe.sampleTrades})
+                                  </span>
+                                </div>
+                              </div>
+                              <p className="text-[11px] text-zinc-400 leading-relaxed">
+                                {optimizationReport.deflatedSharpe.summary}
+                                {optimizationReport.pboAudit?.summary ? ` ${optimizationReport.pboAudit.summary}` : ''}
+                              </p>
+                            </div>
+                          )}
+                        </div>
+
+                        {/* Live Promotion Action Bar */}
+                        <div className="bg-zinc-950/80 border border-zinc-800 rounded-xl p-3.5 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+                          <div className="space-y-1.5 text-xs">
+                            <p
+                              className={`font-semibold ${
+                                gate.status === 'LIVE_READY'
+                                  ? 'text-emerald-300'
+                                  : gate.status === 'CAUTION'
+                                  ? 'text-amber-300'
+                                  : 'text-rose-300'
+                              }`}
+                            >
+                              {gate.summary}
+                            </p>
+                            {!gate.allowAutoPromote && (
+                              <label className="inline-flex items-center space-x-2 text-[11px] text-zinc-300 cursor-pointer select-none">
+                                <input
+                                  type="checkbox"
+                                  data-testid="promote-override-checkbox"
+                                  checked={overridePromoteConfirmed}
+                                  onChange={(e) => setOverridePromoteConfirmed(e.target.checked)}
+                                  className="rounded bg-zinc-900 border-zinc-700 text-amber-500 focus:ring-0"
+                                />
+                                <span>Acknowledge overfit warning &amp; override live promotion gate</span>
+                              </label>
+                            )}
+                            {promotedLiveConfig && (
+                              <div className="flex flex-wrap items-center gap-2 pt-1 text-[11px] text-emerald-300 font-mono">
+                                <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                                <span>
+                                  Active Live Profile: {promotedLiveConfig.symbol} · Min Score ≥ {promotedLiveConfig.minQualityScore}% · {promotedLiveConfig.targetMode.toUpperCase()} · DSR {promotedLiveConfig.deflatedSharpePct.toFixed(1)}%
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={handleClearPromotedLiveConfig}
+                                  className="px-2 py-0.5 rounded bg-zinc-800 hover:bg-zinc-700 text-zinc-300 text-[10px] font-sans"
+                                >
+                                  Clear
+                                </button>
+                              </div>
+                            )}
+                          </div>
+
+                          <button
+                            type="button"
+                            data-testid="promote-live-settings-btn"
+                            disabled={!canPromote}
+                            onClick={() =>
+                              promoteValidatedSettingsToLive(
+                                optimizationReport,
+                                !gate.allowAutoPromote && overridePromoteConfirmed
+                              )
+                            }
+                            className={`px-4 py-2.5 rounded-xl font-bold text-xs transition-all flex items-center justify-center space-x-2 shrink-0 ${
+                              canPromote
+                                ? 'bg-emerald-600 hover:bg-emerald-500 text-white shadow-lg shadow-emerald-600/20'
+                                : 'bg-zinc-800 text-zinc-500 border border-zinc-700 cursor-not-allowed'
+                            }`}
+                          >
+                            <CheckCircle2 className="w-4 h-4" />
+                            <span>Promote Validated Settings to Live Bot Mode</span>
+                          </button>
+                        </div>
                       </div>
-                    )}
-                  </div>
-                )}
+                    </div>
+                  );
+                })()}
 
                 {/* Rationale & Optimization Leaderboard */}
                 <div className="bg-zinc-900/60 border border-zinc-800 rounded-xl p-4 space-y-3">

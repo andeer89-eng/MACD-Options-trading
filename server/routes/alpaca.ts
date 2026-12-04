@@ -1172,7 +1172,13 @@ export function createAlpacaRouter(
       return;
     }
     const symbol = String(req.body?.symbol || '').toUpperCase();
-    const isOptionOrder = /^[A-Z]{1,6}\d{6}[CP]\d{8}$/.test(symbol);
+    const orderClass = String(req.body?.order_class || '').trim().toLowerCase();
+    const rawLegs = Array.isArray(req.body?.legs) ? req.body.legs : undefined;
+    const isMlegOptionOrder =
+      orderClass === 'mleg' &&
+      Array.isArray(rawLegs) &&
+      rawLegs.some((leg: any) => /^[A-Z]{1,6}\d{6}[CP]\d{8}$/.test(String(leg?.symbol || '').toUpperCase()));
+    const isOptionOrder = isMlegOptionOrder || /^[A-Z]{1,6}\d{6}[CP]\d{8}$/.test(symbol);
     const ownerArmed = isOptionOrder ? ownerControl.optionBotEnabled : ownerControl.stockBotEnabled;
     const blockReason = getBotOrderBlockReason({
       enabled: botExecutionEnabled && ownerArmed,
@@ -1189,10 +1195,12 @@ export function createAlpacaRouter(
     const optionViolation = getBotOptionCapabilityViolation({
       symbol: String(req.body?.symbol || ''),
       side: String(req.body?.side || ''),
+      orderClass: orderClass || undefined,
+      legs: rawLegs,
     });
     if (optionViolation) {
       res.status(403).json({
-        error: 'The autonomous options bot supports long calls/puts and cash-secured short puts only; naked short calls remain blocked.',
+        error: 'The autonomous options bot supports long calls/puts, cash-secured short puts, and defined-risk vertical credit spreads (Bull Put / Bear Call Spread); naked short calls remain blocked.',
         code: optionViolation,
         mode: 'PAPER',
       });

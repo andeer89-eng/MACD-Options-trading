@@ -47,12 +47,21 @@ export interface PortfolioRiskPosition {
   multiplier?: number;
 }
 
+export interface PortfolioRiskOrderLeg {
+  symbol: string;
+  side: 'buy' | 'sell';
+  ratio_qty?: number;
+  position_intent?: string;
+}
+
 export interface PortfolioRiskOrder {
   symbol: string;
   asset_class?: string;
   side: 'buy' | 'sell';
   qty: number;
   status: string;
+  order_class?: string;
+  legs?: PortfolioRiskOrderLeg[];
   limit_price?: number | null;
   estimated_exposure_usd?: number;
   /**
@@ -223,6 +232,7 @@ const SECTOR_BY_SYMBOL = new Map<string, string>(
 function parseOccOptionContract(symbol: string): {
   isOption: boolean;
   underlying: string;
+  expiration: string;
   optionType: 'CALL' | 'PUT' | null;
   strike: number;
 } {
@@ -232,6 +242,7 @@ function parseOccOptionContract(symbol: string): {
     return {
       isOption: false,
       underlying: upper,
+      expiration: '',
       optionType: null,
       strike: 0,
     };
@@ -239,9 +250,55 @@ function parseOccOptionContract(symbol: string): {
   return {
     isOption: true,
     underlying: match[1],
+    expiration: match[2],
     optionType: match[3] === 'C' ? 'CALL' : 'PUT',
     strike: Number(match[4]) / 1000,
   };
+}
+
+export function isDefinedRiskVerticalCreditSpreadLegs(
+  legs: PortfolioRiskOrderLeg[] | undefined,
+): {
+  valid: boolean;
+  spreadType: 'BULL_PUT_CREDIT_SPREAD' | 'BEAR_CALL_CREDIT_SPREAD' | null;
+  shortLeg: PortfolioRiskOrderLeg | null;
+  longLeg: PortfolioRiskOrderLeg | null;
+  width: number;
+  reason?: string;
+} {
+  if (!Array.isArray(legs) || legs.length !== 2) {
+    return { valid: false, spreadType: null, shortLeg: null, longLeg: null, width: 0, reason: 'Vertical credit spread requires exactly 2 option legs.' };
+  }
+  const sellLeg = legs.find((l) => String(l?.side || '').toLowerCase() === 'sell');
+  const buyLeg = legs.find((l) => String(l?.side || '').toLowerCase() === 'buy');
+  if (!sellLeg || !buyLeg) {
+    return { valid: false, spreadType: null, shortLeg: null, longLeg: null, width: 0, reason: 'Vertical spread must have one sell leg and one buy leg.' };
+  }
+  const sellRatio = Number(sellLeg.ratio_qty ?? 1);
+  const buyRatio = Number(buyLeg.ratio_qty ?? 1);
+  if (!Number.isInteger(sellRatio) || sellRatio <= 0 || sellRatio !== buyRatio) {
+    return { valid: false, spreadType: null, shortLeg: null, longLeg: null, width: 0, reason: 'Vertical spread legs must have equal positive integer ratio_qty.' };
+  }
+  const shortOcc = parseOccOptionContract(sellLeg.symbol);
+  const longOcc = parseOccOptionContract(buyLeg.symbol);
+  if (!shortOcc.isOption || !longOcc.isOption || !shortOcc.optionType || shortOcc.optionType !== longOcc.optionType) {
+    return { valid: false, spreadType: null, shortLeg: null, longLeg: null, width: 0, reason: 'Vertical spread legs must share the same option type (both PUT or both CALL).' };
+  }
+  if (shortOcc.underlying !== longOcc.underlying || shortOcc.expiration !== longOcc.expiration) {
+    return { valid: false, spreadType: null, shortLeg: null, longLeg: null, width: 0, reason: 'Vertical spread legs must share the same underlying and expiration.' };
+  }
+  if (shortOcc.optionType === 'PUT') {
+    const width = Number((shortOcc.strike - longOcc.strike).toFixed(4));
+    if (!(width > 0)) {
+      return { valid: false, spreadType: null, shortLeg: null, longLeg: null, width: 0, reason: 'Bull Put Credit Spread requires short put strike > long protective put strike.' };
+    }
+    return { valid: true, spreadType: 'BULL_PUT_CREDIT_SPREAD', shortLeg: sellLeg, longLeg: buyLeg, width };
+  }
+  const width = Number((longOcc.strike - shortOcc.strike).toFixed(4));
+  if (!(width > 0)) {
+    return { valid: false, spreadType: null, shortLeg: null, longLeg: null, width: 0, reason: 'Bear Call Credit Spread requires long protective call strike > short call strike.' };
+  }
+  return { valid: true, spreadType: 'BEAR_CALL_CREDIT_SPREAD', shortLeg: sellLeg, longLeg: buyLeg, width };
 }
 
 function clampNumber(value: number, min: number, max: number): number {
@@ -718,17 +775,65 @@ export function evaluatePortfolioRisk(params: {
   const openOrders = (Array.isArray(params.openOrders) ? params.openOrders : [])
     .filter((o) => ['new', 'accepted', 'pending_new', 'partially_filled', 'held', 'pending_replace'].includes(String(o.status).toLowerCase()));
 
-  // A naked short call has theoretically unbounded loss. The current risk
-  // model does not certify covered-call deliverables, so any such broker
-  // exposure blocks new risk until it is closed or separately modeled.
+  // Pair short option positions with protective long option legs on the same
+  // (underlying, expiration, optionType) where the long strike caps max loss:
+  // - Bear Call Spread: protective long call strike > short call strike
+  // - Bull Put Spread: protective long put strike < short put strike
+  // Any unpaired short call remains unmodeled and halts new entries.
+  const longCallsByBucket = new Map<string, Array<{ strike: number; remaining: number }>>();
+  const longPutsByBucket = new Map<string, Array<{ strike: number; remaining: number }>>();
+  for (const position of positions) {
+    const occ = parseOccOptionContract(position.symbol);
+    const qty = Math.abs(Number(position.qty) || 0);
+    const isShort = position.side === 'short' || Number(position.qty) < 0;
+    if (!occ.isOption || isShort || qty <= 0) continue;
+    const bucketKey = `${occ.underlying}|${occ.expiration}`;
+    if (occ.optionType === 'CALL') {
+      const list = longCallsByBucket.get(bucketKey) ?? [];
+      list.push({ strike: occ.strike, remaining: qty });
+      longCallsByBucket.set(bucketKey, list);
+    } else if (occ.optionType === 'PUT') {
+      const list = longPutsByBucket.get(bucketKey) ?? [];
+      list.push({ strike: occ.strike, remaining: qty });
+      longPutsByBucket.set(bucketKey, list);
+    }
+  }
+
   for (const position of positions) {
     const symbol = String(position.symbol || '').toUpperCase();
+    const occ = parseOccOptionContract(symbol);
     const isShort = position.side === 'short' || Number(position.qty) < 0;
-    if (isShort && /^[A-Z]{1,6}\d{6}C\d{8}$/.test(symbol)) {
+    const shortQty = Math.abs(Number(position.qty) || 0);
+    if (!isShort || !occ.isOption || occ.optionType !== 'CALL' || shortQty <= 0) continue;
+    const bucketKey = `${occ.underlying}|${occ.expiration}`;
+    const protectiveCalls = (longCallsByBucket.get(bucketKey) ?? [])
+      .filter((leg) => leg.strike > occ.strike && leg.remaining > 0)
+      .sort((a, b) => a.strike - b.strike);
+    let uncoveredQty = shortQty;
+    for (const longLeg of protectiveCalls) {
+      if (uncoveredQty <= 0) break;
+      const matched = Math.min(uncoveredQty, longLeg.remaining);
+      longLeg.remaining -= matched;
+      uncoveredQty -= matched;
+    }
+    if (uncoveredQty > 0.00001) {
       reasons.push(`Unmodeled short-call position ${symbol}; new entries are disabled until it is closed or covered-call risk is certified.`);
     }
   }
+
   for (const order of openOrders) {
+    if (order.order_class === 'mleg' && Array.isArray(order.legs) && order.legs.length > 0) {
+      const spreadCheck = isDefinedRiskVerticalCreditSpreadLegs(order.legs);
+      if (!spreadCheck.valid) {
+        const hasShortCall = order.legs.some(
+          (l) => l.side === 'sell' && /^[A-Z]{1,6}\d{6}C\d{8}$/.test(String(l.symbol || '').toUpperCase()),
+        );
+        if (hasShortCall) {
+          reasons.push(`Unmodeled short-call working order ${String(order.symbol || order.legs[0]?.symbol || '').toUpperCase()}; new entries are disabled.`);
+        }
+      }
+      continue;
+    }
     const symbol = String(order.symbol || '').toUpperCase();
     if (order.side === 'sell' && /^[A-Z]{1,6}\d{6}C\d{8}$/.test(symbol)) {
       reasons.push(`Unmodeled short-call working order ${symbol}; new entries are disabled.`);
@@ -745,6 +850,13 @@ export function evaluatePortfolioRisk(params: {
   }, 0);
 
   const pendingExposure = openOrders.reduce((sum, order) => {
+    if (order.order_class === 'mleg' && Array.isArray(order.legs) && order.legs.length === 2) {
+      const spreadCheck = isDefinedRiskVerticalCreditSpreadLegs(order.legs);
+      if (spreadCheck.valid) {
+        const fallbackMax = spreadCheck.width * 100 * Math.max(0, Number(order.qty) || 0);
+        return sum + Math.max(0, Number(order.estimated_exposure_usd) || fallbackMax);
+      }
+    }
     const symbol = String(order.symbol || '').toUpperCase();
     const isOption = order.asset_class === 'us_option' || /^[A-Z]{1,6}\d{6}[CP]\d{8}$/.test(symbol);
     if (!isOption) return sum + Math.max(0, Number(order.estimated_exposure_usd) || 0);
@@ -757,8 +869,44 @@ export function evaluatePortfolioRisk(params: {
     if (!put) return sum;
     return sum + (Number(put[2]) / 1000) * 100 * Math.max(0, Number(order.qty) || 0);
   }, 0);
-  const shortPutCollateralUsd = positions.reduce((sum, p) => sum + parseShortPutCollateral(p), 0) +
+
+  // Pair short puts against lower protective long puts of the same (underlying, expiration)
+  // so defined-risk Bull Put Credit Spreads only lock width*100 collateral, not naked strike*100.
+  let positionPutRiskUsd = 0;
+  for (const p of positions) {
+    const symbol = String(p.symbol || '').toUpperCase();
+    const occ = parseOccOptionContract(symbol);
+    const isShort = p.side === 'short' || Number(p.qty) < 0;
+    const shortQty = Math.abs(Number(p.qty) || 0);
+    if (!isShort || !occ.isOption || occ.optionType !== 'PUT' || shortQty <= 0) continue;
+    const bucketKey = `${occ.underlying}|${occ.expiration}`;
+    const protectivePuts = (longPutsByBucket.get(bucketKey) ?? [])
+      .filter((leg) => leg.strike < occ.strike && leg.remaining > 0)
+      .sort((a, b) => b.strike - a.strike);
+    let remainingShort = shortQty;
+    for (const longLeg of protectivePuts) {
+      if (remainingShort <= 0) break;
+      const matched = Math.min(remainingShort, longLeg.remaining);
+      const width = Math.max(0, occ.strike - longLeg.strike);
+      positionPutRiskUsd += width * 100 * matched;
+      longLeg.remaining -= matched;
+      remainingShort -= matched;
+    }
+    if (remainingShort > 0) {
+      positionPutRiskUsd += occ.strike * 100 * remainingShort;
+    }
+  }
+
+  const shortPutCollateralUsd = positionPutRiskUsd +
     openOrders.reduce((sum, o) => {
+      if (o.order_class === 'mleg' && Array.isArray(o.legs) && o.legs.length === 2) {
+        const spreadCheck = isDefinedRiskVerticalCreditSpreadLegs(o.legs);
+        if (spreadCheck.valid && spreadCheck.spreadType === 'BULL_PUT_CREDIT_SPREAD') {
+          const spreadWidthRisk = spreadCheck.width * 100 * Math.max(0, Number(o.qty) || 0);
+          return sum + Math.max(0, Number(o.estimated_exposure_usd) || spreadWidthRisk);
+        }
+        return sum;
+      }
       const m = String(o.symbol || '').toUpperCase().match(/^[A-Z]{1,6}\d{6}P(\d{8})$/);
       if (o.side !== 'sell' || !m) return sum;
       return sum + (Number(m[1]) / 1000) * 100 * Math.max(0, Number(o.qty) || 0);
@@ -879,6 +1027,99 @@ export function evaluateShortPutOrderRisk(params: {
     maxLossUsd: Number(maxLossUsd.toFixed(2)),
     maxLossPct: Number(maxLossPct.toFixed(2)),
     ...(maxLossPct > limit ? { reason: `Worst-case short-put loss ${maxLossPct.toFixed(2)}% exceeds ${limit}% equity per-trade limit.` } : {}),
+  };
+}
+
+export function evaluateVerticalCreditSpreadOrderRisk(params: {
+  shortSymbol: string;
+  longSymbol: string;
+  contracts: number;
+  netCreditPerShare: number;
+  equity: number;
+  maxSingleOptionLossPct?: number;
+}): {
+  allowed: boolean;
+  spreadType: 'BULL_PUT_CREDIT_SPREAD' | 'BEAR_CALL_CREDIT_SPREAD' | null;
+  width: number;
+  maxLossUsd: number;
+  maxLossPct: number;
+  reason?: string;
+} {
+  const shortOcc = parseOccOptionContract(params.shortSymbol);
+  const longOcc = parseOccOptionContract(params.longSymbol);
+  const contracts = Number(params.contracts);
+  const netCredit = Number(params.netCreditPerShare);
+  const equity = finitePositive(params.equity) ?? 0;
+
+  if (
+    !shortOcc.isOption ||
+    !longOcc.isOption ||
+    !shortOcc.optionType ||
+    shortOcc.optionType !== longOcc.optionType ||
+    shortOcc.underlying !== longOcc.underlying ||
+    shortOcc.expiration !== longOcc.expiration ||
+    !Number.isInteger(contracts) ||
+    contracts <= 0 ||
+    !Number.isFinite(netCredit) ||
+    netCredit < 0 ||
+    equity <= 0
+  ) {
+    return {
+      allowed: false,
+      spreadType: null,
+      width: 0,
+      maxLossUsd: 0,
+      maxLossPct: 0,
+      reason: 'Invalid vertical credit spread risk inputs (legs must share underlying, expiration, and type).',
+    };
+  }
+
+  const spreadType =
+    shortOcc.optionType === 'PUT' ? 'BULL_PUT_CREDIT_SPREAD' : 'BEAR_CALL_CREDIT_SPREAD';
+  const width =
+    shortOcc.optionType === 'PUT'
+      ? Number((shortOcc.strike - longOcc.strike).toFixed(4))
+      : Number((longOcc.strike - shortOcc.strike).toFixed(4));
+
+  if (!(width > 0)) {
+    return {
+      allowed: false,
+      spreadType: null,
+      width: 0,
+      maxLossUsd: 0,
+      maxLossPct: 0,
+      reason:
+        shortOcc.optionType === 'PUT'
+          ? 'Bull Put Credit Spread requires short put strike > protective long put strike.'
+          : 'Bear Call Credit Spread requires protective long call strike > short call strike.',
+    };
+  }
+
+  if (netCredit >= width) {
+    return {
+      allowed: false,
+      spreadType,
+      width,
+      maxLossUsd: 0,
+      maxLossPct: 0,
+      reason: `Net credit ($${netCredit.toFixed(2)}) must be strictly less than spread width ($${width.toFixed(2)}).`,
+    };
+  }
+
+  const maxLossUsd = Math.max(0, (width - netCredit) * 100 * contracts);
+  const maxLossPct = (maxLossUsd / equity) * 100;
+  const limit = params.maxSingleOptionLossPct ?? DEFAULT_PORTFOLIO_RISK_LIMITS.maxSingleOptionLossPct;
+  return {
+    allowed: maxLossPct <= limit,
+    spreadType,
+    width,
+    maxLossUsd: Number(maxLossUsd.toFixed(2)),
+    maxLossPct: Number(maxLossPct.toFixed(2)),
+    ...(maxLossPct > limit
+      ? {
+          reason: `Vertical spread max defined loss ${maxLossPct.toFixed(2)}% ($${maxLossUsd.toFixed(0)}) exceeds ${limit}% equity per-trade limit.`,
+        }
+      : {}),
   };
 }
 

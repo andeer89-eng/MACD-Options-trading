@@ -6,7 +6,10 @@
 
 import { Candle } from './trullasStrategy';
 import { runBacktest, BacktestConfig } from './backtestEngine';
-import { calculateProbabilityBacktestOverfitting, type ProbabilityBacktestOverfittingReport, type PboCandidateReturns } from './probabilityBacktestOverfitting.ts';
+import {
+  calculateProbabilityBacktestOverfitting,
+  type PboCandidateReturns,
+} from './probabilityBacktestOverfitting';
 
 export interface ParameterCombination {
   minQualityScore: number; // e.g. 50, 60, 70, 75, 80, 85
@@ -36,6 +39,19 @@ export interface DeflatedSharpeAudit {
   returnKurtosis: number;
   sampleTrades: number;
   isStatisticallySignificant: boolean; // DSR >= 0.90 and n >= 5
+  overfitRisk: 'LOW' | 'MODERATE' | 'HIGH';
+  summary: string;
+}
+
+export interface StrategyPboAudit {
+  available: boolean;
+  pbo: number | null; // 0..1
+  pboPct: number | null; // 0..100
+  splitCount: number;
+  sliceCount: number;
+  candidateCount: number;
+  tieDominatedSplitFraction: number | null;
+  sufficientlySampled: boolean;
   overfitRisk: 'LOW' | 'MODERATE' | 'HIGH';
   summary: string;
 }
@@ -80,9 +96,8 @@ export interface StrategyOptimizationReport {
     sharpeRatio: number;
   }>;
   deflatedSharpe: DeflatedSharpeAudit;
+  pboAudit: StrategyPboAudit;
   walkForward: WalkForwardReport;
-  /** CSCV PBO over every grid trial on one synchronized per-bar net-return grid. Null until >=140 bars. */
-  probabilityBacktestOverfitting: ProbabilityBacktestOverfittingReport | null;
   recommendedThresholds: {
     minQualityScore: number;
     rsiOversold: number;
@@ -90,6 +105,35 @@ export interface StrategyOptimizationReport {
     targetMode: 'tranches' | 'tp1' | 'tp2';
     rationale: string;
   };
+}
+
+export interface LivePromotionReadiness {
+  status: 'LIVE_READY' | 'CAUTION' | 'OVERFIT_BLOCKED';
+  allowAutoPromote: boolean;
+  checks: {
+    dsrPassed: boolean;
+    walkForwardPassed: boolean;
+    pboPassed: boolean;
+  };
+  reasons: string[];
+  summary: string;
+}
+
+export interface PromotedLiveStrategyConfig {
+  symbol: string;
+  timeframe: string;
+  range: string;
+  minQualityScore: number;
+  rsiOversold: number;
+  rsiOverbought: number;
+  targetMode: 'tranches' | 'tp1' | 'tp2';
+  deflatedSharpePct: number;
+  outOfSampleSharpe: number;
+  outOfSampleWinRatePct: number;
+  pboPct: number | null;
+  promotionStatus: LivePromotionReadiness['status'];
+  overrideAccepted: boolean;
+  promotedAt: string;
 }
 
 /**
@@ -428,63 +472,6 @@ export function evaluateWalkForwardSplit(
 }
 
 /**
- * Creates a common, per-bar net-return series for one candidate.
- *
- * The simulator currently exposes realized trade P&L (plus a terminal mark for
- * still-open trades), not a full bar-by-bar mark-to-market equity curve. PBO is
- * therefore explicitly based on exit-bar cash P&L with zero returns on other
- * bars. It is synchronized across candidates and must not be described as
- * intraday/mark-to-market portfolio returns.
- */
-function buildSynchronizedCandidateReturns(
-  candleCount: number,
-  trades: Array<{ exitIndex: number; netPnl: number }>,
-  initialBalance: number,
-): number[] {
-  if (!Number.isInteger(candleCount) || candleCount < 0 ||
-      !Number.isFinite(initialBalance) || initialBalance <= 0) {
-    throw new Error('PBO return alignment requires a positive balance and candle count.');
-  }
-  if (candleCount === 0) return [];
-  const returns = new Array<number>(candleCount).fill(0);
-  for (const trade of trades) {
-    if (!Number.isInteger(trade.exitIndex) || trade.exitIndex < 0 || trade.exitIndex >= candleCount ||
-        !Number.isFinite(trade.netPnl)) {
-      throw new Error('PBO candidate contains a trade outside the synchronized candle index.');
-    }
-    returns[trade.exitIndex] += trade.netPnl / initialBalance;
-  }
-  return returns;
-}
-
-/**
- * The optimizer evaluates 55 declared trials. Fourteen CSCV slices keep the
- * combinatorial calculation below the PBO implementation's hard work limit.
- * The first 0..13 observations are deterministically trimmed so every slice
- * has equal length. A shorter history is reported as unavailable, never as a
- * zero/low overfitting probability.
- */
-function calculateOptimizerPbo(
-  candidates: PboCandidateReturns[],
-  observationCount: number,
-): ProbabilityBacktestOverfittingReport | null {
-  const sliceCount = 14;
-  if (observationCount < 140 || candidates.length < 10) return null;
-  const trimCount = observationCount % sliceCount;
-  const alignedCandidates = candidates.map(candidate => ({
-    id: candidate.id,
-    returns: candidate.returns.slice(trimCount),
-  }));
-  return calculateProbabilityBacktestOverfitting({
-    candidates: alignedCandidates,
-    sliceCount,
-    allTrialsIncluded: true,
-    observationsSynchronized: true,
-    minimumObservationsPerSlice: 10,
-  });
-}
-
-/**
  * Runs grid search optimization across Quality Scores, RSI Extremes, and Target Modes
  * to find the parameter set that maximizes the Sharpe Ratio, audited by Walk-Forward OOS & DSR.
  */
@@ -519,10 +506,6 @@ export function optimizeStrategyParameters(
 
   const candidates: OptimizationCandidate[] = [];
   const trialPerTradeSharpes: number[] = [];
-  const pboCandidates: PboCandidateReturns[] = [{
-    id: 'baseline',
-    returns: buildSynchronizedCandidateReturns(candles.length, baselineResult.trades, baseConfig.initialBalance),
-  }];
   let bestTradesList = baselineResult.trades;
   let bestKey = '';
   const surfacePoints: Array<{ minQualityScore: number; rsiThresholdLabel: string; sharpeRatio: number }> = [];
@@ -548,6 +531,7 @@ export function optimizeStrategyParameters(
   const tradesByConfigKey = new Map<string, typeof baselineResult.trades>();
   const baselineKey = `${baseConfig.minQualityScore}|30|70|${baseConfig.targetMode}`;
   tradesByConfigKey.set(baselineKey, baselineResult.trades);
+  const pboGridTrials: Array<{ id: string; trades: typeof baselineResult.trades }> = [];
 
   // Evaluate parameter grid genuinely via runBacktest with real RSI filtering
   for (const qScore of minQualityScores) {
@@ -589,12 +573,9 @@ export function optimizeStrategyParameters(
 
         candidates.push(candidate);
         trialPerTradeSharpes.push(computePerTradeSharpe(result.trades, testConfig.initialBalance));
-        pboCandidates.push({
-          id: `q${qScore}_rsi${rsiPair.oversold}_${rsiPair.overbought}_${tMode}`,
-          returns: buildSynchronizedCandidateReturns(candles.length, result.trades, testConfig.initialBalance),
-        });
         const key = `${qScore}|${rsiPair.oversold}|${rsiPair.overbought}|${tMode}`;
         tradesByConfigKey.set(key, result.trades);
+        pboGridTrials.push({ id: key, trades: result.trades });
 
         if (tMode === 'tranches') {
           surfacePoints.push({
@@ -633,15 +614,20 @@ export function optimizeStrategyParameters(
   bestKey = `${bestCandidate.params.minQualityScore}|${bestCandidate.params.rsiOversoldThreshold}|${bestCandidate.params.rsiOverboughtThreshold}|${bestCandidate.params.targetMode}`;
   bestTradesList = tradesByConfigKey.get(bestKey) || baselineResult.trades;
 
-  // 3. Walk-Forward OOS & Deflated Sharpe Ratio (DSR) Overfitting Audit
+  // 3. Walk-Forward OOS, Deflated Sharpe Ratio (DSR) & CSCV Probability of Backtest Overfitting (PBO)
   const walkForward = evaluateWalkForwardSplit(candles, baseConfig);
-  const probabilityBacktestOverfitting = calculateOptimizerPbo(pboCandidates, candles.length);
   const deflatedSharpe = computeDeflatedSharpeRatio({
     trades: bestTradesList,
     initialBalance: baseConfig.initialBalance,
     trialPerTradeSharpes,
     outOfSampleAvailable: walkForward.available,
     outOfSamplePassed: walkForward.passedOutOfSample,
+  });
+
+  const pboAudit = computeStrategyGridPbo({
+    trials: pboGridTrials,
+    barCount: candles.length,
+    initialBalance: baseConfig.initialBalance,
   });
 
   const sharpeImprovementPct = Number(
@@ -657,9 +643,10 @@ export function optimizeStrategyParameters(
       ? `with max drawdown at ${bestCandidate.maxDrawdownPct.toFixed(1)}%`
       : `while keeping max drawdown flat at ${bestCandidate.maxDrawdownPct.toFixed(1)}%`;
 
+  const pboTag = pboAudit.available && pboAudit.pboPct !== null ? `, CSCV PBO ${pboAudit.pboPct.toFixed(1)}%` : '';
   const wfSuffix = walkForward.available
-    ? ` Walk-Forward 70/30 OOS Sharpe: ${walkForward.outOfSampleSharpe.toFixed(2)} (DSR ${deflatedSharpe.deflatedSharpePct}%, Overfit Risk: ${deflatedSharpe.overfitRisk}).`
-    : ` DSR ${deflatedSharpe.deflatedSharpePct}% across ${deflatedSharpe.trialsTested} trials (Overfit Risk: ${deflatedSharpe.overfitRisk}).`;
+    ? ` Walk-Forward 70/30 OOS Sharpe: ${walkForward.outOfSampleSharpe.toFixed(2)} (DSR ${deflatedSharpe.deflatedSharpePct}%${pboTag}, Overfit Risk: ${deflatedSharpe.overfitRisk}).`
+    : ` DSR ${deflatedSharpe.deflatedSharpePct}%${pboTag} across ${deflatedSharpe.trialsTested} trials (Overfit Risk: ${deflatedSharpe.overfitRisk}).`;
 
   return {
     symbol: baseConfig.symbol,
@@ -678,8 +665,8 @@ export function optimizeStrategyParameters(
     topCandidates: candidates.slice(0, 5),
     parameterSensitivitySurface: surfacePoints,
     deflatedSharpe,
+    pboAudit,
     walkForward,
-    probabilityBacktestOverfitting,
     recommendedThresholds: {
       minQualityScore: bestCandidate.params.minQualityScore,
       rsiOversold: bestCandidate.params.rsiOversoldThreshold,
@@ -689,3 +676,194 @@ export function optimizeStrategyParameters(
     },
   };
 }
+
+function computeStrategyGridPbo(params: {
+  trials: Array<{
+    id: string;
+    trades: Array<{ status?: string; netPnl: number; entryIndex?: number; exitIndex?: number }>;
+  }>;
+  barCount: number;
+  initialBalance: number;
+}): StrategyPboAudit {
+  const { trials, barCount, initialBalance } = params;
+  const sliceCount = barCount >= 80 ? 8 : barCount >= 36 ? 6 : 4;
+  const usableBars = Math.floor(barCount / sliceCount) * sliceCount;
+
+  if (trials.length < 10 || usableBars < sliceCount * 4 || initialBalance <= 0) {
+    return {
+      available: false,
+      pbo: null,
+      pboPct: null,
+      splitCount: 0,
+      sliceCount,
+      candidateCount: trials.length,
+      tieDominatedSplitFraction: null,
+      sufficientlySampled: false,
+      overfitRisk: 'MODERATE',
+      summary: `Requires >= ${sliceCount * 4} bars across >= 10 trials for CSCV PBO evaluation.`,
+    };
+  }
+
+  const startOffset = barCount - usableBars;
+  const pboCandidates: PboCandidateReturns[] = trials.map((trial) => {
+    const returns = new Array<number>(usableBars).fill(0);
+    for (const trade of trial.trades) {
+      if (trade.status === 'open') continue;
+      const tradeRet = (Number(trade.netPnl) || 0) / initialBalance;
+      if (!Number.isFinite(tradeRet) || tradeRet === 0) continue;
+      const rawEntry = Number.isInteger(trade.entryIndex) ? (trade.entryIndex as number) : startOffset;
+      const rawExit = Number.isInteger(trade.exitIndex) ? (trade.exitIndex as number) : rawEntry;
+      const clampedStart = Math.max(0, Math.min(usableBars - 1, Math.min(rawEntry, rawExit) - startOffset));
+      const clampedEnd = Math.max(clampedStart, Math.min(usableBars - 1, Math.max(rawEntry, rawExit) - startOffset));
+      const span = Math.max(1, clampedEnd - clampedStart + 1);
+      const perBar = tradeRet / span;
+      for (let idx = clampedStart; idx <= clampedEnd; idx++) {
+        returns[idx] += perBar;
+      }
+    }
+    return { id: trial.id, returns };
+  });
+
+  try {
+    const report = calculateProbabilityBacktestOverfitting({
+      candidates: pboCandidates,
+      sliceCount,
+      allTrialsIncluded: true,
+      observationsSynchronized: true,
+      minimumObservationsPerSlice: 10,
+    });
+    const pboPct = Number((report.pbo * 100).toFixed(1));
+    const overfitRisk: StrategyPboAudit['overfitRisk'] =
+      report.pbo < 0.25 && report.tieDominatedSplitFraction < 0.5
+        ? 'LOW'
+        : report.pbo < 0.5
+        ? 'MODERATE'
+        : 'HIGH';
+    return {
+      available: true,
+      pbo: Number(report.pbo.toFixed(4)),
+      pboPct,
+      splitCount: report.sample.splitCount,
+      sliceCount: report.sample.sliceCount,
+      candidateCount: report.sample.candidateCount,
+      tieDominatedSplitFraction: Number(report.tieDominatedSplitFraction.toFixed(3)),
+      sufficientlySampled: report.sample.sufficientlySampled,
+      overfitRisk,
+      summary: `CSCV PBO ${pboPct.toFixed(1)}% across ${report.sample.splitCount} symmetric splits (S=${report.sample.sliceCount}, M=${report.sample.candidateCount} trials; tie splits ${(report.tieDominatedSplitFraction * 100).toFixed(0)}%).`,
+    };
+  } catch (err) {
+    return {
+      available: false,
+      pbo: null,
+      pboPct: null,
+      splitCount: 0,
+      sliceCount,
+      candidateCount: trials.length,
+      tieDominatedSplitFraction: null,
+      sufficientlySampled: false,
+      overfitRisk: 'MODERATE',
+      summary: err instanceof Error ? err.message : 'CSCV PBO unavailable for this window.',
+    };
+  }
+}
+
+export const PROMOTED_STRATEGY_STORAGE_KEY = 'trullas_promoted_live_strategy_v1';
+export const PROMOTED_STRATEGY_EVENT = 'trullas-promoted-strategy-updated';
+
+/**
+ * Evaluates whether Walk-Forward OOS + Deflated Sharpe Ratio (DSR) + CSCV PBO
+ * jointly clear the institutional gate required before promoting optimized parameters to Live Bot Mode.
+ */
+export function evaluateWalkForwardDsrPromotionGate(
+  report: Pick<StrategyOptimizationReport, 'deflatedSharpe' | 'walkForward' | 'pboAudit'>,
+): LivePromotionReadiness {
+  const { deflatedSharpe, walkForward, pboAudit } = report;
+  const dsrPassed = deflatedSharpe.deflatedSharpePct >= 70 && deflatedSharpe.sampleTrades >= 5;
+  const walkForwardPassed = walkForward.available && walkForward.passedOutOfSample;
+  const pboPassed = !pboAudit.available || (pboAudit.pboPct ?? 100) < 50;
+
+  const reasons: string[] = [];
+  if (!walkForward.available) {
+    reasons.push('Walk-Forward 70/30 OOS split unavailable (< 90 historical bars).');
+  } else if (!walkForward.passedOutOfSample) {
+    reasons.push(
+      `Out-of-Sample validation degraded (OOS Sharpe ${walkForward.outOfSampleSharpe.toFixed(2)}, Net P&L $${walkForward.outOfSampleNetPnl.toFixed(2)}, ${walkForward.outOfSampleTrades} trades).`,
+    );
+  }
+  if (!dsrPassed) {
+    reasons.push(
+      `Deflated Sharpe ${deflatedSharpe.deflatedSharpePct.toFixed(1)}% (n=${deflatedSharpe.sampleTrades} across N=${deflatedSharpe.trialsTested} trials) is below the 70% institutional threshold.`,
+    );
+  }
+  if (pboAudit.available && !pboPassed) {
+    reasons.push(
+      `CSCV PBO ${(pboAudit.pboPct ?? 0).toFixed(1)}% exceeds the 50% backtest overfit ceiling.`,
+    );
+  }
+
+  const severeOverfit =
+    deflatedSharpe.deflatedSharpePct < 45 ||
+    (walkForward.available && !walkForward.passedOutOfSample && walkForward.outOfSampleNetPnl <= 0) ||
+    (pboAudit.available && (pboAudit.pboPct ?? 0) >= 65);
+
+  if (dsrPassed && walkForwardPassed && pboPassed) {
+    return {
+      status: 'LIVE_READY',
+      allowAutoPromote: true,
+      checks: { dsrPassed, walkForwardPassed, pboPassed },
+      reasons: [],
+      summary: `LIVE READY: Walk-Forward OOS Sharpe ${walkForward.outOfSampleSharpe.toFixed(2)} and Deflated Sharpe ${deflatedSharpe.deflatedSharpePct.toFixed(1)}% cleared all overfit gates.`,
+    };
+  }
+
+  const status: LivePromotionReadiness['status'] = severeOverfit ? 'OVERFIT_BLOCKED' : 'CAUTION';
+  return {
+    status,
+    allowAutoPromote: false,
+    checks: { dsrPassed, walkForwardPassed, pboPassed },
+    reasons,
+    summary:
+      status === 'OVERFIT_BLOCKED'
+        ? `OVERFIT BLOCKED: ${reasons.join(' ')}`
+        : `CAUTION: ${reasons.join(' ')}`,
+  };
+}
+
+export function savePromotedLiveStrategyConfig(config: PromotedLiveStrategyConfig): void {
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      window.localStorage.setItem(PROMOTED_STRATEGY_STORAGE_KEY, JSON.stringify(config));
+      window.dispatchEvent(new CustomEvent(PROMOTED_STRATEGY_EVENT, { detail: config }));
+    }
+  } catch (err) {
+    console.warn('Failed to persist promoted live strategy config:', err);
+  }
+}
+
+export function loadPromotedLiveStrategyConfig(): PromotedLiveStrategyConfig | null {
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      const raw = window.localStorage.getItem(PROMOTED_STRATEGY_STORAGE_KEY);
+      if (!raw) return null;
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed.minQualityScore === 'number' && typeof parsed.symbol === 'string') {
+        return parsed as PromotedLiveStrategyConfig;
+      }
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+export function clearPromotedLiveStrategyConfig(): void {
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      window.localStorage.removeItem(PROMOTED_STRATEGY_STORAGE_KEY);
+      window.dispatchEvent(new CustomEvent(PROMOTED_STRATEGY_EVENT, { detail: null }));
+    }
+  } catch {
+    // ignore storage failures
+  }
+}
+
