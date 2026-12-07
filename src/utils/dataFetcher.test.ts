@@ -7,6 +7,7 @@ import {
   generateStableAlertId,
   generateStableScanKey,
   generateCompositeKey,
+  mergeScanBatchResults,
 } from './dataFetcher.ts';
 
 test('normalizeSymbolForYahoo converts dot-notated share classes to hyphens', () => {
@@ -46,4 +47,24 @@ test('generateCompositeKey produces symbol-timestamp-index format', () => {
   assert.equal(generateCompositeKey('AAPL', 1700000000000, 0), 'AAPL-1700000000000-0');
   assert.equal(generateCompositeKey('NVDA', '1d', 3), 'NVDA-1d-3');
 });
+
+test('mergeScanBatchResults preserves prior valid symbols on partial drops and updates fresh ones', () => {
+  const prev = [
+    { symbol: 'WEC', currentPrice: 119.01 },
+    { symbol: 'MRNA', currentPrice: 252.0 },
+    { symbol: 'REMOVED', currentPrice: 50.0 },
+  ];
+  const batch = [
+    { symbol: 'MRNA', currentPrice: 254.42 },
+    { symbol: 'BAX', currentPrice: 31.5 },
+  ];
+  const merged = mergeScanBatchResults(prev, batch, ['WEC', 'MRNA', 'BAX']);
+  const bySym = new Map(merged.map((r) => [r.symbol, r]));
+  assert.equal(merged.length, 3);
+  assert.equal(bySym.get('WEC')?.currentPrice, 119.01, 'Transiently missing WEC should remain from previous scan');
+  assert.equal(bySym.get('MRNA')?.currentPrice, 254.42, 'Fresh MRNA quote should overwrite older quote');
+  assert.equal(bySym.get('BAX')?.currentPrice, 31.5, 'New ticker BAX should be included');
+  assert.equal(bySym.has('REMOVED'), false, 'Ticker no longer in watchlist should be pruned');
+});
+
 

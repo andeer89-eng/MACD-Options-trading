@@ -23,6 +23,7 @@ import {
   Cloud,
   CloudOff,
   ArrowUpDown,
+  Send,
 } from 'lucide-react';
 import {
   MasterPlanSettings,
@@ -94,6 +95,8 @@ import {
   SignalPostmortemReport,
 } from '../utils/signalPostmortemEngine';
 import type { SymbolMl4t1DProfile } from '../utils/ml4tFactorsEngine';
+import { useAlpacaPaper } from '../hooks/useAlpacaPaper';
+import { DiagnosticsOrderModal } from './DiagnosticsOrderModal';
 
 interface TodayViewProps {
   onOpenChart?: (symbol: string) => void;
@@ -171,6 +174,19 @@ export const TodayView: React.FC<TodayViewProps> = ({
     error: marketHealthError,
     refresh: refreshMarketHealth,
   } = useMarketHealth();
+
+  const {
+    overview: alpacaOverview,
+    error: alpacaError,
+    submitOrder: submitAlpacaOrder,
+  } = useAlpacaPaper({ pollMs: 60000, marketHealth });
+  const [orderModalOpen, setOrderModalOpen] = useState<boolean>(false);
+
+  const isAlpacaConnected = Boolean(
+    alpacaOverview?.configured && alpacaOverview?.account && !alpacaOverview?.paperViolation
+  );
+  const alpacaEquity = Number(alpacaOverview?.account?.equity || settings.simCapitalUsd || 0);
+  const alpacaBuyingPower = Number(alpacaOverview?.account?.buying_power || 0);
 
   // Real user watchlist & journal state
   const [savedWatchlist, setSavedWatchlist] = useState<DailyWatchlistItem[]>(loadDailyWatchlist);
@@ -1828,6 +1844,33 @@ export const TodayView: React.FC<TodayViewProps> = ({
                   </div>
                 </div>
 
+                {/* Direct Alpaca Paper Order Trigger */}
+                <div className="flex items-center justify-between gap-2 bg-zinc-950 rounded-lg p-2.5 border border-zinc-800">
+                  <div className="min-w-0 text-[11px] font-mono">
+                    <div className="text-zinc-300 font-semibold truncate">
+                      {isShort ? 'Sell Short' : 'Buy'} {Math.max(1, selectedItem.gate.suggestedQty)} sh @ ${selectedItem.p.toFixed(2)}
+                    </div>
+                    <div className="text-[10px] text-zinc-400 truncate">
+                      {isAlpacaConnected
+                        ? `Alpaca Paper BP $${alpacaBuyingPower.toLocaleString('en-US', { maximumFractionDigits: 0 })}`
+                        : 'Alpaca Paper · Edit & Confirm'}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    data-testid="diagnostics-buy-market-btn"
+                    onClick={() => setOrderModalOpen(true)}
+                    className={`px-3.5 py-2 rounded-lg text-xs font-bold text-white flex items-center gap-1.5 transition shrink-0 shadow-md ${
+                      isShort
+                        ? 'bg-rose-600 hover:bg-rose-500 shadow-rose-600/20'
+                        : 'bg-emerald-600 hover:bg-emerald-500 shadow-emerald-600/20'
+                    }`}
+                  >
+                    <Send className="w-3.5 h-3.5" />
+                    <span>{isShort ? 'Sell at Market' : 'Buy at Market'}</span>
+                  </button>
+                </div>
+
                 {/* Gate Diagnostics & Pre-Trade Discipline Gate */}
                 {(() => {
                   const plannedRiskUsd =
@@ -2273,6 +2316,28 @@ export const TodayView: React.FC<TodayViewProps> = ({
           <span className="font-mono text-zinc-500">Engine Version: {ENGINE_VERSION}</span>
         </div>
       </div>
+
+      {selectedItem && (
+        <DiagnosticsOrderModal
+          isOpen={orderModalOpen}
+          onClose={() => setOrderModalOpen(false)}
+          symbol={selectedItem.s}
+          sector={selectedItem.sec}
+          direction={selectedItem.dir}
+          spotPrice={selectedItem.p}
+          recommendedQty={selectedItem.gate.suggestedQty}
+          levels={selectedItem.levels}
+          gate={selectedItem.gate}
+          setupName={selectedItem.setup}
+          score={selectedItem.score}
+          grade={selectedItem.grade}
+          isAlpacaConnected={isAlpacaConnected}
+          buyingPower={alpacaBuyingPower}
+          accountEquity={alpacaEquity}
+          alpacaStatusNote={alpacaOverview?.error || alpacaError}
+          submitOrder={submitAlpacaOrder}
+        />
+      )}
     </div>
   );
 };

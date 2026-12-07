@@ -114,3 +114,41 @@ export function generateStableScanKey(symbol: string, index?: number, extra?: st
   return typeof index === 'number' ? `scan-row-${sym}${extraPart}-${index}` : `scan-row-${sym}${extraPart}`;
 }
 
+/**
+ * Merges a new `/api/scan` batch into existing scan results without wiping out
+ * active symbols that temporarily dropped due to upstream rate limits or timeouts.
+ * If `allowedSymbols` is provided, symbols outside that active watchlist are pruned.
+ */
+export function mergeScanBatchResults<T extends { symbol?: string }>(
+  prevResults: T[],
+  batchRows: T[],
+  allowedSymbols?: string[]
+): T[] {
+  const allowedSet =
+    Array.isArray(allowedSymbols) && allowedSymbols.length > 0
+      ? new Set(allowedSymbols.map((s) => normalizeSymbolForDisplay(String(s || ''))).filter(Boolean))
+      : null;
+
+  const bySymbol = new Map<string, T>();
+
+  if (Array.isArray(prevResults)) {
+    for (const row of prevResults) {
+      const sym = normalizeSymbolForDisplay(String(row?.symbol || ''));
+      if (!sym) continue;
+      if (allowedSet && !allowedSet.has(sym)) continue;
+      bySymbol.set(sym, row);
+    }
+  }
+
+  if (Array.isArray(batchRows)) {
+    for (const row of batchRows) {
+      const sym = normalizeSymbolForDisplay(String(row?.symbol || ''));
+      if (!sym) continue;
+      if (allowedSet && !allowedSet.has(sym)) continue;
+      bySymbol.set(sym, row);
+    }
+  }
+
+  return Array.from(bySymbol.values());
+}
+

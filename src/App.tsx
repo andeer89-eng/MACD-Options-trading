@@ -51,7 +51,7 @@ import {
 } from './utils/telegramAlerts';
 import { DivergenceSetup } from './utils/trullasStrategy';
 import { SP500_UNIVERSE } from './data/sp500Universe';
-import { deduplicateSymbols, generateStableAlertId } from './utils/dataFetcher';
+import { deduplicateSymbols, generateStableAlertId, mergeScanBatchResults } from './utils/dataFetcher';
 import { fetchJsonSafe } from './utils/safeFetchJson';
 import { useMarketStream } from './hooks/useMarketStream';
 
@@ -341,7 +341,7 @@ export default function App() {
           }
         }
         if (batchRows.length > 0) {
-          setResults(Array.from(mergedBySymbol.values()));
+          setResults((prev) => mergeScanBatchResults(prev, batchRows, uniqueTickers));
           setLastScanTime(new Date());
         }
       }
@@ -350,7 +350,7 @@ export default function App() {
 
       collectedResults.push(...mergedBySymbol.values());
       if (collectedResults.length > 0) {
-        setResults(collectedResults);
+        setResults((prev) => mergeScanBatchResults(prev, collectedResults, uniqueTickers));
         setLastScanTime(new Date());
 
         let newFound = false;

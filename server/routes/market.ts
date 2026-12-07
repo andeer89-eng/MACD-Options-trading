@@ -23,6 +23,7 @@ import {
   evaluateTosScans,
   computeRelativePerformanceVsBenchmark,
 } from '../../src/utils/tosScansEngine.ts';
+import { getSettledDailyCandles } from '../../src/utils/closedBarGuard.ts';
 import {
   TickerOptionsSummary,
   calculateHistoricalVol30dPct,
@@ -815,7 +816,9 @@ export function createMarketRouter(marketData: MarketDataService): Router {
     }
   });
 
-  // API 3: Multi-ticker scan with parallel chunking and caching
+  const scanFallbackCache = new Map<string, { timestamp: number; candles: Candle[] }>();
+
+  // API 3: Multi-ticker scan with parallel chunking, retry on transient failure, and caching
   router.post('/api/scan', async (req: Request, res: Response) => {
     const scanStart = Date.now();
     marketData.incrementApiRequests();
@@ -825,7 +828,8 @@ export function createMarketRouter(marketData: MarketDataService): Router {
     const tickerList = deduplicateSymbols(rawTickerList);
 
     const results: any[] = [];
-    const CHUNK_SIZE = 30;
+    const CHUNK_SIZE = 15;
+    const STALE_FALLBACK_MAX_AGE_MS = 15 * 60_000;
     const now = Date.now();
 
     const scanRange =
@@ -848,10 +852,20 @@ export function createMarketRouter(marketData: MarketDataService): Router {
         spyBenchmarkCandles = await marketData.fetchYahooData('SPY', timeframe, scanRange, 20);
         if (spyBenchmarkCandles.length >= 20) {
           marketData.candleCache.set(spyCacheKey, { timestamp: now, candles: spyBenchmarkCandles });
+          scanFallbackCache.set(spyCacheKey, { timestamp: now, candles: spyBenchmarkCandles });
+        } else {
+          const fallbackSpy = scanFallbackCache.get(spyCacheKey);
+          if (fallbackSpy && now - fallbackSpy.timestamp <= STALE_FALLBACK_MAX_AGE_MS) {
+            spyBenchmarkCandles = fallbackSpy.candles;
+          }
         }
       }
     } catch {
-      spyBenchmarkCandles = [];
+      const spyFallback = scanFallbackCache.get(`SPY_${timeframe}_${scanRange}`);
+      spyBenchmarkCandles =
+        spyFallback && now - spyFallback.timestamp <= STALE_FALLBACK_MAX_AGE_MS
+          ? spyFallback.candles
+          : [];
     }
 
     for (let i = 0; i < tickerList.length; i += CHUNK_SIZE) {
@@ -860,7 +874,8 @@ export function createMarketRouter(marketData: MarketDataService): Router {
         chunk.map(async (sym) => {
           try {
             const cacheKey = `${sym}_${timeframe}_${scanRange}`;
-            let candles: Candle[];
+            let candles: Candle[] = [];
+            let staleFallback = false;
             const cached = marketData.candleCache.get(cacheKey);
 
             if (cached && now - cached.timestamp < 120000) {
@@ -869,24 +884,52 @@ export function createMarketRouter(marketData: MarketDataService): Router {
             } else {
               marketData.recordCacheMiss();
               candles = await marketData.fetchYahooData(sym, timeframe, scanRange, 20);
+              if (candles.length < 20) {
+                await new Promise((r) => setTimeout(r, 220 + Math.floor(Math.random() * 180)));
+                candles = await marketData.fetchYahooData(sym, timeframe, scanRange, 20);
+              }
               if (candles.length >= 20) {
                 marketData.candleCache.set(cacheKey, { timestamp: now, candles });
+                scanFallbackCache.set(cacheKey, { timestamp: now, candles });
+                if (scanFallbackCache.size > 700) {
+                  const oldestKey = scanFallbackCache.keys().next().value;
+                  if (oldestKey) scanFallbackCache.delete(oldestKey);
+                }
+              } else {
+                const fallbackEntry = scanFallbackCache.get(cacheKey);
+                if (fallbackEntry && now - fallbackEntry.timestamp <= STALE_FALLBACK_MAX_AGE_MS) {
+                  candles = fallbackEntry.candles;
+                  staleFallback = true;
+                }
               }
             }
 
             if (candles.length >= 20) {
-              const indicators = calculateIndicators(candles);
+              const lastCandle = candles[candles.length - 1];
+              const prevCandle = candles[candles.length - 2] || lastCandle;
+              const { candles: structuralCandles } = getSettledDailyCandles(
+                candles,
+                timeframe,
+                now,
+                20
+              );
+              const { candles: structuralSpyCandles } = getSettledDailyCandles(
+                spyBenchmarkCandles,
+                timeframe,
+                now,
+                20
+              );
+              const indicators = calculateIndicators(structuralCandles);
               const setups = filterActiveDivergences(
                 detectDivergences(sym, timeframe, indicators),
-                candles
+                candles,
+                { spotPrice: lastCandle.close }
               );
               const tosScans = evaluateTosScans(sym, candles);
               const relPerf =
                 sym === 'SPY'
                   ? null
-                  : computeRelativePerformanceVsBenchmark(candles, spyBenchmarkCandles, 30);
-              const lastCandle = candles[candles.length - 1];
-              const prevCandle = candles[candles.length - 2] || lastCandle;
+                  : computeRelativePerformanceVsBenchmark(structuralCandles, structuralSpyCandles, 30);
               const changePercent = Number(
                 (((lastCandle.close - prevCandle.close) / prevCandle.close) * 100).toFixed(2)
               );
@@ -910,6 +953,7 @@ export function createMarketRouter(marketData: MarketDataService): Router {
                 atr: volMetrics.atr,
                 atrPercent: volMetrics.atrPercent,
                 isStagnant: volMetrics.isStagnant,
+                staleFallback,
                 setups,
                 hasTripleDivergence: setups.some((s) => s.type.includes('TRIPLE')),
                 hasDoubleDivergence: setups.some((s) => s.type.includes('DOUBLE')),

@@ -306,4 +306,70 @@ test('evaluateDirectionalLeader ignores stopped-out bearish and completed histor
   assert.equal(shortLeader, null, 'Stopped-out bearish setup must not qualify DLTR for short watchlist');
 });
 
+test('evaluateDirectionalLeader & evaluateTosScans remain stable on live forming 1d bar with partial volume', async () => {
+  const { evaluateTosScans } = await import('./tosScansEngine');
+  const baseCandles = buildUptrendCandles(110, 100);
+  const now = Date.now();
+  const dayMs = 86_400_000;
+  const liveSettled = baseCandles.map((c, idx) => {
+    const ts = now - (baseCandles.length - idx) * dayMs - 3 * 3_600_000;
+    return { ...c, timestamp: ts, dateStr: new Date(ts).toISOString().slice(0, 10) };
+  });
+  const prev = liveSettled[liveSettled.length - 1];
+  const formingTs = now - 2 * 3_600_000;
+
+  const formingDownTick: Candle = {
+    timestamp: formingTs,
+    dateStr: new Date(formingTs).toISOString().slice(0, 10),
+    open: prev.close,
+    high: prev.close * 1.002,
+    low: prev.close * 0.994,
+    close: Number((prev.close * 0.996).toFixed(2)),
+    volume: 1_200_000, // 0.24x partial session volume vs 5M avg
+  };
+  const formingUpTick: Candle = {
+    ...formingDownTick,
+    close: Number((prev.close * 1.005).toFixed(2)),
+    volume: 2_100_000,
+  };
+
+  const seriesA = [...liveSettled, formingDownTick];
+  const seriesB = [...liveSettled, formingUpTick];
+  const tosA = evaluateTosScans('WEC', seriesA);
+  const tosB = evaluateTosScans('WEC', seriesB);
+  assert.deepEqual(tosA.matchedIds, tosB.matchedIds, 'Daily TOS scans must not flicker on forming-bar ticks');
+
+  const leaderA = evaluateDirectionalLeader(
+    {
+      symbol: 'WEC',
+      sector: 'Utilities',
+      currentPrice: formingDownTick.close,
+      atr: 2.5,
+      atrPercent: 2.1,
+      relPerfVsSpyPct: 14.2,
+      setups: [],
+      tosScans: tosA,
+      candles: seriesA,
+    },
+    'long'
+  );
+  const leaderB = evaluateDirectionalLeader(
+    {
+      symbol: 'WEC',
+      sector: 'Utilities',
+      currentPrice: formingUpTick.close,
+      atr: 2.5,
+      atrPercent: 2.1,
+      relPerfVsSpyPct: 14.2,
+      setups: [],
+      tosScans: tosB,
+      candles: seriesB,
+    },
+    'long'
+  );
+
+  assert.ok(leaderA && leaderB);
+  assert.equal(leaderA.score, leaderB.score);
+});
+
 

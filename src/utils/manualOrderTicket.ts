@@ -50,11 +50,43 @@ export function parseManualOccContract(symbol: string): {
   };
 }
 
+export function generateOrderNonce(): string {
+  return `${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+}
+
+/**
+ * Determines whether the client should rotate `nonce` (generating a fresh `client_order_id`)
+ * after an order submission attempt.
+ * - Always rotates on success (`ok: true`) so the next click is a brand-new order.
+ * - Rotates on definitive 4xx rejections (400/401/403/404/409/422/423) and intent state conflicts,
+ *   because a `REJECTED` client_order_id is terminal on the execution ledger (`REJECTED -> CREATED` is forbidden).
+ * - Keeps the same `nonce` ONLY for ambiguous 5xx/network failures (`status === 0 || status >= 500`)
+ *   so safe idempotent replay works against uncertain broker outcomes.
+ */
+export function shouldRotateNonceAfterOrderAttempt(result: {
+  ok?: boolean;
+  status?: number;
+  code?: string;
+  error?: string;
+}): boolean {
+  if (result.ok) return true;
+  if (result.code === 'ORDER_INTENT_STATE_CONFLICT') return true;
+  const err = String(result.error || '');
+  if (/invalid order intent transition|rejected|validation|insufficient|forbidden|blocked|not armed/i.test(err)) {
+    return true;
+  }
+  const status = typeof result.status === 'number' ? result.status : 0;
+  if (status >= 400 && status < 500) {
+    return true;
+  }
+  return false;
+}
+
 export function buildManualClientOrderId(symbol: string, side: 'buy' | 'sell', nonce?: string): string {
   const cleanSym = symbol.trim().toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 18) || 'ORD';
   const rawSuffix = nonce
     ? nonce.replace(/[^A-Za-z0-9_-]/g, '')
-    : `${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+    : generateOrderNonce();
   const raw = `manual_${side}_${cleanSym}_${rawSuffix}`;
   return raw.slice(0, 48);
 }

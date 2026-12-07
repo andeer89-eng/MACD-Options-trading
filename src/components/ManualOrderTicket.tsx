@@ -19,6 +19,8 @@ import {
   type AlpacaOrderInput,
 } from '../hooks/useAlpacaPaper';
 import {
+  generateOrderNonce,
+  shouldRotateNonceAfterOrderAttempt,
   validateManualOrderTicket,
   type ManualOrderAssetType,
   type ManualOrderTimeInForce,
@@ -35,7 +37,7 @@ interface ManualOrderTicketProps {
   submitOrder: (
     payload: AlpacaOrderInput,
     executionPurpose?: 'MANUAL' | 'BOT',
-  ) => Promise<{ ok: boolean; order?: any; error?: string }>;
+  ) => Promise<{ ok: boolean; order?: any; error?: string; status?: number; code?: string }>;
   defaultSymbol?: string;
 }
 
@@ -69,10 +71,17 @@ export const ManualOrderTicket: React.FC<ManualOrderTicketProps> = ({
   const [chainError, setChainError] = useState<string | null>(null);
   const [contracts, setContracts] = useState<AlpacaOptionContractDTO[]>([]);
   const [snapshotsBySymbol, setSnapshotsBySymbol] = useState<Record<string, AlpacaOptionSnapshotDTO>>({});
-  const [nonce, setNonce] = useState<string>(() => Date.now().toString(36));
+  const [nonce, setNonce] = useState<string>(() => generateOrderNonce());
 
   const [submitting, setSubmitting] = useState(false);
   const [submitResult, setSubmitResult] = useState<{ ok: boolean; message: string } | null>(null);
+
+  const rotateNonceIfNeededForEdit = () => {
+    if (submitResult && !submitResult.ok) {
+      setNonce(generateOrderNonce());
+      setSubmitResult(null);
+    }
+  };
 
   const activeSymbol = assetType === 'STOCK' ? stockSymbol : optionSymbol;
 
@@ -147,6 +156,7 @@ export const ManualOrderTicket: React.FC<ManualOrderTicketProps> = ({
     setAssetType('OPTION');
     setOptionSymbol(contract.symbol);
     setTimeInForce('day');
+    setNonce(generateOrderNonce());
     setSubmitResult(null);
 
     const mid = snap?.bidPrice !== null && snap?.bidPrice !== undefined && snap?.askPrice !== null && snap?.askPrice !== undefined
@@ -177,11 +187,20 @@ export const ManualOrderTicket: React.FC<ManualOrderTicketProps> = ({
           ok: true,
           message: `Order submitted: ${validation.payload.side.toUpperCase()} ${validation.payload.qty} ${validation.payload.symbol} (${String(res.order?.status || 'accepted')}${res.order?.id ? `, ID ${String(res.order.id).slice(0, 8)}` : ''}).`,
         });
-        setNonce(`${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`);
+        setNonce(generateOrderNonce());
       } else {
+        const shouldRotate = shouldRotateNonceAfterOrderAttempt(res);
+        if (shouldRotate) {
+          setNonce(generateOrderNonce());
+        }
+        const friendlyError =
+          res.code === 'ORDER_INTENT_STATE_CONFLICT' ||
+          /invalid order intent transition/i.test(res.error || '')
+            ? 'Previous order attempt reached a terminal state; a fresh order ID has been generated—please submit again.'
+            : res.error || 'Alpaca Paper rejected the order.';
         setSubmitResult({
           ok: false,
-          message: res.error || 'Alpaca Paper rejected the order.',
+          message: friendlyError,
         });
       }
     } catch (err) {
@@ -266,7 +285,10 @@ export const ManualOrderTicket: React.FC<ManualOrderTicketProps> = ({
                 <button
                   type="button"
                   data-testid="ticket-side-buy"
-                  onClick={() => setSide('buy')}
+                  onClick={() => {
+                    setSide('buy');
+                    rotateNonceIfNeededForEdit();
+                  }}
                   className={`py-1.5 rounded text-xs font-bold flex items-center justify-center gap-1 transition ${
                     side === 'buy'
                       ? 'bg-emerald-600 text-white'
@@ -279,7 +301,10 @@ export const ManualOrderTicket: React.FC<ManualOrderTicketProps> = ({
                 <button
                   type="button"
                   data-testid="ticket-side-sell"
-                  onClick={() => setSide('sell')}
+                  onClick={() => {
+                    setSide('sell');
+                    rotateNonceIfNeededForEdit();
+                  }}
                   className={`py-1.5 rounded text-xs font-bold flex items-center justify-center gap-1 transition ${
                     side === 'sell'
                       ? 'bg-rose-600 text-white'
@@ -304,6 +329,7 @@ export const ManualOrderTicket: React.FC<ManualOrderTicketProps> = ({
                   const val = e.target.value.toUpperCase();
                   if (assetType === 'STOCK') setStockSymbol(val);
                   else setOptionSymbol(val);
+                  rotateNonceIfNeededForEdit();
                   setSubmitResult(null);
                 }}
                 placeholder={assetType === 'STOCK' ? 'SPY, AAPL, NVDA...' : 'SPY261218C00600000'}
@@ -321,7 +347,10 @@ export const ManualOrderTicket: React.FC<ManualOrderTicketProps> = ({
                 min={assetType === 'OPTION' ? 1 : 0.01}
                 step={assetType === 'OPTION' ? 1 : 'any'}
                 value={qty}
-                onChange={(e) => setQty(e.target.value)}
+                onChange={(e) => {
+                  setQty(e.target.value);
+                  rotateNonceIfNeededForEdit();
+                }}
                 className="w-full bg-zinc-950 border border-zinc-800 rounded-lg px-3 py-2 text-xs text-white font-mono focus:outline-none focus:border-sky-500"
               />
             </div>
@@ -331,7 +360,10 @@ export const ManualOrderTicket: React.FC<ManualOrderTicketProps> = ({
               <select
                 data-testid="ticket-order-type"
                 value={orderType}
-                onChange={(e) => setOrderType(e.target.value as ManualOrderType)}
+                onChange={(e) => {
+                  setOrderType(e.target.value as ManualOrderType);
+                  rotateNonceIfNeededForEdit();
+                }}
                 className="w-full bg-zinc-950 border border-zinc-800 rounded-lg px-2.5 py-2 text-xs text-white font-mono focus:outline-none focus:border-sky-500"
               >
                 <option value="limit">LIMIT</option>
@@ -355,7 +387,10 @@ export const ManualOrderTicket: React.FC<ManualOrderTicketProps> = ({
                   min="0.01"
                   step="0.01"
                   value={limitPrice}
-                  onChange={(e) => setLimitPrice(e.target.value)}
+                  onChange={(e) => {
+                    setLimitPrice(e.target.value);
+                    rotateNonceIfNeededForEdit();
+                  }}
                   placeholder="0.00"
                   className="w-full bg-zinc-950 border border-zinc-800 rounded-lg px-3 py-2 text-xs text-white font-mono focus:outline-none focus:border-sky-500"
                 />
@@ -373,7 +408,10 @@ export const ManualOrderTicket: React.FC<ManualOrderTicketProps> = ({
                   min="0.01"
                   step="0.01"
                   value={stopPrice}
-                  onChange={(e) => setStopPrice(e.target.value)}
+                  onChange={(e) => {
+                    setStopPrice(e.target.value);
+                    rotateNonceIfNeededForEdit();
+                  }}
                   placeholder="0.00"
                   className="w-full bg-zinc-950 border border-zinc-800 rounded-lg px-3 py-2 text-xs text-white font-mono focus:outline-none focus:border-sky-500"
                 />
@@ -385,7 +423,10 @@ export const ManualOrderTicket: React.FC<ManualOrderTicketProps> = ({
               <select
                 value={assetType === 'OPTION' ? 'day' : timeInForce}
                 disabled={assetType === 'OPTION'}
-                onChange={(e) => setTimeInForce(e.target.value as ManualOrderTimeInForce)}
+                onChange={(e) => {
+                  setTimeInForce(e.target.value as ManualOrderTimeInForce);
+                  rotateNonceIfNeededForEdit();
+                }}
                 className="w-full bg-zinc-950 border border-zinc-800 rounded-lg px-2.5 py-2 text-xs text-white font-mono disabled:opacity-60"
               >
                 <option value="day">DAY</option>
@@ -400,7 +441,10 @@ export const ManualOrderTicket: React.FC<ManualOrderTicketProps> = ({
                   <button
                     key={sym}
                     type="button"
-                    onClick={() => setStockSymbol(sym)}
+                    onClick={() => {
+                      setStockSymbol(sym);
+                      rotateNonceIfNeededForEdit();
+                    }}
                     className={`px-2 py-1 rounded text-[11px] font-mono border transition ${
                       stockSymbol === sym
                         ? 'bg-emerald-600/20 text-emerald-300 border-emerald-500/40'

@@ -78,3 +78,50 @@ export function dropFormingBar(
   while (end > 0 && !isBarSettled(candles[end - 1], timeframe, nowMs)) end--;
   return end === candles.length ? candles : candles.slice(0, end);
 }
+
+/**
+ * Infers whether a candle series has daily-or-slower spacing (>= 18h median interval)
+ * so intraday series (1m..4h) are never mistaken for unclosed 1d bars.
+ */
+export function isDailyCandleSeries(candles: Candle[]): boolean {
+  if (!Array.isArray(candles) || candles.length < 4) return false;
+  const diffs: number[] = [];
+  const start = Math.max(1, candles.length - 10);
+  for (let i = start; i < candles.length; i++) {
+    const prevTs = candles[i - 1]?.timestamp;
+    const curTs = candles[i]?.timestamp;
+    if (Number.isFinite(prevTs) && Number.isFinite(curTs) && curTs > prevTs) {
+      diffs.push(curTs - prevTs);
+    }
+  }
+  if (diffs.length === 0) return false;
+  diffs.sort((a, b) => a - b);
+  const medianDelta = diffs[Math.floor(diffs.length / 2)];
+  return medianDelta >= 18 * 3_600_000;
+}
+
+/**
+ * For daily (`1d`) candle feeds during an open market session, trims the trailing
+ * forming bar so structural indicators and volume-normalized scans don't whipsaw
+ * on partial-day volume or unclosed tick noise. Intraday feeds and historical
+ * settled bars are returned untouched.
+ */
+export function getSettledDailyCandles(
+  candles: Candle[],
+  timeframe?: string,
+  nowMs: number = Date.now(),
+  minRequiredBars: number = 20,
+): { candles: Candle[]; droppedFormingBar: boolean } {
+  if (!Array.isArray(candles) || candles.length === 0) {
+    return { candles: candles ?? [], droppedFormingBar: false };
+  }
+  const treatAsDaily = timeframe ? timeframe === '1d' : isDailyCandleSeries(candles);
+  if (!treatAsDaily) {
+    return { candles, droppedFormingBar: false };
+  }
+  const settled = dropFormingBar(candles, '1d', nowMs);
+  if (settled.length < candles.length && settled.length >= minRequiredBars) {
+    return { candles: settled, droppedFormingBar: true };
+  }
+  return { candles, droppedFormingBar: false };
+}

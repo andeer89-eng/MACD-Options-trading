@@ -17,6 +17,7 @@
  */
 
 import { Candle, DivergenceSetup, calculateATR, calculateEMA, calculateIndicators } from './trullasStrategy';
+import { getSettledDailyCandles } from './closedBarGuard';
 
 export type TosScanId =
   | 'TTM_SQUEEZE'
@@ -352,7 +353,7 @@ export function calculateDMI(
  */
 export function evaluateTosScans(symbol: string, rawCandles: Candle[]): TosScanReport {
   const sym = symbol.toUpperCase().trim();
-  const candles = Array.isArray(rawCandles)
+  const filteredCandles = Array.isArray(rawCandles)
     ? rawCandles.filter(
         (c) =>
           c &&
@@ -362,6 +363,7 @@ export function evaluateTosScans(symbol: string, rawCandles: Candle[]): TosScanR
           c.close > 0
       )
     : [];
+  const { candles } = getSettledDailyCandles(filteredCandles, undefined, Date.now(), 20);
 
   const emptySnapshot: TosScanSnapshotMetrics = {
     squeezeOn: false,

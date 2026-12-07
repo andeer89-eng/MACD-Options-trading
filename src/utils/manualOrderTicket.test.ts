@@ -1,6 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { buildManualClientOrderId, parseManualOccContract, validateManualOrderTicket } from './manualOrderTicket.ts';
+import {
+  buildManualClientOrderId,
+  generateOrderNonce,
+  parseManualOccContract,
+  shouldRotateNonceAfterOrderAttempt,
+  validateManualOrderTicket,
+} from './manualOrderTicket.ts';
 
 test('manual stock buy limit order validates notional, equity risk %, and client_order_id charset', () => {
   const res = validateManualOrderTicket({
@@ -107,3 +113,25 @@ test('manual order rejects GTC on options and missing limit/stop prices', () => 
   });
   assert.equal(missingLimit.ok, false);
 });
+
+test('shouldRotateNonceAfterOrderAttempt rotates on rejections and 409 conflicts, keeps nonce only on 5xx/network unknown', () => {
+  assert.equal(shouldRotateNonceAfterOrderAttempt({ ok: true, status: 200 }), true);
+  assert.equal(
+    shouldRotateNonceAfterOrderAttempt({
+      ok: false,
+      status: 409,
+      code: 'ORDER_INTENT_STATE_CONFLICT',
+      error: 'Invalid order intent transition REJECTED -> CREATED.',
+    }),
+    true
+  );
+  assert.equal(shouldRotateNonceAfterOrderAttempt({ ok: false, status: 422, error: 'insufficient buying power' }), true);
+  assert.equal(shouldRotateNonceAfterOrderAttempt({ ok: false, status: 403, error: 'Short sales disabled' }), true);
+  assert.equal(shouldRotateNonceAfterOrderAttempt({ ok: false, status: 503, error: 'Ledger unavailable' }), false);
+  assert.equal(shouldRotateNonceAfterOrderAttempt({ ok: false, status: 0, error: 'Network timeout' }), false);
+
+  const n1 = generateOrderNonce();
+  const n2 = generateOrderNonce();
+  assert.ok(n1.length >= 6 && n2.length >= 6);
+});
+

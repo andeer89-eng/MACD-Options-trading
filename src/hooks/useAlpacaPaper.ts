@@ -357,7 +357,10 @@ export function useAlpacaPaper(options: { pollMs?: number; marketHealth?: Market
   }, [overview?.configured, pollMs, refresh]);
 
   const submitOrder = useCallback(
-    async (payload: AlpacaOrderInput, executionPurpose: 'MANUAL' | 'BOT' = 'MANUAL'): Promise<{ ok: boolean; order?: any; error?: string }> => {
+    async (
+      payload: AlpacaOrderInput,
+      executionPurpose: 'MANUAL' | 'BOT' = 'MANUAL'
+    ): Promise<{ ok: boolean; order?: any; error?: string; status?: number; code?: string }> => {
       const { entryMarketContext, ...brokerPayload } = payload;
       const configDigest = computeConfigDigest(loadSettings());
       let authHeaders: Record<string, string>;
@@ -366,11 +369,12 @@ export function useAlpacaPaper(options: { pollMs?: number; marketHealth?: Market
       } catch (error) {
         return {
           ok: false,
+          status: 401,
           error: error instanceof Error ? error.message : 'Alpaca authentication failed.',
         };
       }
       const orderEndpoint = executionPurpose === 'BOT' ? '/api/alpaca/bot/orders' : '/api/alpaca/orders';
-      const resp = await fetchJsonSafe<{ order?: any; error?: string }>(orderEndpoint, {
+      const resp = await fetchJsonSafe<{ order?: any; error?: string; code?: string }>(orderEndpoint, {
         method: 'POST',
         headers: { ...authHeaders, 'Content-Type': 'application/json' },
         body: JSON.stringify(brokerPayload),
@@ -378,6 +382,7 @@ export function useAlpacaPaper(options: { pollMs?: number; marketHealth?: Market
       });
       if (!resp.ok) {
         const errMsg = resp.error || `Alpaca order rejected (HTTP ${resp.status})`;
+        const errCode = typeof resp.data?.code === 'string' ? resp.data.code : undefined;
         recordAuditEventToLedger({
           eventType: 'ALPACA_ORDER_REJECTED',
           symbol: brokerPayload.symbol,
@@ -387,10 +392,12 @@ export function useAlpacaPaper(options: { pollMs?: number; marketHealth?: Market
             side: brokerPayload.side,
             qty: brokerPayload.qty,
             type: brokerPayload.type || 'market',
+            status: resp.status,
+            code: errCode ?? null,
             error: errMsg,
           },
         });
-        return { ok: false, error: errMsg };
+        return { ok: false, error: errMsg, status: resp.status, code: errCode };
       }
       const orderId = String(resp.data?.order?.id || '');
       const clientOrderId = brokerPayload.client_order_id || resp.data?.order?.client_order_id;
@@ -428,7 +435,7 @@ export function useAlpacaPaper(options: { pollMs?: number; marketHealth?: Market
         },
       });
       await refresh();
-      return { ok: true, order: resp.data?.order };
+      return { ok: true, order: resp.data?.order, status: resp.status };
     },
     [refresh]
   );

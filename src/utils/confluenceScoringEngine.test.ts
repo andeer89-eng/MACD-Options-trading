@@ -146,4 +146,82 @@ test('evaluateCandidate360Confluence allows elite Stage 2 + TOS + Divergence lea
   assert.ok(res.angles.signalWeighting.metrics['ML4T 1D Quant'] !== undefined);
 });
 
+test('evaluateCandidate360Confluence avoids sudden binary cliffs on small bar perturbations', () => {
+  const baseCandles = buildFixtureCandles(120, 75);
+  const perturbedCandles = baseCandles.map((c, idx) =>
+    idx === baseCandles.length - 1
+      ? { ...c, close: Number((c.close * 0.996).toFixed(2)), low: Number((c.low * 0.995).toFixed(2)) }
+      : c
+  );
+
+  const a = evaluateCandidate360Confluence('MSFT', baseCandles, 'BULLISH', {
+    relPerfVsSpyPct: 5.1,
+    relVolStDev: 1.51,
+  });
+  const b = evaluateCandidate360Confluence('MSFT', perturbedCandles, 'BULLISH', {
+    relPerfVsSpyPct: 4.9,
+    relVolStDev: 1.49,
+  });
+
+  assert.ok(a && b);
+  assert.ok(
+    Math.abs(a.overallScore - b.overallScore) <= 2,
+    `Small threshold crossing should shift overallScore by <= 2 pts, got ${a.overallScore} vs ${b.overallScore}`
+  );
+});
+
+test('evaluateCandidate360Confluence stabilizes 1d scores against unclosed forming-bar partial volume & tick noise', () => {
+  const settledCandles = buildFixtureCandles(70, 140);
+  const now = Date.now();
+  // Shift series so last settled bar is yesterday, and append an open forming bar 2h into today's session
+  const dayMs = 86_400_000;
+  const liveSettled = settledCandles.map((c, idx) => {
+    const ts = now - (settledCandles.length - idx) * dayMs - 3 * 3_600_000;
+    return { ...c, timestamp: ts, dateStr: new Date(ts).toISOString().slice(0, 10) };
+  });
+  const lastSettled = liveSettled[liveSettled.length - 1];
+  const openSessionTs = now - 2 * 3_600_000; // < 6.5h -> actively forming 1d bar
+
+  const tick1: Candle = {
+    timestamp: openSessionTs,
+    dateStr: new Date(openSessionTs).toISOString().slice(0, 10),
+    open: lastSettled.close,
+    high: lastSettled.close * 1.003,
+    low: lastSettled.close * 0.996,
+    close: Number((lastSettled.close * 0.997).toFixed(2)),
+    volume: 350_000, // 0.23x partial-day volume
+  };
+  const tick2: Candle = {
+    ...tick1,
+    close: Number((lastSettled.close * 1.004).toFixed(2)),
+    volume: 650_000,
+  };
+
+  const r1 = evaluateCandidate360Confluence('WEC', [...liveSettled, tick1], 'BULLISH', {
+    relPerfVsSpyPct: 12.0,
+  });
+  const r2 = evaluateCandidate360Confluence('WEC', [...liveSettled, tick2], 'BULLISH', {
+    relPerfVsSpyPct: 12.0,
+  });
+
+  assert.ok(r1 && r2);
+  assert.equal(r1.overallScore, r2.overallScore, 'Open forming 1d bar ticks must not whipsaw daily score');
+});
+
+test('evaluateCandidate360Confluence applies Bayesian shrinkage on n=1 empirical history', () => {
+  const candles = buildFixtureCandles(65, 110);
+  const n1 = evaluateCandidate360Confluence('AAPL', candles, 'BULLISH', {
+    recordedStats: { wins: 1, total: 1 },
+  });
+  const n10 = evaluateCandidate360Confluence('AAPL', candles, 'BULLISH', {
+    recordedStats: { wins: 10, total: 10 },
+  });
+
+  assert.ok(n1 && n10);
+  assert.ok(
+    n10.angles.signalWeighting.score > n1.angles.signalWeighting.score,
+    `n=10 proven 100% history (${n10.angles.signalWeighting.score}) must outscore n=1 (${n1.angles.signalWeighting.score})`
+  );
+});
+
 
