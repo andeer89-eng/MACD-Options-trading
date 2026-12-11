@@ -4,7 +4,9 @@ import {
   buildMeterBlocks,
   compactQmxOverlayLabel,
   createPillCollisionPlacer,
+  filterSignalItemsByDensity,
   formatOverlayPrice,
+  getAllPaneBounds,
   getPrimaryPaneBounds,
   resolveFibPriceLineLabel,
   resolveSetupPriceLineLabels,
@@ -145,15 +147,158 @@ describe('chartOverlayPrimitives', () => {
     assert.ok(edgePill.leftX + 80 <= 600);
   });
 
-  it('getPrimaryPaneBounds excludes right price scale via paneSize(0) when available', () => {
+  it('sharedFrame coordinates pill collision across multiple layers and resets on new frameKey', () => {
+    const sharedChart = { id: 'mock-chart' };
+    const layerA = createPillCollisionPlacer({
+      plotWidth: 800,
+      paneHeight: 500,
+      sharedFrame: { keyObject: sharedChart, frameKey: 1 },
+      reservedRects: [{ leftX: 8, topY: 8, width: 240, height: 86 }],
+    });
+
+    // Attempting to place directly inside legend reserved zone must fail or nudge out
+    const legendCollide = layerA.tryPlace({
+      x: 20,
+      y: 30,
+      width: 90,
+      height: 18,
+      align: 'left',
+      nudgeOffsets: [0],
+    });
+    assert.equal(legendCollide, null, 'reserved top-left legend zone must reject overlapping pills');
+
+    // Place a pill in layer A at (400, 200)
+    const p1 = layerA.tryPlace({
+      x: 400,
+      y: 200,
+      width: 100,
+      height: 20,
+      align: 'center',
+      nudgeOffsets: [0, -26, 26],
+    });
+    assert.ok(p1);
+    assert.equal(p1.centerY, 200);
+
+    // Layer B with same chart & same frameKey=1 sees layer A's pill and nudges away
+    const layerB = createPillCollisionPlacer({
+      plotWidth: 800,
+      paneHeight: 500,
+      sharedFrame: { keyObject: sharedChart, frameKey: 1 },
+    });
+    const p2 = layerB.tryPlace({
+      x: 400,
+      y: 200,
+      width: 100,
+      height: 20,
+      align: 'center',
+      nudgeOffsets: [0, -26, 26],
+    });
+    assert.ok(p2);
+    assert.equal(p2.centerY, 174);
+
+    // Layer C on frameKey=2 starts fresh and can reclaim (400, 200)
+    const layerNextFrame = createPillCollisionPlacer({
+      plotWidth: 800,
+      paneHeight: 500,
+      sharedFrame: { keyObject: sharedChart, frameKey: 2 },
+    });
+    const p3 = layerNextFrame.tryPlace({
+      x: 400,
+      y: 200,
+      width: 100,
+      height: 20,
+      align: 'center',
+      nudgeOffsets: [0, -26, 26],
+    });
+    assert.ok(p3);
+    assert.equal(p3.centerY, 200);
+  });
+
+  it('200-pill randomized stress test produces zero pairwise overlap across placed rects', () => {
+    const placer = createPillCollisionPlacer({
+      plotWidth: 960,
+      paneHeight: 520,
+      topMargin: 12,
+      bottomMargin: 8,
+      padding: 4,
+      reservedRects: [{ leftX: 8, topY: 8, width: 260, height: 92 }],
+    });
+
+    // Deterministic LCG PRNG
+    let seed = 421337;
+    const nextRand = () => {
+      seed = (seed * 1664525 + 1013904223) >>> 0;
+      return seed / 4294967296;
+    };
+
+    for (let i = 0; i < 200; i++) {
+      placer.tryPlace({
+        x: Math.round(nextRand() * 940),
+        y: 20 + Math.round(nextRand() * 480),
+        width: 50 + Math.round(nextRand() * 70),
+        height: 16 + Math.round(nextRand() * 8),
+        align: i % 2 === 0 ? 'center' : 'left',
+        nudgeOffsets: [0, -22, 22, -44, 44, -66, 66],
+      });
+    }
+
+    const rects = placer.getPlacedRects();
+    assert.ok(rects.length > 10, 'should have placed pills plus reserved rect');
+
+    for (let i = 0; i < rects.length; i++) {
+      for (let j = i + 1; j < rects.length; j++) {
+        const a = rects[i];
+        const b = rects[j];
+        const horiz = a.leftX < b.leftX + b.width && a.leftX + a.width > b.leftX;
+        const vert = a.topY < b.topY + b.height && a.topY + a.height > b.topY;
+        assert.equal(
+          horiz && vert,
+          false,
+          `Rect ${i} (${JSON.stringify(a)}) overlaps Rect ${j} (${JSON.stringify(b)})`
+        );
+      }
+    }
+  });
+
+  it('getPrimaryPaneBounds & getAllPaneBounds read multi-pane geometry accurately', () => {
     const fakeChart = {
-      paneSize: (idx?: number) => (idx === 0 ? { width: 740, height: 390 } : { width: 740, height: 90 }),
+      paneSize: (idx?: number) => {
+        if (idx === 0) return { width: 740, height: 390 };
+        if (idx === 1) return { width: 740, height: 80 };
+        if (idx === 2) return { width: 740, height: 80 };
+        return { width: 740, height: 110 };
+      },
+      panes: () => [{}, {}, {}, {}],
     } as any;
 
-    assert.deepEqual(getPrimaryPaneBounds(fakeChart, 800, 600), {
+    assert.deepEqual(getPrimaryPaneBounds(fakeChart, 800, 680), {
       plotWidth: 740,
       paneHeight: 390,
     });
+
+    const panes = getAllPaneBounds(fakeChart, 800, 680);
+    assert.equal(panes.length, 4);
+    assert.deepEqual(panes[0], { index: 0, top: 0, height: 390, width: 740 });
+    assert.deepEqual(panes[1], { index: 1, top: 391, height: 80, width: 740 });
+    assert.deepEqual(panes[2], { index: 2, top: 472, height: 80, width: 740 });
+    assert.deepEqual(panes[3], { index: 3, top: 553, height: 110, width: 740 });
+  });
+
+  it('filterSignalItemsByDensity filters minimal/standard/analysis properly while preserving order', () => {
+    const items = Array.from({ length: 6 }, (_, i) => ({ id: i, score: i * 10 }));
+    assert.deepEqual(
+      filterSignalItemsByDensity(items, 'minimal', (x) => x.score, 3),
+      []
+    );
+    assert.deepEqual(
+      filterSignalItemsByDensity(items, 'analysis', (x) => x.score, 3),
+      items
+    );
+    const std = filterSignalItemsByDensity(items, 'standard', (x) => x.score, 3);
+    assert.deepEqual(
+      std.map((x) => x.id),
+      [3, 4, 5]
+    );
   });
 
   it('compactQmxOverlayLabel shortens verbose TradingView pill strings without losing key values', () => {

@@ -14,6 +14,7 @@ import {
   formatOverlayPrice,
   getPrimaryPaneBounds,
   syncCanvasToContainer,
+  type OverlayRect,
 } from '../utils/chartOverlayPrimitives';
 import { Eye, EyeOff, Layers, Minimize2, Maximize2 } from 'lucide-react';
 
@@ -48,6 +49,8 @@ interface QuantumMarketXrayOverlayProps {
   onToggleLayer?: (key: keyof QmxVisualToggles) => void;
   onHideOverlay?: () => void;
   toolbarTopClass?: string;
+  showInlineOverlayControls?: boolean;
+  reservedRects?: OverlayRect[];
 }
 
 const fmtPrice = (v: number | null | undefined) => formatOverlayPrice(v, 3);
@@ -72,6 +75,8 @@ export const QuantumMarketXrayOverlay: React.FC<QuantumMarketXrayOverlayProps> =
   onToggleLayer,
   onHideOverlay,
   toolbarTopClass = 'top-2',
+  showInlineOverlayControls = false,
+  reservedRects = [],
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const [internalToggles, setInternalToggles] = useState<QmxVisualToggles>(DEFAULT_QMX_TOGGLES);
@@ -86,20 +91,21 @@ export const QuantumMarketXrayOverlay: React.FC<QuantumMarketXrayOverlayProps> =
 
     let rafId = 0;
 
-    const renderOverlay = () => {
+    const renderOverlay = (frameTs: number = performance.now()) => {
       if (!canvasRef.current || !containerRef.current || !chart || !mainSeries || !report) return;
 
       const synced = syncCanvasToContainer(canvasRef.current, containerRef.current);
       if (!synced) return;
       const { width, height: totalHeight, ctx } = synced;
       const { plotWidth, paneHeight } = getPrimaryPaneBounds(chart, width, totalHeight, 0.7);
-      const topMargin = toolbarTopClass.includes('9') ? 58 : 34;
       const placer = createPillCollisionPlacer({
         plotWidth,
         paneHeight,
-        topMargin,
+        topMargin: showInlineOverlayControls ? 38 : 8,
         bottomMargin: 8,
         padding: 4,
+        reservedRects,
+        sharedFrame: { keyObject: chart, frameKey: Math.round(frameTs) },
       });
 
       const tryDrawPlacedPill = (
@@ -424,7 +430,7 @@ export const QuantumMarketXrayOverlay: React.FC<QuantumMarketXrayOverlayProps> =
 
     const scheduleRender = () => {
       cancelAnimationFrame(rafId);
-      rafId = requestAnimationFrame(renderOverlay);
+      rafId = requestAnimationFrame((ts) => renderOverlay(ts));
     };
 
     scheduleRender();
@@ -446,7 +452,7 @@ export const QuantumMarketXrayOverlay: React.FC<QuantumMarketXrayOverlayProps> =
       }
       ro.disconnect();
     };
-  }, [chart, mainSeries, containerRef, report, toggles]);
+  }, [chart, mainSeries, containerRef, report, toggles, showInlineOverlayControls, reservedRects]);
 
   if (!report) return null;
 
@@ -466,7 +472,8 @@ export const QuantumMarketXrayOverlay: React.FC<QuantumMarketXrayOverlayProps> =
         className="absolute inset-0 w-full h-full pointer-events-none z-10"
       />
 
-      {/* Layer Controls Strip (Top-Left inside Chart Studio, never clips HUD or scrolls horizontally) */}
+      {/* Layer Controls Strip (Optional inline mode; default moves to Anchored Legend Stack) */}
+      {showInlineOverlayControls && (
       <div className={`absolute ${toolbarTopClass} left-2 z-20 flex flex-wrap items-center gap-0.5 bg-[#0B1226]/92 backdrop-blur-md border border-[#00FFA3]/30 rounded-lg px-1.5 py-0.5 text-[9.5px] font-mono shadow-lg max-w-[calc(100%-78px)]`}>
         <span className="text-[#00FFA3] font-bold flex items-center gap-1 pr-1.5 border-r border-zinc-700/80 shrink-0">
           <Layers className="w-3 h-3" />
@@ -511,6 +518,7 @@ export const QuantumMarketXrayOverlay: React.FC<QuantumMarketXrayOverlayProps> =
           </button>
         ))}
       </div>
+      )}
     </>
   );
 };

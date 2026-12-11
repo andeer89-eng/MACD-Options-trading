@@ -6,9 +6,12 @@ import {
   createPillCollisionPlacer,
   drawOverlayPill,
   estimateOverlayPillSize,
+  filterSignalItemsByDensity,
   formatOverlayPrice,
   getPrimaryPaneBounds,
   syncCanvasToContainer,
+  type ChartDensityMode,
+  type OverlayRect,
 } from '../utils/chartOverlayPrimitives';
 
 interface SuperKumoOverlayProps {
@@ -18,6 +21,8 @@ interface SuperKumoOverlayProps {
   report: SuperKumoReport | null;
   visible: boolean;
   rightPaddingPx?: number;
+  density?: ChartDensityMode;
+  reservedRects?: OverlayRect[];
 }
 
 function fillCloudSegment(
@@ -44,6 +49,8 @@ export const SuperKumoOverlay: React.FC<SuperKumoOverlayProps> = ({
   report,
   visible,
   rightPaddingPx = 12,
+  density = 'standard',
+  reservedRects = [],
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
 
@@ -53,7 +60,7 @@ export const SuperKumoOverlay: React.FC<SuperKumoOverlayProps> = ({
     }
 
     let rafId = 0;
-    const render = () => {
+    const render = (frameTs: number = performance.now()) => {
       if (!canvasRef.current || !containerRef.current || !chart || !mainSeries || !report) return;
       const synced = syncCanvasToContainer(canvasRef.current, containerRef.current);
       if (!synced) return;
@@ -172,12 +179,19 @@ export const SuperKumoOverlay: React.FC<SuperKumoOverlayProps> = ({
       const placer = createPillCollisionPlacer({
         plotWidth,
         paneHeight,
-        topMargin: 28,
+        topMargin: 8,
         bottomMargin: 8,
         padding: 3,
+        reservedRects,
+        sharedFrame: { keyObject: chart, frameKey: Math.round(frameTs) },
       });
 
-      const recentSignals = report.signals.slice(-14);
+      const recentSignals = filterSignalItemsByDensity(
+        report.signals.slice(-14),
+        density,
+        (s, idx) => (s.kind === 'BUY' || s.kind === 'SELL' ? 10 : 6) + idx / 20,
+        8
+      );
       for (const sig of recentSignals) {
         const x = timeToX(sig.time);
         const y = priceToY(sig.price);
@@ -217,7 +231,7 @@ export const SuperKumoOverlay: React.FC<SuperKumoOverlayProps> = ({
 
     const scheduleRender = () => {
       cancelAnimationFrame(rafId);
-      rafId = requestAnimationFrame(render);
+      rafId = requestAnimationFrame((ts) => render(ts));
     };
 
     scheduleRender();
@@ -237,7 +251,7 @@ export const SuperKumoOverlay: React.FC<SuperKumoOverlayProps> = ({
       }
       ro.disconnect();
     };
-  }, [chart, mainSeries, containerRef, report, visible, rightPaddingPx]);
+  }, [chart, mainSeries, containerRef, report, visible, rightPaddingPx, density, reservedRects]);
 
   if (!visible || !report) return null;
 

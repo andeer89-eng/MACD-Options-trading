@@ -14,6 +14,7 @@ import {
   formatOverlayPrice,
   getPrimaryPaneBounds,
   syncCanvasToContainer,
+  type OverlayRect,
 } from '../utils/chartOverlayPrimitives';
 import { Eye, EyeOff, Layers, Minimize2, Maximize2 } from 'lucide-react';
 
@@ -48,6 +49,8 @@ interface OrderFlowOverlayProps {
   onToggleLayer?: (key: keyof OfsVisualToggles) => void;
   onHideOverlay?: () => void;
   toolbarTopClass?: string;
+  showInlineOverlayControls?: boolean;
+  reservedRects?: OverlayRect[];
 }
 
 const fmtPrice = (v: number | null | undefined) => formatOverlayPrice(v, 4);
@@ -72,6 +75,8 @@ export const OrderFlowOverlay: React.FC<OrderFlowOverlayProps> = ({
   onToggleLayer,
   onHideOverlay,
   toolbarTopClass = 'top-2',
+  showInlineOverlayControls = false,
+  reservedRects = [],
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const [internalToggles, setInternalToggles] = useState<OfsVisualToggles>(DEFAULT_OFS_TOGGLES);
@@ -87,20 +92,21 @@ export const OrderFlowOverlay: React.FC<OrderFlowOverlayProps> = ({
 
     let rafId = 0;
 
-    const renderOverlay = () => {
+    const renderOverlay = (frameTs: number = performance.now()) => {
       if (!canvasRef.current || !containerRef.current || !chart || !mainSeries || !report) return;
 
       const synced = syncCanvasToContainer(canvasRef.current, containerRef.current);
       if (!synced) return;
       const { width, height: totalHeight, ctx } = synced;
       const { plotWidth, paneHeight } = getPrimaryPaneBounds(chart, width, totalHeight, 0.65);
-      const topMargin = toolbarTopClass.includes('9') ? 58 : 34;
       const placer = createPillCollisionPlacer({
         plotWidth,
         paneHeight,
-        topMargin,
+        topMargin: showInlineOverlayControls ? 38 : 8,
         bottomMargin: 8,
         padding: 4,
+        reservedRects,
+        sharedFrame: { keyObject: chart, frameKey: Math.round(frameTs) },
       });
 
       const tryDrawPlacedPill = (
@@ -730,7 +736,7 @@ export const OrderFlowOverlay: React.FC<OrderFlowOverlayProps> = ({
 
     const scheduleRender = () => {
       cancelAnimationFrame(rafId);
-      rafId = requestAnimationFrame(renderOverlay);
+      rafId = requestAnimationFrame((ts) => renderOverlay(ts));
     };
 
     scheduleRender();
@@ -752,7 +758,7 @@ export const OrderFlowOverlay: React.FC<OrderFlowOverlayProps> = ({
       }
       ro.disconnect();
     };
-  }, [chart, mainSeries, containerRef, report, toggles]);
+  }, [chart, mainSeries, containerRef, report, toggles, showInlineOverlayControls, reservedRects]);
 
   if (!report) return null;
 
@@ -773,7 +779,8 @@ export const OrderFlowOverlay: React.FC<OrderFlowOverlayProps> = ({
         className="absolute inset-0 w-full h-full pointer-events-none z-10"
       />
 
-      {/* Layer Controls Strip (Top-Left inside Chart Studio) */}
+      {/* Layer Controls Strip (Optional inline mode; default moves to Anchored Legend Stack) */}
+      {showInlineOverlayControls && (
       <div className={`absolute ${toolbarTopClass} left-2 z-20 flex flex-wrap items-center gap-0.5 bg-[#0B1226]/92 backdrop-blur-md border border-[#00E5FF]/30 rounded-lg px-1.5 py-0.5 text-[9.5px] font-mono shadow-lg max-w-[calc(100%-78px)]`}>
         <span className="text-[#00E5FF] font-bold flex items-center gap-1 pr-1.5 border-r border-zinc-700/80 shrink-0">
           <Layers className="w-3 h-3" />
@@ -817,6 +824,7 @@ export const OrderFlowOverlay: React.FC<OrderFlowOverlayProps> = ({
           </button>
         ))}
       </div>
+      )}
     </>
   );
 };

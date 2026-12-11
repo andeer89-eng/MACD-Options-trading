@@ -17,48 +17,21 @@ import {
   type ISeriesApi,
 } from 'lightweight-charts';
 import {
-  TrendingUp,
-  TrendingDown,
-  Layers,
   ZoomIn,
   ZoomOut,
-  Maximize2,
-  Minimize2,
-  RefreshCw,
-  FileText,
-  Calculator,
-  Sliders,
-  Eye,
-  EyeOff,
-  Info,
-  Sparkles,
   RotateCcw,
-  X,
-  Activity,
-  Clock,
-  ShieldCheck,
+  Layers,
   Crosshair,
   Minus,
   GitCommit,
   Target,
   Ruler,
   Trash2,
-  Grid,
-  Columns,
-  Square,
-  BarChart2,
-  BarChart3,
-  LineChart,
-  CheckSquare,
-  Bot,
-  Check,
-  Bookmark,
   ChevronDown,
-  Save,
+  ChevronUp,
 } from 'lucide-react';
-import { Candle, IndicatorPoint, DivergenceSetup } from '../utils/trullasStrategy';
+import { Candle, DivergenceSetup } from '../utils/trullasStrategy';
 import { calculateNadarayaWatsonEnvelope, calculateSmartMoneyConcepts } from '../utils/luxalgoIndicators';
-import { getCompanyName } from '../data/sp500Universe';
 import {
   loadAllIndicators,
   saveAllIndicators,
@@ -69,7 +42,6 @@ import {
 import {
   calculateCustomIndicatorById,
   calculateOrderFlowCustomIndicator,
-  CalculatedIndicatorSeries,
 } from '../utils/customIndicatorCalculator';
 import {
   executePineScriptIndicator,
@@ -80,22 +52,20 @@ import { calculateHeikinAshi } from '../utils/heikinAshi';
 import { calculateOrderFlowStrategy, OfsReport } from '../utils/orderFlowStrategy';
 import {
   OrderFlowOverlay,
-  OrderFlowHudPanel,
   OfsVisualToggles,
   DEFAULT_OFS_TOGGLES,
 } from './OrderFlowOverlay';
 import { calculateQuantumMarketXray, QmxReport } from '../utils/quantumMarketXray';
 import {
   QuantumMarketXrayOverlay,
-  QuantumMarketXrayHudPanel,
   QmxVisualToggles,
   DEFAULT_QMX_TOGGLES,
 } from './QuantumMarketXrayOverlay';
 import {
-  OverlayHudKind,
+  ChartDensityMode,
+  OverlayRect,
   resolveFibPriceLineLabel,
   resolveSetupPriceLineLabels,
-  resolveVisibleHudDock,
   getVisibleIndicatorIds,
   toggleHiddenIndicator,
   resolveActiveIndicatorsVisibility,
@@ -112,7 +82,6 @@ import {
   VolumeProfileResult,
 } from '../utils/volumeProfileEngine';
 import { VolumeProfileOverlay } from './VolumeProfileOverlay';
-import { ChartPocReaderPanel } from './chart/ChartPocReaderPanel';
 import { calculateSuperKumoMpro, SuperKumoReport } from '../utils/superKumoMpro';
 import { SuperKumoOverlay } from './SuperKumoOverlay';
 import { calculateVolumeSpikeDetector, VolumeSpikeReport } from '../utils/volumeSpikeDetector';
@@ -122,6 +91,10 @@ import { fetchJsonSafe } from '../utils/safeFetchJson';
 import { useChartData } from '../hooks/useChartData';
 import { useChartShortcuts } from '../hooks/useChartShortcuts';
 import { IndicatorsPickerModal, DataAuthenticityModal } from './chart/ChartModals';
+import { ChartToolbar } from './chart/ChartToolbar';
+import { ChartLegendStack } from './chart/ChartLegendStack';
+import { ChartTelemetryDrawer, TelemetryModuleKey } from './chart/ChartTelemetryDrawer';
+import { ChartRightRail } from './chart/ChartRightRail';
 import {
   BOT_QUEUE_EVENT,
   enqueueBotCandidate,
@@ -171,15 +144,28 @@ export const ChartViewer: React.FC<ChartViewerProps> = ({
   // Saved Chart Layouts State (e.g. Gabz_Supertrend)
   const [savedLayouts, setSavedLayouts] = useState<SavedChartLayout[]>(() => loadChartLayouts());
   const [activeLayoutId, setActiveLayoutId] = useState<string>(() => getActiveChartLayoutId());
-  const [showLayoutsMenu, setShowLayoutsMenu] = useState(false);
-  const [showSaveLayoutInput, setShowSaveLayoutInput] = useState(false);
-  const [saveLayoutNameInput, setSaveLayoutNameInput] = useState('');
-  const layoutsMenuRef = useRef<HTMLDivElement>(null);
 
   const initialActiveLayout = useMemo(() => {
     const found = savedLayouts.find((l) => l.id === activeLayoutId);
     return found ?? savedLayouts.find((l) => l.id === GABZ_SUPERTREND_LAYOUT_ID) ?? savedLayouts[0];
   }, []);
+
+  const [density, setDensity] = useState<ChartDensityMode>(
+    () => initialActiveLayout?.density ?? 'standard'
+  );
+  const [showFloatingHud, setShowFloatingHud] = useState<boolean>(false);
+  const [telemetryOpen, setTelemetryOpen] = useState<boolean>(false);
+  const [telemetryTab, setTelemetryTab] = useState<TelemetryModuleKey>('ofs');
+  const [legendReservedRect, setLegendReservedRect] = useState<OverlayRect | null>(null);
+  const reservedRects = useMemo(
+    () => (legendReservedRect ? [legendReservedRect] : []),
+    [legendReservedRect]
+  );
+  const [collapsedPanes, setCollapsedPanes] = useState<{
+    macd: boolean;
+    rsi: boolean;
+    custom: boolean;
+  }>({ macd: false, rsi: false, custom: false });
 
   const [showLuxAlgoNWE, setShowLuxAlgoNWE] = useState<boolean>(
     () => initialActiveLayout?.showLuxAlgoNWE ?? false
@@ -251,7 +237,6 @@ export const ChartViewer: React.FC<ChartViewerProps> = ({
   const [ofsToggles, setOfsToggles] = useState<OfsVisualToggles>(DEFAULT_OFS_TOGGLES);
   const [qmxToggles, setQmxToggles] = useState<QmxVisualToggles>(DEFAULT_QMX_TOGGLES);
   const [superTrendToggles, setSuperTrendToggles] = useState<SuperTrendVisualToggles>(DEFAULT_SUPERTREND_TOGGLES);
-  const [preferredHud, setPreferredHud] = useState<OverlayHudKind>('ofs');
   const [showVolumeProfile, setShowVolumeProfile] = useState<boolean>(
     () => initialActiveLayout?.showVolumeProfile ?? true
   );
@@ -372,7 +357,7 @@ export const ChartViewer: React.FC<ChartViewerProps> = ({
     id.toLowerCase().includes('volume-spike')
   );
   const hasSuperTrendRightHud =
-    isSuperTrendActive && (superTrendToggles.table || superTrendToggles.legend);
+    showFloatingHud && isSuperTrendActive && (superTrendToggles.table || superTrendToggles.legend);
 
   // Sync if initialSymbol prop changes
   useEffect(() => {
@@ -578,19 +563,6 @@ export const ChartViewer: React.FC<ChartViewerProps> = ({
     });
   };
 
-  // Close Layouts dropdown on outside click
-  useEffect(() => {
-    if (!showLayoutsMenu) return;
-    const handleOutside = (e: MouseEvent) => {
-      if (layoutsMenuRef.current && !layoutsMenuRef.current.contains(e.target as Node)) {
-        setShowLayoutsMenu(false);
-        setShowSaveLayoutInput(false);
-      }
-    };
-    document.addEventListener('mousedown', handleOutside);
-    return () => document.removeEventListener('mousedown', handleOutside);
-  }, [showLayoutsMenu]);
-
   const applySavedChartLayout = (layout: SavedChartLayout) => {
     setActiveLayoutId(layout.id);
     setActiveChartLayoutId(layout.id);
@@ -602,6 +574,7 @@ export const ChartViewer: React.FC<ChartViewerProps> = ({
     setShowLuxAlgoNWE(layout.showLuxAlgoNWE);
     setShowVolumeProfile(layout.showVolumeProfile);
     setShowInstitutionalZones(layout.showInstitutionalZones);
+    setDensity(layout.density ?? 'standard');
     setIsInstZonesHidden(false);
     try {
       localStorage.setItem(ACTIVE_INDICATORS_STORAGE_KEY, JSON.stringify(layout.activeIndicatorIds));
@@ -610,8 +583,6 @@ export const ChartViewer: React.FC<ChartViewerProps> = ({
     } catch {
       // ignore storage errors
     }
-    setShowLayoutsMenu(false);
-    setShowSaveLayoutInput(false);
   };
 
   const handleSaveCurrentLayout = (nameToSave: string, targetId?: string) => {
@@ -628,13 +599,12 @@ export const ChartViewer: React.FC<ChartViewerProps> = ({
       showLuxAlgoNWE,
       showVolumeProfile,
       showInstitutionalZones,
+      density,
       timeframe,
       chartRange,
     });
     setSavedLayouts(layouts);
     setActiveLayoutId(savedLayout.id);
-    setSaveLayoutNameInput('');
-    setShowSaveLayoutInput(false);
   };
 
   const handleDeleteSavedLayout = (id: string) => {
@@ -643,15 +613,29 @@ export const ChartViewer: React.FC<ChartViewerProps> = ({
     setActiveLayoutId(getActiveChartLayoutId());
   };
 
+  const handleInspectIndicator = (id: string) => {
+    const norm = id.toLowerCase();
+    if (norm.includes('ofs') || norm.includes('order-flow-strategy')) {
+      setTelemetryTab('ofs');
+    } else if (norm.includes('qmx') || norm.includes('quantum')) {
+      setTelemetryTab('qmx');
+    } else if (isLegacySuperTrendId(id)) {
+      setTelemetryTab('st9');
+    } else {
+      setTelemetryTab(`pine:${id}`);
+    }
+    setTelemetryOpen(true);
+  };
+
   // Toggle Custom Indicator (Add / Full Remove)
   const toggleIndicator = (id: string) => {
     const norm = id.toLowerCase();
     const wasActive = activeCustomIndicatorIds.includes(id);
     if (!wasActive) {
       if (norm.includes('ofs') || norm.includes('order-flow-strategy')) {
-        setPreferredHud('ofs');
+        setTelemetryTab('ofs');
       } else if (norm.includes('qmx') || norm.includes('quantum')) {
-        setPreferredHud('qmx');
+        setTelemetryTab('qmx');
       }
     }
     updateHiddenIndicators((prev) => prev.filter((item) => item !== id));
@@ -1525,25 +1509,34 @@ export const ChartViewer: React.FC<ChartViewerProps> = ({
       }
     });
 
-    // Allocate balanced proportional vertical stretch factors so Candles, MACD, and RSI all read crisply
+    // Allocate balanced proportional vertical stretch factors respecting collapsible sub-panes
     try {
       const panes = (chart as any).panes?.() || [];
+      const applyPaneCollapse = (pane: any, collapsed: boolean, stretchWhenOpen: number) => {
+        if (!pane) return;
+        if (typeof pane.setStretchFactor === 'function') {
+          pane.setStretchFactor(collapsed ? 0.001 : stretchWhenOpen);
+        }
+        if (collapsed && typeof pane.setHeight === 'function') {
+          pane.setHeight(14);
+        }
+        const seriesList = typeof pane.getSeries === 'function' ? pane.getSeries() : [];
+        if (Array.isArray(seriesList)) {
+          for (const s of seriesList) {
+            s?.applyOptions?.({ visible: !collapsed });
+          }
+        }
+      };
       if (panes.length > 0) {
         if (panes[0] && typeof panes[0].setStretchFactor === 'function') {
           panes[0].setStretchFactor(isOfsActive || isQmxActive ? 4.8 : 4.5);
         }
-        if (panes[1] && typeof panes[1].setStretchFactor === 'function') {
-          panes[1].setStretchFactor(1.0); // MACD pane
-        }
-        if (panes[2] && typeof panes[2].setStretchFactor === 'function') {
-          panes[2].setStretchFactor(1.0); // RSI pane
-        }
-        if (panes[3] && typeof panes[3].setStretchFactor === 'function') {
-          const hasStFlowSubPane = visibleCustomIndicatorIds.some((id) =>
-            id.toLowerCase().includes('st-flow')
-          );
-          panes[3].setStretchFactor(hasStFlowSubPane ? 1.55 : 1.25); // Custom sub-pane (ST Flow / Volume Spike)
-        }
+        applyPaneCollapse(panes[1], collapsedPanes.macd, 1.0);
+        applyPaneCollapse(panes[2], collapsedPanes.rsi, 1.0);
+        const hasStFlowSubPane = visibleCustomIndicatorIds.some((id) =>
+          id.toLowerCase().includes('st-flow')
+        );
+        applyPaneCollapse(panes[3], collapsedPanes.custom, hasStFlowSubPane ? 1.55 : 1.25);
       }
     } catch {
       // ignore if unsupported
@@ -1694,7 +1687,42 @@ export const ChartViewer: React.FC<ChartViewerProps> = ({
     });
   }, [scaleMode, autoScale]);
 
-  // Smoothly resize existing chart instance after fullscreen/layout transitions settle
+  // Update sub-pane collapse/expand stretch factors smoothly without recreating chart
+  useEffect(() => {
+    const chart = chartInstanceRef.current;
+    if (!chart) return;
+    try {
+      const panes = (chart as any).panes?.() || [];
+      const applyPaneCollapse = (pane: any, collapsed: boolean, stretchWhenOpen: number) => {
+        if (!pane) return;
+        if (typeof pane.setStretchFactor === 'function') {
+          pane.setStretchFactor(collapsed ? 0.001 : stretchWhenOpen);
+        }
+        if (collapsed && typeof pane.setHeight === 'function') {
+          pane.setHeight(14);
+        }
+        const seriesList = typeof pane.getSeries === 'function' ? pane.getSeries() : [];
+        if (Array.isArray(seriesList)) {
+          for (const s of seriesList) {
+            s?.applyOptions?.({ visible: !collapsed });
+          }
+        }
+      };
+      if (panes[0] && typeof panes[0].setStretchFactor === 'function') {
+        panes[0].setStretchFactor(isOfsActive || isQmxActive ? 4.8 : 4.5);
+      }
+      applyPaneCollapse(panes[1], collapsedPanes.macd, 1.0);
+      applyPaneCollapse(panes[2], collapsedPanes.rsi, 1.0);
+      const hasStFlowSubPane = visibleCustomIndicatorIds.some((id) =>
+        id.toLowerCase().includes('st-flow')
+      );
+      applyPaneCollapse(panes[3], collapsedPanes.custom, hasStFlowSubPane ? 1.55 : 1.25);
+    } catch {
+      // ignore if unsupported
+    }
+  }, [collapsedPanes, isOfsActive, isQmxActive, visibleCustomIndicatorIds]);
+
+  // Smoothly resize existing chart instance after fullscreen/layout/telemetry transitions settle
   useEffect(() => {
     if (!chartInstanceRef.current || !chartContainerRef.current) return;
     const rafId = requestAnimationFrame(() => {
@@ -1707,7 +1735,7 @@ export const ChartViewer: React.FC<ChartViewerProps> = ({
       }
     });
     return () => cancelAnimationFrame(rafId);
-  }, [isExpanded, activeCustomIndicatorIds.length]);
+  }, [isExpanded, telemetryOpen, activeCustomIndicatorIds.length]);
 
   // ============================================================================
   // RENDER VELA WORKSPACE (LUXALGO OPEN-SOURCE GITHUB ENGINE)
@@ -2153,966 +2181,189 @@ export const ChartViewer: React.FC<ChartViewerProps> = ({
   const rangeDeltaPrice = rawMaxPrice - rawMinPrice;
   const rangeDeltaPct = rawMinPrice > 0 ? (rangeDeltaPrice / rawMinPrice) * 100 : 0;
 
+  const symUpper = symbol.trim().toUpperCase();
+  const isBotQueued = queuedBotSymbols.includes(symUpper);
+  const isBotEligible =
+    isAlpacaEquityEligibleSymbol(symUpper) && Boolean(currentCandle?.close && currentCandle.close > 0);
+  const botDirectionLabel: 'BULLISH' | 'BEARISH' = activeSetup
+    ? activeSetup.type.includes('BEARISH')
+      ? 'BEARISH'
+      : 'BULLISH'
+    : chartPocReading?.bias === 'BEARISH'
+      ? 'BEARISH'
+      : 'BULLISH';
+
+  const handleToggleBotQueue = () => {
+    if (!isBotEligible || !currentCandle) return;
+    if (isBotQueued) {
+      removeQueuedBotCandidate(symUpper);
+      return;
+    }
+    enqueueBotCandidate({
+      symbol: symUpper,
+      direction: botDirectionLabel,
+      source: 'CHART',
+      setupType:
+        activeSetup?.type || (chartPocReading ? `CHART_${chartPocReading.bias}` : 'CHART_SIGNAL'),
+      qualityScore: activeSetup?.qualityScore ?? 75,
+      currentPrice: currentCandle.close,
+      atr: activeSetup
+        ? Number((Math.abs(activeSetup.triggerPrice - activeSetup.stopLoss) / 1.2).toFixed(4))
+        : undefined,
+    });
+  };
+
+  const telemetryPanelCount =
+    activePineOverlayResults.filter((r) => r.tables.length > 0).length +
+    (isSuperTrendActive && superTrendReport ? 1 : 0) +
+    (isOfsActive && ofsReport ? 1 : 0) +
+    (isQmxActive && qmxReport ? 1 : 0);
+
+  const hasCustomSubPane = visibleCustomIndicatorIds.some((id) => {
+    if (id.toLowerCase().includes('volume-spike')) return true;
+    const pine = pineResultsMap[id];
+    if (pine && pine.ok) return !pine.overlay;
+    const fb = calculateCustomIndicatorById(id, uniqueChartCandles);
+    return Boolean(fb && !fb.overlay);
+  });
+
+  const legendBar = hoverData ?? (currentCandle
+    ? {
+        time: new Date(currentCandle.timestamp).toLocaleDateString(),
+        open: currentCandle.open,
+        high: currentCandle.high,
+        low: currentCandle.low,
+        close: currentCandle.close,
+        volume: currentCandle.volume,
+        macd: lastIndicator?.macd,
+        rsi: lastIndicator?.rsi,
+      }
+    : null);
+
   return (
-    <div className={isExpanded ? 'fixed inset-0 z-50 bg-zinc-950 p-2 w-screen h-[100dvh] overflow-hidden flex flex-col gap-1.5' : 'space-y-4 max-w-7xl mx-auto pb-12'}>
-      {/* 1. TOP TELEMETRY & DATA AUTHENTICITY HUD (Hidden or compact in fullscreen) */}
-      {!isExpanded && (
-        <div className="bg-zinc-900 border border-zinc-800 rounded-xl px-4 py-2.5 flex flex-wrap items-center justify-between gap-3 text-xs shadow-lg">
-        {/* Left: Live Status Badge & Exchange Details */}
-        <div className="flex items-center space-x-3">
-          <div className="flex items-center space-x-2 bg-emerald-950/60 border border-emerald-500/40 px-2.5 py-1 rounded-md">
-            <span className="w-2 h-2 rounded-full bg-emerald-400"></span>
-            <span className="text-[11px] font-bold text-emerald-300 uppercase tracking-wider">
-              {feedMeta?.isLiveFeed ? 'YAHOO DELAYED FEED (10–20M)' : 'LIVE FEED PENDING'}
-            </span>
-          </div>
+    <div
+      className={
+        isExpanded
+          ? 'fixed inset-0 z-50 bg-zinc-950 p-2 w-screen h-[100dvh] overflow-hidden flex flex-col gap-2'
+          : 'space-y-3 max-w-7xl mx-auto pb-8'
+      }
+    >
+      {/* 1. COMPACT 2-ROW TOOLBAR (Navigation, Layers Menu, Density Presets, Saved Layouts, Feed Info & Telemetry) */}
+      <ChartToolbar
+        symbol={symbol}
+        onSymbolChange={setSymbol}
+        timeframe={timeframe}
+        onTimeframeChange={setTimeframe}
+        chartRange={chartRange}
+        onChartRangeChange={setChartRange}
+        candleStyle={candleStyle}
+        onCandleStyleChange={setCandleStyle}
+        scaleMode={scaleMode}
+        onScaleModeChange={setScaleMode}
+        autoScale={autoScale}
+        onToggleAutoScale={() => setAutoScale((prev) => !prev)}
+        chartMode={chartMode}
+        onChartModeChange={setChartMode}
+        velaLayout={velaLayout}
+        onVelaLayoutChange={setVelaLayout}
+        density={density}
+        onDensityChange={setDensity}
+        isExpanded={isExpanded}
+        onToggleExpanded={() => setIsExpanded((prev) => !prev)}
+        loading={loading}
+        onRefresh={() => loadChartData()}
+        activeIndicatorCount={activeCustomIndicatorIds.length}
+        onOpenIndicatorsModal={() => setShowIndicatorModal(true)}
+        showLuxAlgoNWE={showLuxAlgoNWE}
+        onToggleLuxAlgoNWE={() => setShowLuxAlgoNWE((prev) => !prev)}
+        isOfsActive={isOfsActive}
+        onToggleOfs={() => toggleIndicator('ofs-order-flow-strategy-v6')}
+        isQmxActive={isQmxActive}
+        onToggleQmx={() => {
+          const existingQmxId =
+            activeCustomIndicatorIds.find(
+              (id) => id.toLowerCase().includes('qmx') || id.toLowerCase().includes('quantum')
+            ) ||
+            libraryIndicators.find(
+              (l) => l.name.toUpperCase().includes('QUANTUM') && activeCustomIndicatorIds.includes(l.id)
+            )?.id ||
+            libraryIndicators.find((l) => l.name.toUpperCase().includes('QUANTUM'))?.id ||
+            'qmx-quantum-market-xray';
+          toggleIndicator(existingQmxId);
+        }}
+        showVolumeProfile={showVolumeProfile}
+        onToggleVolumeProfile={() => setShowVolumeProfile((prev) => !prev)}
+        showInstitutionalZones={showInstitutionalZones}
+        onToggleInstitutionalZones={() => {
+          const next = !showInstitutionalZones;
+          setShowInstitutionalZones(next);
+          try {
+            localStorage.setItem('stageledger_show_inst_zones', String(next));
+          } catch {
+            // ignore storage errors
+          }
+          if (next) setIsInstZonesHidden(false);
+        }}
+        showFloatingHud={showFloatingHud}
+        onToggleFloatingHud={() => setShowFloatingHud((prev) => !prev)}
+        hasAnyLayer={indicatorsVisibility.hasAnyLayer}
+        allIndicatorsHidden={allIndicatorsHidden}
+        onToggleAllIndicatorsEye={toggleAllIndicatorsEye}
+        savedLayouts={savedLayouts}
+        activeLayoutId={activeLayoutId}
+        onApplySavedLayout={applySavedChartLayout}
+        onSaveCurrentLayout={handleSaveCurrentLayout}
+        onDeleteSavedLayout={handleDeleteSavedLayout}
+        isBotEligible={isBotEligible}
+        isBotQueued={isBotQueued}
+        botDirectionLabel={botDirectionLabel}
+        onToggleBotQueue={handleToggleBotQueue}
+        telemetryOpen={telemetryOpen}
+        onToggleTelemetryOpen={() => setTelemetryOpen((prev) => !prev)}
+        telemetryPanelCount={telemetryPanelCount}
+        currentCandle={currentCandle}
+        priceChange={priceChange}
+        priceChangePct={priceChangePct}
+        feedMeta={feedMeta}
+        bucharestTime={bucharestTime}
+        marketTime={marketTime}
+        autoRefresh={autoRefresh}
+        onToggleAutoRefresh={() => setAutoRefresh(!autoRefresh)}
+        countdown={countdown}
+        onOpenDataAuthModal={() => setShowDataAuthModal(true)}
+        activeSetup={activeSetup}
+        activeDrawTool={activeDrawTool}
+        customPriceLines={customPriceLines}
+        onRemoveCustomPriceLine={(id) =>
+          setCustomPriceLines((prev) => prev.filter((item) => item.id !== id))
+        }
+      />
 
-          <div className="hidden sm:flex items-center space-x-2 text-zinc-400 text-[11px]">
-            <span className="text-zinc-500">Venue:</span>
-            <span className="font-semibold text-zinc-200">
-              {feedMeta?.exchange || (symbol.includes('BTC') ? 'Binance / Global Crypto' : 'NASDAQ / NYSE')}
-            </span>
-            <span className="text-zinc-600">&bull;</span>
-            <span className="text-zinc-500">Engine:</span>
-            <span className="font-mono text-emerald-400 font-bold">StageLedger Studio</span>
-          </div>
-
-          <button
-            onClick={() => setShowDataAuthModal(true)}
-            className="flex items-center space-x-1 text-[11px] text-sky-400 hover:text-sky-300 hover:underline transition"
-            title="Inspect Data Authenticity & Verification"
+      {/* 2. MAIN WORKSPACE GRID (Chart Studio + Docked Telemetry Drawer | Tabbed Right Rail) */}
+      <div
+        className={`grid grid-cols-1 ${
+          isExpanded ? 'lg:grid-cols-1 flex-1 min-h-0 overflow-hidden' : 'lg:grid-cols-4'
+        } gap-3`}
+      >
+        {/* Left/Center Chart Stage */}
+        <div
+          className={`${
+            isExpanded ? 'col-span-1 h-full min-h-0 overflow-hidden p-1.5' : 'lg:col-span-3 p-2'
+          } bg-zinc-900 border border-zinc-800 rounded-xl relative flex flex-col shadow-2xl`}
+        >
+          {/* Canvas Viewport + Left Drawing Bar + Docked Telemetry Inspector Drawer */}
+          <div
+            className={`relative ${
+              isExpanded ? 'flex-1 min-h-0' : 'h-[calc(100vh-270px)] min-h-[480px] max-h-[630px]'
+            } w-full rounded-lg overflow-hidden bg-zinc-950 border border-zinc-800/80 flex`}
           >
-            <ShieldCheck className="w-3.5 h-3.5 text-sky-400" />
-            <span>How Real Is This Data?</span>
-          </button>
-        </div>
-
-        {/* Right: Dual Clocks (Bucharest & ET) + Auto-Refresh */}
-        <div className="flex items-center space-x-4 font-mono text-[11px] text-zinc-400">
-          <div className="flex items-center space-x-1.5 bg-zinc-950 px-2.5 py-1 rounded border border-zinc-800 text-zinc-300">
-            <Clock className="w-3 h-3 text-amber-400" />
-            <span className="text-zinc-500">Bucharest:</span>
-            <span className="text-white font-bold">{bucharestTime || '--:--:--'}</span>
-          </div>
-
-          <div className="hidden md:flex items-center space-x-1.5 bg-zinc-950 px-2.5 py-1 rounded border border-zinc-800 text-zinc-300">
-            <Activity className="w-3 h-3 text-emerald-400" />
-            <span className="text-zinc-500">Wall St (ET):</span>
-            <span className="text-white font-bold">{marketTime || '--:--:--'}</span>
-          </div>
-
-          <div className="flex items-center space-x-1.5 text-zinc-400">
-            <button
-              onClick={() => setAutoRefresh(!autoRefresh)}
-              className={`px-2 py-0.5 rounded text-[10px] font-bold uppercase transition ${
-                autoRefresh ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/30' : 'bg-zinc-800 text-zinc-500'
-              }`}
-              title="Toggle Auto Refresh every 15 seconds"
-            >
-              {autoRefresh ? `Auto: ${countdown}s` : 'Paused'}
-            </button>
-          </div>
-        </div>
-      </div>
-      )}
-
-      {/* 2. MAIN TOOLBAR (Symbol Search, Timeframes, Candle Style, Indicators fx, Chart Engine, Expand) */}
-      <div className={`bg-zinc-900 border border-zinc-800 rounded-xl ${isExpanded ? 'px-2.5 py-1.5 gap-2 shrink-0' : 'p-3 gap-3'} flex flex-wrap items-center justify-between shadow-xl`}>
-        <div className={`flex flex-wrap items-center ${isExpanded ? 'gap-1.5' : 'gap-2.5'}`}>
-          {/* Symbol Input & Company Name */}
-          <div className={`flex items-center space-x-2 bg-zinc-950 ${isExpanded ? 'px-2 py-1' : 'px-3 py-1.5'} rounded-lg border border-zinc-700`}>
-            <span className="text-xs text-zinc-400 font-semibold">TICKER:</span>
-            <input
-              type="text"
-              value={symbol}
-              onChange={(e) => setSymbol(e.target.value.toUpperCase())}
-              className="bg-transparent text-sm text-white font-mono font-bold w-20 uppercase focus:outline-none focus:text-emerald-400"
-              placeholder="AAPL"
-            />
-            {getCompanyName(symbol) && (
-              <span className={`text-xs text-emerald-400 font-semibold border-l border-zinc-800 pl-2 ${isExpanded ? 'hidden xl:inline max-w-[130px]' : 'max-w-[180px]'} truncate`}>
-                {getCompanyName(symbol)}
-              </span>
-            )}
-          </div>
-
-          {/* Quick Symbol Chips */}
-          <div className={`${isExpanded ? 'hidden 2xl:flex' : 'hidden sm:flex'} items-center space-x-1`}>
-            {['AAPL', 'NVDA', 'TSLA', 'MSFT', 'AMD', 'SPY', 'QQQ', 'BTC-USD'].map((s) => (
-              <button
-                key={s}
-                onClick={() => setSymbol(s)}
-                className={`px-2 py-1 text-[11px] font-mono rounded transition ${
-                  symbol === s
-                    ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40'
-                    : 'bg-zinc-950 text-zinc-400 hover:text-white border border-zinc-800'
-                }`}
-              >
-                {s}
-              </button>
-            ))}
-          </div>
-
-          {/* Timeframe & History Range Selectors */}
-          <div className="flex items-center space-x-1 bg-zinc-950 p-1 rounded-lg border border-zinc-800">
-            {['1m', '5m', '15m', '1h', '1d'].map((tf) => (
-              <button
-                key={tf}
-                onClick={() => setTimeframe(tf)}
-                className={`px-2.5 py-1 text-xs font-semibold rounded font-mono transition ${
-                  timeframe === tf
-                    ? 'bg-zinc-800 text-emerald-400 border border-zinc-700 shadow-sm'
-                    : 'text-zinc-400 hover:text-white'
-                }`}
-              >
-                {tf}
-              </button>
-            ))}
-          </div>
-
-          <div className="flex items-center space-x-1 bg-zinc-950 p-1 rounded-lg border border-zinc-800">
-            {['1m', '3m', '6m', '1y', '2y', '5y', 'max'].map((rg) => (
-              <button
-                key={rg}
-                onClick={() => setChartRange(rg)}
-                className={`px-2 py-1 text-[11px] font-semibold rounded font-mono uppercase transition ${
-                  chartRange === rg
-                    ? 'bg-indigo-600/30 text-indigo-300 border border-indigo-500/40'
-                    : 'text-zinc-400 hover:text-white'
-                }`}
-                title={`Historical Range: ${rg.toUpperCase()}`}
-              >
-                {rg}
-              </button>
-            ))}
-          </div>
-
-          {/* CANDLE STYLE SELECTOR (GitHub Best Practice: Candles, Heikin-Ashi, Hollow, Line, Area) */}
-          <div className="flex items-center space-x-1 bg-zinc-950 p-1 rounded-lg border border-zinc-800 text-xs">
-            <button
-              onClick={() => setCandleStyle('candles')}
-              className={`px-2 py-1 rounded transition ${
-                candleStyle === 'candles'
-                  ? 'bg-zinc-800 text-emerald-400 font-bold border border-zinc-700'
-                  : 'text-zinc-400 hover:text-white'
-              }`}
-              title="Standard Candlesticks"
-            >
-              Candles
-            </button>
-            <button
-              onClick={() => setCandleStyle('heikin-ashi')}
-              className={`px-2 py-1 rounded transition ${
-                candleStyle === 'heikin-ashi'
-                  ? 'bg-emerald-600/30 text-emerald-300 font-bold border border-emerald-500/40'
-                  : 'text-zinc-400 hover:text-white'
-              }`}
-              title="Heikin-Ashi Smoothed Trend Candles"
-            >
-              Heikin-Ashi
-            </button>
-            <button
-              onClick={() => setCandleStyle('hollow')}
-              className={`px-2 py-1 rounded transition ${
-                candleStyle === 'hollow'
-                  ? 'bg-zinc-800 text-emerald-400 font-bold border border-zinc-700'
-                  : 'text-zinc-400 hover:text-white'
-              }`}
-              title="Hollow Candlesticks"
-            >
-              Hollow
-            </button>
-            <button
-              onClick={() => setCandleStyle('line')}
-              className={`px-2 py-1 rounded transition ${
-                candleStyle === 'line'
-                  ? 'bg-zinc-800 text-sky-400 font-bold border border-zinc-700'
-                  : 'text-zinc-400 hover:text-white'
-              }`}
-              title="Line Chart"
-            >
-              Line
-            </button>
-            <button
-              onClick={() => setCandleStyle('area')}
-              className={`px-2 py-1 rounded transition ${
-                candleStyle === 'area'
-                  ? 'bg-zinc-800 text-sky-400 font-bold border border-zinc-700'
-                  : 'text-zinc-400 hover:text-white'
-              }`}
-              title="Mountain Area Chart"
-            >
-              Area
-            </button>
-          </div>
-
-          {/* LIN / LOG / % + AUTO SCALE CONTROLS */}
-          <div className="flex items-center bg-zinc-950 p-0.5 rounded-lg border border-zinc-800 text-[11px] font-mono">
-            {(
-              [
-                ['linear', 'LIN'],
-                ['logarithmic', 'LOG'],
-                ['percentage', '%'],
-              ] as const
-            ).map(([modeKey, modeLabel]) => (
-              <button
-                key={modeKey}
-                type="button"
-                onClick={() => setScaleMode(modeKey)}
-                className={`px-2 py-0.5 rounded font-bold transition ${
-                  scaleMode === modeKey
-                    ? 'bg-amber-500/20 text-amber-300 border border-amber-500/40'
-                    : 'text-zinc-400 hover:text-white border border-transparent'
-                }`}
-                title={`Switch Price Scale to ${modeLabel}`}
-              >
-                {modeLabel}
-              </button>
-            ))}
-            <button
-              type="button"
-              onClick={() => setAutoScale((prev) => !prev)}
-              className={`ml-0.5 px-1.5 py-0.5 rounded font-bold transition border ${
-                autoScale
-                  ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/35'
-                  : 'text-zinc-500 border-transparent hover:text-zinc-300'
-              }`}
-              title="Toggle Y-Axis AutoScale (Double-click price axis to reset)"
-            >
-              A
-            </button>
-          </div>
-
-          {/* fx INDICATORS MODAL BUTTON */}
-          <button
-            onClick={() => setShowIndicatorModal(true)}
-            className="flex items-center space-x-1.5 px-3 py-1.5 bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white rounded-lg text-xs font-bold transition shadow-md shadow-emerald-700/30"
-            title="Open Indicators & Custom Library"
-          >
-            <span className="font-serif italic font-bold">fx</span>
-            <span>Indicators</span>
-            {activeCustomIndicatorIds.length > 0 && (
-              <span className="ml-1 bg-white/20 text-[10px] px-1.5 py-0.2 rounded-full font-mono">
-                {activeCustomIndicatorIds.length}
-              </span>
-            )}
-          </button>
-
-          {/* SAVED CHART LAYOUTS PICKER / SAVER */}
-          <div className="relative" ref={layoutsMenuRef}>
-            <button
-              type="button"
-              data-testid="chart-layouts-btn"
-              onClick={() => setShowLayoutsMenu((prev) => !prev)}
-              className={`flex items-center space-x-1.5 px-2.5 py-1.5 rounded-lg text-xs font-semibold border transition ${
-                showLayoutsMenu
-                  ? 'bg-sky-500/20 text-sky-300 border-sky-500/50'
-                  : 'bg-zinc-950 text-zinc-200 border-zinc-700 hover:border-sky-500/40 hover:text-sky-300'
-              }`}
-              title="Switch or Save Chart Layouts"
-            >
-              <Bookmark className="w-3.5 h-3.5 text-sky-400" />
-              <span className="max-w-[140px] truncate">
-                {savedLayouts.find((l) => l.id === activeLayoutId)?.name || 'Layouts'}
-              </span>
-              <ChevronDown className="w-3.5 h-3.5 text-zinc-400" />
-            </button>
-
-            {showLayoutsMenu && (
-              <div
-                data-testid="chart-layouts-menu"
-                className="absolute left-0 mt-1.5 w-80 bg-zinc-950 border border-zinc-800 rounded-xl shadow-2xl z-50 overflow-hidden"
-              >
-                <div className="px-3 py-2 border-b border-zinc-800 flex items-center justify-between bg-zinc-900/70">
-                  <span className="text-[11px] font-bold uppercase tracking-wider text-zinc-300">
-                    Saved Chart Layouts
-                  </span>
-                  <button
-                    type="button"
-                    data-testid="open-save-layout-btn"
-                    onClick={() => {
-                      setShowSaveLayoutInput((prev) => !prev);
-                      setSaveLayoutNameInput('');
-                    }}
-                    className="flex items-center gap-1 px-2 py-0.5 rounded bg-sky-600 hover:bg-sky-500 text-white text-[11px] font-semibold transition"
-                  >
-                    <Save className="w-3 h-3" />
-                    <span>Save Current</span>
-                  </button>
-                </div>
-
-                {showSaveLayoutInput && (
-                  <div className="p-2.5 border-b border-zinc-800 bg-zinc-900/40 flex items-center gap-1.5">
-                    <input
-                      type="text"
-                      data-testid="save-layout-name-input"
-                      placeholder="Layout name (e.g. My Setup)..."
-                      value={saveLayoutNameInput}
-                      onChange={(e) => setSaveLayoutNameInput(e.target.value)}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter' && saveLayoutNameInput.trim()) {
-                          handleSaveCurrentLayout(saveLayoutNameInput);
-                        }
-                      }}
-                      className="flex-1 px-2.5 py-1 bg-zinc-950 border border-zinc-700 rounded-md text-xs text-white placeholder-zinc-500 focus:outline-none focus:border-sky-500"
-                    />
-                    <button
-                      type="button"
-                      data-testid="confirm-save-layout-btn"
-                      disabled={!saveLayoutNameInput.trim()}
-                      onClick={() => handleSaveCurrentLayout(saveLayoutNameInput)}
-                      className="px-2.5 py-1 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 text-white text-xs font-bold rounded-md transition"
-                    >
-                      Save
-                    </button>
-                  </div>
-                )}
-
-                <div className="max-h-64 overflow-y-auto divide-y divide-zinc-800/70">
-                  {savedLayouts.map((layout) => {
-                    const isCurrent = layout.id === activeLayoutId;
-                    return (
-                      <div
-                        key={layout.id}
-                        data-testid={`chart-layout-item-${layout.id}`}
-                        className={`px-3 py-2 flex items-center justify-between gap-2 transition ${
-                          isCurrent ? 'bg-sky-500/10' : 'hover:bg-zinc-900/80'
-                        }`}
-                      >
-                        <button
-                          type="button"
-                          onClick={() => applySavedChartLayout(layout)}
-                          className="flex-1 text-left min-w-0"
-                        >
-                          <div className="flex items-center gap-1.5">
-                            {isCurrent && <Check className="w-3.5 h-3.5 text-sky-400 shrink-0" />}
-                            <span
-                              className={`text-xs font-bold truncate ${
-                                isCurrent ? 'text-sky-300' : 'text-zinc-100'
-                              }`}
-                            >
-                              {layout.name}
-                            </span>
-                            {layout.isBuiltIn && (
-                              <span className="text-[9px] px-1.5 py-0.2 rounded bg-zinc-800 text-zinc-400 font-mono">
-                                Preset
-                              </span>
-                            )}
-                          </div>
-                          <div className="text-[10px] text-zinc-500 font-mono truncate mt-0.5">
-                            {layout.activeIndicatorIds.length} indicators · {layout.candleStyle}
-                          </div>
-                        </button>
-
-                        {!layout.isBuiltIn && (
-                          <button
-                            type="button"
-                            onClick={() => handleDeleteSavedLayout(layout.id)}
-                            className="p-1 text-zinc-500 hover:text-rose-400 rounded hover:bg-rose-500/10 transition"
-                            title={`Delete layout ${layout.name}`}
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
-                        )}
-                      </div>
-                    );
-                  })}
-                </div>
-              </div>
-            )}
-          </div>
-
-          {/* Engine Selector */}
-          <div className="flex items-center space-x-1 bg-zinc-950 p-1 rounded-lg border border-zinc-800 text-xs">
-            <button
-              onClick={() => setChartMode('vela-pro')}
-              className={`px-2.5 py-1 rounded font-medium transition ${
-                chartMode === 'vela-pro'
-                  ? 'bg-emerald-600 text-white font-bold shadow-md shadow-emerald-600/30'
-                  : 'text-zinc-400 hover:text-white'
-              }`}
-              title="Single Chart Studio with 4-Pillars Divergences & Custom Indicators"
-            >
-              Single Chart Studio
-            </button>
-            <button
-              onClick={() => setChartMode('vela-workspace')}
-              className={`px-2.5 py-1 rounded font-medium transition ${
-                chartMode === 'vela-workspace'
-                  ? 'bg-sky-600 text-white font-bold shadow-md shadow-sky-600/30'
-                  : 'text-zinc-400 hover:text-white'
-              }`}
-              title="Multi-Chart Grid Workspace"
-            >
-              Multi-Chart Grid
-            </button>
-            <button
-              onClick={() => setShowLuxAlgoNWE(!showLuxAlgoNWE)}
-              className={`px-2.5 py-1 rounded font-medium transition flex items-center space-x-1 ${
-                showLuxAlgoNWE
-                  ? 'bg-indigo-600 text-white font-bold shadow-md shadow-indigo-600/30'
-                  : 'text-zinc-400 hover:text-white'
-              }`}
-              title="Toggle Nadaraya-Watson Kernel Envelope (NWE)"
-            >
-              <Sparkles className="w-3 h-3 text-indigo-300" />
-              <span>Kernel NWE {showLuxAlgoNWE ? 'ON' : 'OFF'}</span>
-            </button>
-            <button
-              data-testid="toggle-ofs-btn"
-              onClick={() => toggleIndicator('ofs-order-flow-strategy-v6')}
-              className={`px-2.5 py-1 rounded font-medium transition flex items-center space-x-1 ${
-                isOfsActive
-                  ? 'bg-cyan-500/20 text-cyan-300 font-bold border border-cyan-500/40 shadow-md shadow-cyan-500/10'
-                  : 'text-zinc-400 hover:text-white'
-              }`}
-              title="Toggle Order Flow Strategy [Auction · Order Flow · Trapped Traders]"
-            >
-              <BarChart2 className="w-3 h-3 text-cyan-400" />
-              <span>Order Flow {isOfsActive ? 'ON' : 'OFF'}</span>
-            </button>
-            <button
-              data-testid="toggle-qmx-btn"
-              onClick={() => {
-                const existingQmxId =
-                  activeCustomIndicatorIds.find(
-                    (id) => id.toLowerCase().includes('qmx') || id.toLowerCase().includes('quantum')
-                  ) ||
-                  libraryIndicators.find(
-                    (l) => l.name.toUpperCase().includes('QUANTUM') && activeCustomIndicatorIds.includes(l.id)
-                  )?.id ||
-                  libraryIndicators.find((l) => l.name.toUpperCase().includes('QUANTUM'))?.id ||
-                  'qmx-quantum-market-xray';
-                toggleIndicator(existingQmxId);
-              }}
-              className={`px-2.5 py-1 rounded font-medium transition flex items-center space-x-1 ${
-                isQmxActive
-                  ? 'bg-emerald-500/20 text-emerald-300 font-bold border border-emerald-500/40 shadow-md shadow-emerald-500/10'
-                  : 'text-zinc-400 hover:text-white'
-              }`}
-              title="Toggle Quantum Market X-Ray (QMX) [Live Market Intelligence]"
-            >
-              <Activity className="w-3 h-3 text-emerald-400" />
-              <span>Quantum QMX {isQmxActive ? 'ON' : 'OFF'}</span>
-            </button>
-            <button
-              data-testid="toggle-vp-btn"
-              type="button"
-              onClick={() => setShowVolumeProfile((prev) => !prev)}
-              className={`px-2.5 py-1 rounded font-medium transition flex items-center space-x-1 ${
-                showVolumeProfile
-                  ? 'bg-amber-500/20 text-amber-300 font-bold border border-amber-500/40 shadow-md shadow-amber-500/10'
-                  : 'text-zinc-400 hover:text-white'
-              }`}
-              title="Toggle Visible-Range Volume Profile (POC / VAH / VAL / HVN / LVN)"
-            >
-              <BarChart3 className="w-3 h-3 text-amber-400" />
-              <span>Vol Profile {showVolumeProfile ? 'ON' : 'OFF'}</span>
-            </button>
-            <button
-              data-testid="toggle-inst-zones-btn"
-              type="button"
-              onClick={() => {
-                const next = !showInstitutionalZones;
-                setShowInstitutionalZones(next);
-                try {
-                  localStorage.setItem('stageledger_show_inst_zones', String(next));
-                } catch {
-                  // ignore storage errors
-                }
-                if (next) setIsInstZonesHidden(false);
-              }}
-              className={`px-2.5 py-1 rounded font-medium transition flex items-center space-x-1 ${
-                showInstitutionalZones
-                  ? 'bg-sky-500/20 text-sky-300 font-bold border border-sky-500/40 shadow-md shadow-sky-500/10'
-                  : 'text-zinc-400 hover:text-white'
-              }`}
-              title="Toggle Institutional Buy Zone & Volume Gap (LVN) Structural Overlays"
-            >
-              <Layers className="w-3 h-3 text-sky-400" />
-              <span>Inst Zones {showInstitutionalZones ? 'ON' : 'OFF'}</span>
-            </button>
-          </div>
-
-          {/* Vela Workspace Layout Selector (visible when workspace active) */}
-          {chartMode === 'vela-workspace' && (
-            <div className="flex items-center space-x-1 bg-zinc-950 p-1 rounded-lg border border-zinc-800 text-xs">
-              <span className="text-[10px] text-zinc-500 uppercase px-1 font-semibold">Layout:</span>
-              <button
-                onClick={() => setVelaLayout('1')}
-                className={`p-1 rounded ${velaLayout === '1' ? 'bg-sky-500/20 text-sky-400 border border-sky-500/30' : 'text-zinc-400'}`}
-                title="Single Chart (1)"
-              >
-                <Square className="w-3.5 h-3.5" />
-              </button>
-              <button
-                onClick={() => setVelaLayout('2h')}
-                className={`p-1 rounded ${velaLayout === '2h' ? 'bg-sky-500/20 text-sky-400 border border-sky-500/30' : 'text-zinc-400'}`}
-                title="Split Horizontal (2h)"
-              >
-                <Columns className="w-3.5 h-3.5" />
-              </button>
-              <button
-                onClick={() => setVelaLayout('4')}
-                className={`p-1 rounded ${velaLayout === '4' ? 'bg-sky-500/20 text-sky-400 border border-sky-500/30' : 'text-zinc-400'}`}
-                title="Quad Grid 2x2 (4)"
-              >
-                <Grid className="w-3.5 h-3.5" />
-              </button>
-            </div>
-          )}
-
-          <button
-            onClick={() => loadChartData()}
-            disabled={loading}
-            className="flex items-center space-x-1 px-2.5 py-1.5 bg-zinc-800 hover:bg-zinc-700 text-zinc-300 rounded-lg text-xs font-medium transition"
-            title="Force reload latest quotes"
-          >
-            <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
-            <span>Refresh</span>
-          </button>
-
-          {(() => {
-            const symUpper = symbol.trim().toUpperCase();
-            const isQueued = queuedBotSymbols.includes(symUpper);
-            const eligible = isAlpacaEquityEligibleSymbol(symUpper) && Boolean(currentCandle?.close && currentCandle.close > 0);
-            const isBear = activeSetup
-              ? activeSetup.type.includes('BEARISH')
-              : chartPocReading?.bias === 'BEARISH';
-            return (
-              <button
-                type="button"
-                data-testid="chart-queue-bot-btn"
-                disabled={!eligible}
-                onClick={() => {
-                  if (!eligible || !currentCandle) return;
-                  if (isQueued) {
-                    removeQueuedBotCandidate(symUpper);
-                    return;
-                  }
-                  enqueueBotCandidate({
-                    symbol: symUpper,
-                    direction: isBear ? 'BEARISH' : 'BULLISH',
-                    source: 'CHART',
-                    setupType: activeSetup?.type || (chartPocReading ? `CHART_${chartPocReading.bias}` : 'CHART_SIGNAL'),
-                    qualityScore: activeSetup?.qualityScore ?? 75,
-                    currentPrice: currentCandle.close,
-                    atr: activeSetup
-                      ? Number((Math.abs(activeSetup.triggerPrice - activeSetup.stopLoss) / 1.2).toFixed(4))
-                      : undefined,
-                  });
-                }}
-                className={`flex items-center space-x-1.5 px-2.5 py-1.5 rounded-lg text-xs font-semibold border transition disabled:opacity-40 disabled:cursor-not-allowed ${
-                  isQueued
-                    ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/40 hover:bg-emerald-500/25'
-                    : 'bg-zinc-950 text-zinc-200 border-zinc-700 hover:border-emerald-500/40 hover:text-emerald-300'
-                }`}
-                title={
-                  !isAlpacaEquityEligibleSymbol(symUpper)
-                    ? 'Only US Equities/ETFs can be queued for Alpaca Paper Auto-Bot'
-                    : isQueued
-                    ? `${symUpper} is queued for Auto-Bot (click to remove)`
-                    : `Queue ${symUpper} (${isBear ? 'BEARISH' : 'BULLISH'}) into Auto-Bot candidate queue (protected by canTrade() + Market Health)`
-                }
-              >
-                {isQueued ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Bot className="w-3.5 h-3.5 text-emerald-400" />}
-                <span>{isQueued ? 'Queued for Bot' : 'Queue for Bot'}</span>
-              </button>
-            );
-          })()}
-        </div>
-
-        {/* Right: Live Quote Pill & EXPAND FULLSCREEN BUTTON */}
-        <div className="flex items-center space-x-3">
-          {currentCandle && (
-            <div className="hidden sm:flex items-center space-x-3 text-xs font-mono bg-zinc-950 px-3 py-1.5 rounded-lg border border-zinc-800">
-              <div>
-                <span className="text-zinc-500">Price: </span>
-                <span className="text-white font-bold text-sm">${currentCandle.close.toFixed(2)}</span>
-                <span
-                  className={`ml-1.5 font-bold ${
-                    priceChange >= 0 ? 'text-emerald-400' : 'text-rose-400'
-                  }`}
-                >
-                  {priceChange >= 0 ? '+' : ''}
-                  {priceChange.toFixed(2)} ({priceChangePct.toFixed(2)}%)
-                </span>
-              </div>
-              <div className="hidden xl:block">
-                <span className="text-zinc-500">MACD: </span>
-                <span className={lastIndicator?.macd >= 0 ? 'text-emerald-400 font-bold' : 'text-rose-400 font-bold'}>
-                  {lastIndicator?.macd.toFixed(3) || '0.00'}
-                </span>
-              </div>
-              <div className="hidden xl:block">
-                <span className="text-zinc-500">RSI: </span>
-                <span className="text-amber-400 font-bold">{lastIndicator?.rsi.toFixed(1) || '50.0'}</span>
-              </div>
-            </div>
-          )}
-
-          {/* DEDICATED FULLSCREEN / EXPAND BUTTON */}
-          <button
-            onClick={() => setIsExpanded(!isExpanded)}
-            className={`p-2 rounded-lg border transition flex items-center gap-1.5 text-xs font-bold ${
-              isExpanded
-                ? 'bg-rose-500/20 text-rose-300 border-rose-500/40 hover:bg-rose-500/30'
-                : 'bg-zinc-800 text-zinc-200 border-zinc-700 hover:bg-zinc-700 hover:text-white'
-            }`}
-            title={isExpanded ? 'Exit Fullscreen (Esc or F)' : 'Expand Chart to Fullscreen (F)'}
-          >
-            {isExpanded ? (
-              <>
-                <Minimize2 className="w-4 h-4 text-rose-400" />
-                <span className="hidden md:inline">Exit Fullscreen</span>
-              </>
-            ) : (
-              <>
-                <Maximize2 className="w-4 h-4 text-emerald-400" />
-                <span className="hidden md:inline">Expand / Fullscreen</span>
-              </>
-            )}
-          </button>
-        </div>
-      </div>
-
-      {/* 3. ACTIVE CUSTOM INDICATORS PILLS BAR */}
-      {(activeCustomSummaries.length > 0 || showInstitutionalZones) && (
-        <div className={`flex flex-wrap items-center gap-2 text-xs font-mono bg-zinc-950 ${isExpanded ? 'px-2.5 py-1 shrink-0' : 'px-3 py-2'} rounded-lg border border-zinc-800`}>
-          <span className="text-[10px] text-zinc-500 uppercase tracking-wider font-sans font-bold">
-            Active Indicators:
-          </span>
-          {activeCustomSummaries.map((ind) => (
-            <div
-              key={ind.id}
-              data-testid={`active-indicator-pill-${ind.id}`}
-              className={`flex items-center space-x-1.5 px-2 py-0.5 bg-zinc-900 rounded-md text-[11px] border transition ${
-                ind.isHidden
-                  ? 'opacity-60 border-zinc-800 text-zinc-500'
-                  : ind.isError
-                    ? 'border-rose-500/60 bg-rose-950/30'
-                    : 'border-zinc-700/80'
-              }`}
-            >
-              <span
-                className="w-2 h-2 rounded-full transition"
-                style={{ backgroundColor: ind.isHidden ? '#52525b' : ind.color }}
-              ></span>
-              <span className={`font-semibold ${ind.isHidden ? 'text-zinc-400 line-through' : 'text-white'}`}>
-                {ind.name}
-              </span>
-              <span
-                className={`px-1 text-[9px] rounded font-bold ${
-                  ind.isHidden
-                    ? 'bg-zinc-800 text-zinc-400'
-                    : ind.isError
-                      ? 'bg-rose-500/20 text-rose-300'
-                      : 'bg-emerald-500/20 text-emerald-300'
-                }`}
-              >
-                {ind.isHidden ? '[Hidden]' : ind.isError ? '[Pine Error]' : '[Custom]'}
-              </span>
-              {ind.summaryValue && !ind.isHidden && (
-                <span className={`font-bold ${ind.isError ? 'text-rose-300' : 'text-zinc-400'}`}>
-                  {ind.summaryValue}
-                </span>
-              )}
-              <button
-                type="button"
-                data-testid={`toggle-visibility-indicator-${ind.id}`}
-                onClick={() => toggleIndicatorVisibility(ind.id)}
-                className={`p-0.5 rounded ml-1 transition ${
-                  ind.isHidden
-                    ? 'text-amber-400 hover:text-emerald-300 hover:bg-zinc-800'
-                    : 'text-zinc-400 hover:text-amber-300 hover:bg-zinc-800'
-                }`}
-                aria-label={`${ind.isHidden ? 'Show' : 'Hide'} ${ind.name}`}
-                title={`${ind.isHidden ? 'Show' : 'Hide'} ${ind.name} on chart (without removing)`}
-              >
-                {ind.isHidden ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
-              </button>
-              <button
-                type="button"
-                onClick={() => toggleIndicator(ind.id)}
-                className="text-zinc-500 hover:text-rose-400 p-0.5 rounded hover:bg-zinc-800 transition"
-                aria-label={`Remove ${ind.name}`}
-                title={`Remove ${ind.name} completely`}
-              >
-                <X className="w-3 h-3" />
-              </button>
-            </div>
-          ))}
-          {showInstitutionalZones && (
-            <div
-              data-testid="active-indicator-pill-inst-zones"
-              className={`flex items-center space-x-1.5 px-2 py-0.5 bg-zinc-900 rounded-md text-[11px] border transition ${
-                isInstZonesHidden
-                  ? 'opacity-60 border-zinc-800 text-zinc-500'
-                  : 'border-sky-500/40'
-              }`}
-            >
-              <span
-                className="w-2 h-2 rounded-full transition"
-                style={{ backgroundColor: isInstZonesHidden ? '#52525b' : '#38bdf8' }}
-              ></span>
-              <span className={`font-semibold ${isInstZonesHidden ? 'text-zinc-400 line-through' : 'text-white'}`}>
-                Inst Buy Zone &amp; Vol Gap
-              </span>
-              {isInstZonesHidden ? (
-                <span className="px-1 text-[9px] rounded font-bold bg-zinc-800 text-zinc-400">
-                  [Hidden]
-                </span>
-              ) : (
-                marketStructuralSummary?.institutionalBuyZone && (
-                  <span className="font-bold text-sky-300">
-                    ${marketStructuralSummary.institutionalBuyZone.low.toFixed(2)}–${marketStructuralSummary.institutionalBuyZone.high.toFixed(2)}
-                  </span>
-                )
-              )}
-              <button
-                type="button"
-                data-testid="toggle-visibility-inst-zones"
-                onClick={() => setIsInstZonesHidden((prev) => !prev)}
-                className={`p-0.5 rounded ml-1 transition ${
-                  isInstZonesHidden
-                    ? 'text-amber-400 hover:text-emerald-300 hover:bg-zinc-800'
-                    : 'text-zinc-400 hover:text-amber-300 hover:bg-zinc-800'
-                }`}
-                aria-label={`${isInstZonesHidden ? 'Show' : 'Hide'} Institutional Buy Zone & Volume Gap overlays`}
-                title="Toggle Institutional Buy Zone & Volume Gap eye visibility"
-              >
-                {isInstZonesHidden ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
-              </button>
-            </div>
-          )}
-          <button
-            type="button"
-            data-testid="toggle-all-indicators-bar-btn"
-            onClick={toggleAllIndicatorsEye}
-            className={`ml-auto flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-sans font-bold border transition ${
-              allIndicatorsHidden
-                ? 'bg-amber-500/15 text-amber-300 border-amber-500/40 hover:bg-emerald-500/15 hover:text-emerald-300 hover:border-emerald-500/40'
-                : 'bg-zinc-900 text-zinc-400 border-zinc-800 hover:text-white hover:border-zinc-700'
-            }`}
-            title={
-              allIndicatorsHidden
-                ? 'Restore all hidden indicators onto the chart'
-                : 'Hide all indicators temporarily for a clean chart view'
-            }
-          >
-            {allIndicatorsHidden ? <EyeOff className="w-3 h-3" /> : <Eye className="w-3 h-3" />}
-            <span>{allIndicatorsHidden ? 'Show All' : 'Clean Chart'}</span>
-          </button>
-        </div>
-      )}
-
-      {/* 4. MAIN CHART AREA (With Left Drawing Toolbar + Main Viewport + Blueprint) */}
-      <div className={`grid grid-cols-1 ${isExpanded ? 'lg:grid-cols-1 flex-1 min-h-0 overflow-hidden' : 'lg:grid-cols-4'} gap-4`}>
-        {/* Left cols: Technical Chart with Left Drawing Bar */}
-        <div className={`${isExpanded ? 'col-span-1 h-full min-h-0 overflow-hidden p-2' : 'lg:col-span-3 p-3'} bg-zinc-900 border border-zinc-800 rounded-xl relative flex flex-col shadow-2xl`}>
-          {/* Active Setup Banner */}
-          {activeSetup ? (
-            <div className={`flex flex-wrap items-center justify-between ${isExpanded ? 'pb-1.5 mb-1.5' : 'pb-2.5 mb-2.5'} border-b border-zinc-800 gap-2 shrink-0`}>
-              <div className="flex items-center space-x-2">
-                <span
-                  className={`text-xs font-bold px-2.5 py-0.5 rounded-md flex items-center gap-1.5 ${
-                    activeSetup.type.includes('BULLISH')
-                      ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 shadow-sm shadow-emerald-500/10'
-                      : 'bg-rose-500/20 text-rose-300 border border-rose-500/40 shadow-sm shadow-rose-500/10'
-                  }`}
-                >
-                  {activeSetup.type.includes('BULLISH') ? (
-                    <TrendingUp className="w-3.5 h-3.5" />
-                  ) : (
-                    <TrendingDown className="w-3.5 h-3.5" />
-                  )}
-                  {activeSetup.type.replace('_', ' ')}
-                </span>
-                <span className="text-xs text-zinc-400">
-                  Confluence Quality: <strong className="text-emerald-400">{activeSetup.qualityScore}%</strong>
-                </span>
-                <span className="text-xs bg-zinc-800 px-2 py-0.5 rounded text-zinc-300 font-mono">
-                  R:R = 1 : {activeSetup.riskRewardRatio}
-                </span>
-              </div>
-              <div className="text-xs font-mono text-zinc-300 flex items-center gap-2">
-                {activeSetup.points[0] && <span>P1: ${activeSetup.points[0].price.toFixed(2)}</span>}
-                {activeSetup.points[1] && (
-                  <>
-                    <span>&rarr;</span>
-                    <span
-                      className={
-                        !activeSetup.points[2]
-                          ? 'text-emerald-400 font-black bg-emerald-500/10 px-2 py-0.5 rounded border border-emerald-500/30'
-                          : ''
-                      }
-                    >
-                      P2: ${activeSetup.points[1].price.toFixed(2)}
-                    </span>
-                  </>
-                )}
-                {activeSetup.points[2] && (
-                  <>
-                    <span>&rarr;</span>
-                    <span className="text-emerald-400 font-black bg-emerald-500/10 px-2 py-0.5 rounded border border-emerald-500/30">
-                      P3: ${activeSetup.points[2].price.toFixed(2)}
-                    </span>
-                  </>
-                )}
-              </div>
-            </div>
-          ) : (
-            <div className={`flex flex-wrap items-center justify-between ${isExpanded ? 'pb-1.5 mb-1.5' : 'pb-2 mb-2'} border-b border-zinc-800 text-xs text-zinc-400 gap-2 shrink-0`}>
-              <div className="flex items-center space-x-2">
-                <span className="w-2 h-2 rounded-full bg-emerald-400"></span>
-                <span>David Trullàs 4-Pillars Algorithm Active &bull; MACD (12,26,9) &bull; RSI (14) &bull; Fibonacci</span>
-              </div>
-              <span className="text-zinc-500 font-mono">No active 3-point divergence on {symbol} ({timeframe})</span>
-            </div>
-          )}
-
-          {/* Interactive Chart Toolbar (Live OHLCV + MACD + RSI Legend, S/R Status, Zoom, Fit) */}
-          {chartMode === 'vela-pro' && (() => {
-            const legendBar = hoverData ?? (currentCandle ? {
-              time: new Date(currentCandle.timestamp).toLocaleDateString(),
-              open: currentCandle.open,
-              high: currentCandle.high,
-              low: currentCandle.low,
-              close: currentCandle.close,
-              volume: currentCandle.volume,
-              macd: lastIndicator?.macd,
-              rsi: lastIndicator?.rsi,
-            } : null);
-            const barDeltaPct =
-              legendBar?.open && legendBar.open > 0 && legendBar.close !== undefined
-                ? ((legendBar.close - legendBar.open) / legendBar.open) * 100
-                : 0;
-            const barUp = (legendBar?.close ?? 0) >= (legendBar?.open ?? 0);
-
-            return (
-              <div className={`flex flex-wrap items-center justify-between py-1 px-2.5 bg-zinc-950/90 rounded-lg border border-zinc-800/80 text-[11px] font-mono ${isExpanded ? 'mb-1.5' : 'mb-2'} shrink-0 gap-2`}>
-                <div className="flex flex-wrap items-center gap-2.5 text-zinc-300">
-                  {legendBar ? (
-                    <>
-                      <span className="text-emerald-400 font-bold">{symbol} &middot; {timeframe}</span>
-                      <span className="text-zinc-500">{legendBar.time}</span>
-                      <span>O <strong className={barUp ? 'text-emerald-300' : 'text-rose-300'}>${legendBar.open?.toFixed(2)}</strong></span>
-                      <span>H <strong className="text-emerald-400">${legendBar.high?.toFixed(2)}</strong></span>
-                      <span>L <strong className="text-rose-400">${legendBar.low?.toFixed(2)}</strong></span>
-                      <span>C <strong className={barUp ? 'text-emerald-300' : 'text-rose-300'}>${legendBar.close?.toFixed(2)}</strong></span>
-                      <span className={`font-bold ${barUp ? 'text-emerald-400' : 'text-rose-400'}`}>
-                        {barDeltaPct >= 0 ? '+' : ''}{barDeltaPct.toFixed(2)}%
-                      </span>
-                      {legendBar.volume !== undefined && (
-                        <span className="hidden sm:inline text-zinc-400">
-                          Vol <strong className="text-zinc-200">{(legendBar.volume / 1e6).toFixed(2)}M</strong>
-                        </span>
-                      )}
-                      {legendBar.macd !== undefined && (
-                        <span className="text-sky-400 font-bold">MACD {legendBar.macd.toFixed(2)}</span>
-                      )}
-                      {legendBar.rsi !== undefined && (
-                        <span className="text-purple-400 font-bold">RSI {legendBar.rsi.toFixed(1)}</span>
-                      )}
-                    </>
-                  ) : (
-                    <span className="text-zinc-500 italic">Loading bars...</span>
-                  )}
-
-                  {activeDrawTool === 'hline' && (
-                    <span className="px-2 py-0.5 rounded bg-sky-500/20 text-sky-300 border border-sky-500/40 font-sans font-semibold">
-                      Click chart to place S/R line &bull; Esc cancels
-                    </span>
-                  )}
-
-                  {customPriceLines.length > 0 && (
-                    <span className="flex items-center gap-1">
-                      {customPriceLines.slice(-3).map((pl) => (
-                        <button
-                          key={pl.id}
-                          type="button"
-                          onClick={() => setCustomPriceLines((prev) => prev.filter((item) => item.id !== pl.id))}
-                          className="px-1.5 py-0.5 rounded bg-sky-500/15 text-sky-300 border border-sky-500/30 hover:bg-rose-500/20 hover:text-rose-300 hover:border-rose-500/40 text-[10px] flex items-center gap-1 transition"
-                          title="Click to remove this horizontal S/R line"
-                        >
-                          <span>{pl.label}</span>
-                          <X className="w-2.5 h-2.5" />
-                        </button>
-                      ))}
-                    </span>
-                  )}
-                </div>
-
-                {/* Zoom, Indicator Visibility Eye & Fit Action Buttons */}
-                <div className="flex items-center space-x-1">
-                  {indicatorsVisibility.hasAnyLayer && (
-                    <button
-                      type="button"
-                      data-testid="chart-clean-eye-btn"
-                      onClick={toggleAllIndicatorsEye}
-                      className={`px-1.5 py-1 rounded transition flex items-center gap-1 text-[10px] font-sans font-bold border ${
-                        allIndicatorsHidden
-                          ? 'bg-amber-500/20 text-amber-300 border-amber-500/40 hover:bg-emerald-500/20 hover:text-emerald-300 hover:border-emerald-500/40'
-                          : 'text-zinc-300 border-transparent hover:bg-zinc-800 hover:text-white'
-                      }`}
-                      title={
-                        allIndicatorsHidden
-                          ? 'Show hidden indicators on chart'
-                          : 'Hide all indicators temporarily for a clean chart'
-                      }
-                      aria-label={allIndicatorsHidden ? 'Show chart indicators' : 'Hide chart indicators'}
-                    >
-                      {allIndicatorsHidden ? (
-                        <EyeOff className="w-3.5 h-3.5 text-amber-300" />
-                      ) : (
-                        <Eye className="w-3.5 h-3.5 text-emerald-400" />
-                      )}
-                      <span className="hidden md:inline">
-                        {allIndicatorsHidden ? 'Indicators Off' : 'Indicators'}
-                      </span>
-                    </button>
-                  )}
-                  <button
-                    onClick={handleZoomIn}
-                    className="p-1 hover:bg-zinc-800 text-zinc-400 hover:text-white rounded transition"
-                    title="Zoom In (+)"
-                  >
-                    <ZoomIn className="w-3.5 h-3.5" />
-                  </button>
-                  <button
-                    onClick={handleZoomOut}
-                    className="p-1 hover:bg-zinc-800 text-zinc-400 hover:text-white rounded transition"
-                    title="Zoom Out (-)"
-                  >
-                    <ZoomOut className="w-3.5 h-3.5" />
-                  </button>
-                  <button
-                    onClick={handleFitContent}
-                    className="p-1 hover:bg-zinc-800 text-zinc-400 hover:text-white rounded transition"
-                    title="Reset Zoom / Fit Content (Alt+R)"
-                  >
-                    <RotateCcw className="w-3.5 h-3.5 text-zinc-400" />
-                  </button>
-                  <button
-                    onClick={() => setIsExpanded(!isExpanded)}
-                    className="p-1 hover:bg-zinc-800 text-zinc-400 hover:text-white rounded transition"
-                    title={isExpanded ? 'Minimize (Esc)' : 'Expand Fullscreen (F)'}
-                  >
-                    {isExpanded ? <Minimize2 className="w-3.5 h-3.5 text-rose-400" /> : <Maximize2 className="w-3.5 h-3.5 text-emerald-400" />}
-                  </button>
-                </div>
-              </div>
-            );
-          })()}
-
-          {/* Chart Display Canvas with Left Drawing Toolbar (flex-1 min-h-0 in fullscreen prevents bottom RSI clipping!) */}
-          <div className={`relative ${isExpanded ? 'flex-1 min-h-0' : 'h-[calc(100vh-200px)] min-h-[600px]'} w-full rounded-lg overflow-hidden bg-zinc-950 border border-zinc-800/80 flex`}>
-            {/* TRADINGVIEW-STYLE LEFT DRAWING TOOLBAR (hidden in Multi-Chart Vela Workspace which renders its own) */}
+            {/* TRADINGVIEW-STYLE LEFT DRAWING TOOLBAR */}
             {chartMode === 'vela-pro' && (
-              <div className="w-10 bg-zinc-900/90 border-r border-zinc-800 flex flex-col items-center py-2 space-y-2 z-10 select-none">
+              <div className="w-9 bg-zinc-900/90 border-r border-zinc-800 flex flex-col items-center py-2 space-y-1.5 z-10 select-none shrink-0">
                 <button
+                  type="button"
                   onClick={() => setActiveDrawTool('crosshair')}
-                  className={`p-2 rounded hover:bg-zinc-800 transition ${
+                  className={`p-1.5 rounded hover:bg-zinc-800 transition ${
                     activeDrawTool === 'crosshair' ? 'bg-emerald-500/20 text-emerald-400' : 'text-zinc-400'
                   }`}
                   title="Crosshair Tool"
@@ -3121,6 +2372,7 @@ export const ChartViewer: React.FC<ChartViewerProps> = ({
                 </button>
 
                 <button
+                  type="button"
                   onClick={() => {
                     if (activeDrawTool === 'hline') {
                       handleAddPriceLine();
@@ -3129,17 +2381,18 @@ export const ChartViewer: React.FC<ChartViewerProps> = ({
                       setActiveDrawTool('hline');
                     }
                   }}
-                  className={`p-2 rounded hover:bg-zinc-800 transition ${
+                  className={`p-1.5 rounded hover:bg-zinc-800 transition ${
                     activeDrawTool === 'hline' ? 'bg-sky-500/20 text-sky-400' : 'text-zinc-400 hover:text-sky-400'
                   }`}
-                  title="Horizontal S/R Ray — Click chart to place at price level (or click icon twice for spot price)"
+                  title="Horizontal S/R Ray — Click chart to place at price level (or click twice for spot price)"
                 >
                   <Minus className="w-4 h-4" />
                 </button>
 
                 <button
+                  type="button"
                   onClick={() => setShowFibOverlay(!showFibOverlay)}
-                  className={`p-2 rounded hover:bg-zinc-800 transition ${
+                  className={`p-1.5 rounded hover:bg-zinc-800 transition ${
                     showFibOverlay ? 'bg-amber-500/20 text-amber-400' : 'text-zinc-400'
                   }`}
                   title="Toggle Fibonacci Retracement Grid (0%, 23.6%, 38.2%, 50%, 61.8%, 78.6%, 100%)"
@@ -3148,8 +2401,9 @@ export const ChartViewer: React.FC<ChartViewerProps> = ({
                 </button>
 
                 <button
+                  type="button"
                   onClick={() => setShowRulerHUD(!showRulerHUD)}
-                  className={`p-2 rounded hover:bg-zinc-800 transition ${
+                  className={`p-1.5 rounded hover:bg-zinc-800 transition ${
                     showRulerHUD ? 'bg-sky-500/20 text-sky-400' : 'text-zinc-400'
                   }`}
                   title="Toggle Range Measurement Ruler"
@@ -3158,22 +2412,24 @@ export const ChartViewer: React.FC<ChartViewerProps> = ({
                 </button>
 
                 <button
+                  type="button"
                   onClick={() => {
                     if (activeSetup && onOpenCalculator) {
                       onOpenCalculator(activeSetup);
                     }
                   }}
-                  className="p-2 rounded hover:bg-zinc-800 text-zinc-400 hover:text-emerald-400 transition"
+                  className="p-1.5 rounded hover:bg-zinc-800 text-zinc-400 hover:text-emerald-400 transition"
                   title="Long/Short Risk-Reward Calculator"
                 >
                   <Target className="w-4 h-4" />
                 </button>
 
-                <div className="w-6 border-b border-zinc-800 my-1"></div>
+                <div className="w-5 border-b border-zinc-800 my-1" />
 
                 <button
+                  type="button"
                   onClick={handleClearDrawings}
-                  className="p-2 rounded hover:bg-rose-500/20 text-zinc-500 hover:text-rose-400 transition"
+                  className="p-1.5 rounded hover:bg-rose-500/20 text-zinc-500 hover:text-rose-400 transition"
                   title="Clear All Custom S/R Lines & Drawings"
                 >
                   <Trash2 className="w-4 h-4" />
@@ -3181,9 +2437,13 @@ export const ChartViewer: React.FC<ChartViewerProps> = ({
               </div>
             )}
 
-            {/* CANVAS CONTAINER + DOCKED ORDER FLOW / QMX HUD */}
+            {/* CANVAS STAGE + ANCHORED TOP-LEFT LEGEND STACK + DOCKED TELEMETRY INSPECTOR */}
             <div className="flex-1 relative h-full min-h-0 flex min-w-0 overflow-hidden">
-              <div className={`flex-1 relative h-full min-h-0 min-w-0 ${activeDrawTool === 'hline' ? 'cursor-crosshair' : ''}`}>
+              <div
+                className={`flex-1 relative h-full min-h-0 min-w-0 ${
+                  activeDrawTool === 'hline' ? 'cursor-crosshair' : ''
+                }`}
+              >
                 {chartMode === 'vela-pro' && (
                   <>
                     <div
@@ -3191,6 +2451,39 @@ export const ChartViewer: React.FC<ChartViewerProps> = ({
                       data-testid="vela-chart-container"
                       className="w-full h-full min-h-0"
                     />
+
+                    {/* TradingView-style Anchored Top-Left Legend Stack */}
+                    <ChartLegendStack
+                      symbol={symbol}
+                      timeframe={timeframe}
+                      barReadout={legendBar}
+                      activeIndicators={activeCustomSummaries}
+                      showInstitutionalZones={showInstitutionalZones}
+                      isInstZonesHidden={isInstZonesHidden}
+                      instZoneRangeLabel={
+                        marketStructuralSummary?.institutionalBuyZone
+                          ? `$${marketStructuralSummary.institutionalBuyZone.low.toFixed(2)}–$${marketStructuralSummary.institutionalBuyZone.high.toFixed(2)}`
+                          : null
+                      }
+                      onToggleIndicatorVisibility={toggleIndicatorVisibility}
+                      onRemoveIndicator={toggleIndicator}
+                      onToggleInstZonesVisibility={() => setIsInstZonesHidden((prev) => !prev)}
+                      onInspectIndicator={handleInspectIndicator}
+                      ofsToggles={ofsToggles}
+                      onToggleOfsLayer={(key) =>
+                        setOfsToggles((prev) => ({ ...prev, [key]: !prev[key] }))
+                      }
+                      qmxToggles={qmxToggles}
+                      onToggleQmxLayer={(key) =>
+                        setQmxToggles((prev) => ({ ...prev, [key]: !prev[key] }))
+                      }
+                      superTrendToggles={superTrendToggles}
+                      onToggleSuperTrendLayer={(key) =>
+                        setSuperTrendToggles((prev) => ({ ...prev, [key]: !prev[key] }))
+                      }
+                      onMeasuredRect={setLegendReservedRect}
+                    />
+
                     {isOfsActive && ofsReport && (
                       <OrderFlowOverlay
                         chart={chartApi}
@@ -3203,13 +2496,17 @@ export const ChartViewer: React.FC<ChartViewerProps> = ({
                         }
                         onHideOverlay={() => {
                           const ofsId = visibleCustomIndicatorIds.find(
-                            (id) => id.toLowerCase().includes('ofs') || id.toLowerCase().includes('order-flow-strategy')
+                            (id) =>
+                              id.toLowerCase().includes('ofs') ||
+                              id.toLowerCase().includes('order-flow-strategy')
                           );
                           if (ofsId) toggleIndicatorVisibility(ofsId);
                         }}
-                        toolbarTopClass="top-2"
+                        showInlineOverlayControls={false}
+                        reservedRects={reservedRects}
                       />
                     )}
+
                     {isQmxActive && qmxReport && (
                       <QuantumMarketXrayOverlay
                         chart={chartApi}
@@ -3225,13 +2522,19 @@ export const ChartViewer: React.FC<ChartViewerProps> = ({
                             const norm = id.toLowerCase();
                             if (norm.includes('qmx') || norm.includes('quantum')) return true;
                             const m = libraryIndicators.find((l) => l.id === id);
-                            return Boolean(m && (m.name.toLowerCase().includes('quantum') || m.name.toLowerCase().includes('qmx')));
+                            return Boolean(
+                              m &&
+                                (m.name.toLowerCase().includes('quantum') ||
+                                  m.name.toLowerCase().includes('qmx'))
+                            );
                           });
                           if (qmxId) toggleIndicatorVisibility(qmxId);
                         }}
-                        toolbarTopClass={isOfsActive && ofsReport ? 'top-9' : 'top-2'}
+                        showInlineOverlayControls={false}
+                        reservedRects={reservedRects}
                       />
                     )}
+
                     {isSuperTrendActive && superTrendReport && (
                       <SuperTrendProOverlay
                         chart={chartApi}
@@ -3247,23 +2550,22 @@ export const ChartViewer: React.FC<ChartViewerProps> = ({
                           if (stId) toggleIndicatorVisibility(stId);
                         }}
                         reservePriceLabelLane={hasRightEdgeSetupPriceLines}
-                        toolbarTopClass={
-                          isOfsActive && ofsReport && isQmxActive && qmxReport
-                            ? 'top-16'
-                            : (isOfsActive && ofsReport) || (isQmxActive && qmxReport)
-                              ? 'top-9'
-                              : 'top-2'
-                        }
+                        density={density}
+                        showFloatingHud={showFloatingHud}
+                        showInlineOverlayControls={false}
+                        reservedRects={reservedRects}
                       />
                     )}
+
                     <VolumeProfileOverlay
                       chart={chartApi}
                       mainSeries={mainSeriesApi}
                       containerRef={chartContainerRef}
                       candles={uniqueChartCandles}
                       visible={showVolumeProfile}
+                      reservedRects={reservedRects}
                       rightPaddingPx={
-                        isSuperTrendActive && superTrendToggles.table
+                        hasSuperTrendRightHud
                           ? hasRightEdgeSetupPriceLines
                             ? 294
                             : 204
@@ -3273,6 +2575,7 @@ export const ChartViewer: React.FC<ChartViewerProps> = ({
                       }
                       onProfileUpdate={setVisibleVolumeProfile}
                     />
+
                     <StructuralZonesOverlay
                       chart={chartApi}
                       mainSeries={mainSeriesApi}
@@ -3280,7 +2583,7 @@ export const ChartViewer: React.FC<ChartViewerProps> = ({
                       structural={marketStructuralSummary}
                       visible={indicatorsVisibility.instZonesVisible}
                       rightPaddingPx={
-                        isSuperTrendActive && superTrendToggles.table
+                        hasSuperTrendRightHud
                           ? hasRightEdgeSetupPriceLines
                             ? 294
                             : 204
@@ -3289,6 +2592,7 @@ export const ChartViewer: React.FC<ChartViewerProps> = ({
                             : 12
                       }
                     />
+
                     {isSuperKumoActive && superKumoReport && (
                       <SuperKumoOverlay
                         chart={chartApi}
@@ -3297,7 +2601,7 @@ export const ChartViewer: React.FC<ChartViewerProps> = ({
                         report={superKumoReport}
                         visible={isSuperKumoActive}
                         rightPaddingPx={
-                          isSuperTrendActive && superTrendToggles.table
+                          hasSuperTrendRightHud
                             ? hasRightEdgeSetupPriceLines
                               ? 294
                               : 204
@@ -3305,9 +2609,11 @@ export const ChartViewer: React.FC<ChartViewerProps> = ({
                               ? 104
                               : 12
                         }
+                        density={density}
+                        reservedRects={reservedRects}
                       />
                     )}
-                    {/* Universal Pine Script canvas, S/R boxes, Fib rays, sub-pane strips & dashboards */}
+
                     {activePineOverlayResults.length > 0 && (
                       <PineScriptOverlay
                         chart={chartApi}
@@ -3315,382 +2621,207 @@ export const ChartViewer: React.FC<ChartViewerProps> = ({
                         containerRef={chartContainerRef}
                         results={activePineOverlayResults}
                         subPaneSeriesMap={pineSubPaneSeriesMap}
+                        density={density}
+                        showFloatingHud={showFloatingHud}
+                        reservedRects={reservedRects}
                       />
                     )}
                   </>
                 )}
 
-              {chartMode === 'vela-workspace' && (
-                <div className={`w-full ${isExpanded ? 'h-full' : 'h-[600px]'} flex flex-col`}>
-                  <div
-                    ref={velaWorkspaceRef}
-                    className="w-full flex-1 bg-zinc-950 text-white"
-                  />
-                  <div className="p-2 bg-zinc-900 border-t border-zinc-800 text-[11px] text-zinc-400 flex items-center justify-between">
-                    <span>Multi-Chart Grid &bull; Layout: {velaLayout.toUpperCase()}</span>
-                    <span className="text-zinc-500 font-mono">OHLCV seeded from Yahoo v8 (10–20m delayed)</span>
-                  </div>
-                </div>
-              )}
-
-              {chartMode === 'svg-fallback' && (
-                <div className="w-full overflow-x-auto p-2">
-                  <svg
-                    viewBox={`0 0 ${svgWidth} ${svgPriceHeight + 40}`}
-                    className="w-full h-auto min-w-[700px] select-none font-mono"
-                  >
-                    <rect x="0" y="0" width={svgWidth} height={svgPriceHeight} fill="#09090b" rx="6" />
-                    {candles.map((c, i) => {
-                      const x = getSvgX(i);
-                      const yOpen = getSvgY(c.open);
-                      const yClose = getSvgY(c.close);
-                      const yHigh = getSvgY(c.high);
-                      const yLow = getSvgY(c.low);
-                      const isGreen = c.close >= c.open;
-                      return (
-                        <g key={c.timestamp}>
-                          <line
-                            x1={x}
-                            y1={yHigh}
-                            x2={x}
-                            y2={yLow}
-                            stroke={isGreen ? '#10b981' : '#f43f5e'}
-                            strokeWidth="1.2"
-                          />
-                          <rect
-                            x={x - 3}
-                            y={Math.min(yOpen, yClose)}
-                            width="6"
-                            height={Math.max(2, Math.abs(yClose - yOpen))}
-                            fill={isGreen ? '#10b981' : '#f43f5e'}
-                          />
-                        </g>
-                      );
-                    })}
-                  </svg>
-                </div>
-              )}
-
-              {/* RULER / MEASUREMENT HUD (WHEN RULER ACTIVE) */}
-              {showRulerHUD && (
-                <div className="absolute top-3 right-3 z-20 bg-zinc-950/95 border border-sky-500/40 p-2.5 rounded-lg text-xs font-mono shadow-xl backdrop-blur-md space-y-1">
-                  <div className="flex items-center space-x-1.5 text-sky-400 font-bold border-b border-zinc-800 pb-1">
-                    <Ruler className="w-3.5 h-3.5" />
-                    <span>Range Measurement:</span>
-                  </div>
-                  <div className="flex justify-between gap-4 text-zinc-300">
-                    <span className="text-zinc-500">&Delta; Price:</span>
-                    <span className="font-bold text-emerald-400">+${rangeDeltaPrice.toFixed(2)}</span>
-                  </div>
-                  <div className="flex justify-between gap-4 text-zinc-300">
-                    <span className="text-zinc-500">&Delta; %:</span>
-                    <span className="font-bold text-emerald-400">+{rangeDeltaPct.toFixed(2)}%</span>
-                  </div>
-                  <div className="flex justify-between gap-4 text-zinc-300">
-                    <span className="text-zinc-500">Bars in view:</span>
-                    <span className="font-bold text-white">{candles.length}</span>
-                  </div>
-                </div>
-              )}
-              </div>
-
-              {(() => {
-                if (chartMode !== 'vela-pro') return null;
-                const ofsHudEnabled = Boolean(isOfsActive && ofsReport && ofsToggles.hud);
-                const qmxHudEnabled = Boolean(isQmxActive && qmxReport && qmxToggles.hud);
-                const dock = resolveVisibleHudDock({
-                  ofsHudEnabled,
-                  qmxHudEnabled,
-                  preferredHud,
-                  isExpanded,
-                });
-                if (!dock.renderOfsHud && !dock.renderQmxHud) return null;
-                return (
-                  <div className="hidden lg:flex flex-col h-full min-h-0 overflow-hidden shrink-0 border-l border-[#00E5FF]/25 bg-[#070B16]">
-                    {dock.showSwitcher && (
-                      <div
-                        data-testid="hud-dock-switcher"
-                        className="grid grid-cols-2 gap-1 p-1.5 bg-[#0B1226] border-b border-[#00E5FF]/20 text-[10px] font-mono shrink-0"
-                      >
-                        <button
-                          type="button"
-                          onClick={() => setPreferredHud('ofs')}
-                          className={`px-2 py-1 rounded font-bold transition ${
-                            dock.renderOfsHud
-                              ? 'bg-[#00E5FF]/20 text-[#00E5FF] border border-[#00E5FF]/40'
-                              : 'text-zinc-400 hover:text-white border border-transparent'
-                          }`}
-                        >
-                          Order Flow HUD
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setPreferredHud('qmx')}
-                          className={`px-2 py-1 rounded font-bold transition ${
-                            dock.renderQmxHud
-                              ? 'bg-[#00FFA3]/20 text-[#00FFA3] border border-[#00FFA3]/40'
-                              : 'text-zinc-400 hover:text-white border border-transparent'
-                          }`}
-                        >
-                          Quantum X-Ray HUD
-                        </button>
-                      </div>
-                    )}
-                    <div className="flex-1 min-h-0 overflow-hidden">
-                      {dock.renderOfsHud && ofsReport && <OrderFlowHudPanel report={ofsReport} />}
-                      {dock.renderQmxHud && qmxReport && <QuantumMarketXrayHudPanel report={qmxReport} />}
+                {chartMode === 'vela-workspace' && (
+                  <div className="w-full h-full flex flex-col">
+                    <div
+                      ref={velaWorkspaceRef}
+                      className="w-full flex-1 bg-zinc-950 text-white"
+                    />
+                    <div className="px-2.5 py-1.5 bg-zinc-900 border-t border-zinc-800 text-[11px] text-zinc-400 flex items-center justify-between shrink-0">
+                      <span>Multi-Chart Grid &bull; Layout: {velaLayout.toUpperCase()}</span>
+                      <span className="text-zinc-500 font-mono">Yahoo v8 (10–20m delayed)</span>
                     </div>
                   </div>
-                );
-              })()}
+                )}
+
+                {chartMode === 'svg-fallback' && (
+                  <div className="w-full overflow-x-auto p-2">
+                    <svg
+                      viewBox={`0 0 ${svgWidth} ${svgPriceHeight + 40}`}
+                      className="w-full h-auto min-w-[700px] select-none font-mono"
+                    >
+                      <rect x="0" y="0" width={svgWidth} height={svgPriceHeight} fill="#09090b" rx="6" />
+                      {candles.map((c, i) => {
+                        const x = getSvgX(i);
+                        const yOpen = getSvgY(c.open);
+                        const yClose = getSvgY(c.close);
+                        const yHigh = getSvgY(c.high);
+                        const yLow = getSvgY(c.low);
+                        const isGreen = c.close >= c.open;
+                        return (
+                          <g key={c.timestamp}>
+                            <line
+                              x1={x}
+                              y1={yHigh}
+                              x2={x}
+                              y2={yLow}
+                              stroke={isGreen ? '#10b981' : '#f43f5e'}
+                              strokeWidth="1.2"
+                            />
+                            <rect
+                              x={x - 3}
+                              y={Math.min(yOpen, yClose)}
+                              width="6"
+                              height={Math.max(2, Math.abs(yClose - yOpen))}
+                              fill={isGreen ? '#10b981' : '#f43f5e'}
+                            />
+                          </g>
+                        );
+                      })}
+                    </svg>
+                  </div>
+                )}
+
+                {/* RULER / MEASUREMENT HUD */}
+                {showRulerHUD && (
+                  <div className="absolute top-3 right-3 z-20 bg-zinc-950/95 border border-sky-500/40 p-2.5 rounded-lg text-xs font-mono shadow-xl backdrop-blur-md space-y-1">
+                    <div className="flex items-center space-x-1.5 text-sky-400 font-bold border-b border-zinc-800 pb-1">
+                      <Ruler className="w-3.5 h-3.5" />
+                      <span>Range Measurement:</span>
+                    </div>
+                    <div className="flex justify-between gap-4 text-zinc-300 tabular-nums">
+                      <span className="text-zinc-500">&Delta; Price:</span>
+                      <span className="font-bold text-emerald-400">+${rangeDeltaPrice.toFixed(2)}</span>
+                    </div>
+                    <div className="flex justify-between gap-4 text-zinc-300 tabular-nums">
+                      <span className="text-zinc-500">&Delta; %:</span>
+                      <span className="font-bold text-emerald-400">+{rangeDeltaPct.toFixed(2)}%</span>
+                    </div>
+                    <div className="flex justify-between gap-4 text-zinc-300 tabular-nums">
+                      <span className="text-zinc-500">Bars in view:</span>
+                      <span className="font-bold text-white">{candles.length}</span>
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              {/* NON-BLOCKING RIGHT TELEMETRY INSPECTOR DRAWER */}
+              {chartMode === 'vela-pro' && (
+                <ChartTelemetryDrawer
+                  isOpen={telemetryOpen}
+                  onClose={() => setTelemetryOpen(false)}
+                  activeTab={telemetryTab}
+                  onSelectTab={setTelemetryTab}
+                  pineResults={activePineOverlayResults}
+                  superTrendReport={isSuperTrendActive ? superTrendReport : null}
+                  ofsReport={isOfsActive ? ofsReport : null}
+                  qmxReport={isQmxActive ? qmxReport : null}
+                  showFloatingHud={showFloatingHud}
+                  onToggleFloatingHud={() => setShowFloatingHud((prev) => !prev)}
+                />
+              )}
             </div>
           </div>
 
-          {!isExpanded && ((isSuperKumoActive && superKumoReport) || (isVolumeSpikeActive && volumeSpikeReport)) && (
-            <div className="mt-2.5 grid grid-cols-1 md:grid-cols-2 gap-2.5 shrink-0">
-              {isSuperKumoActive && superKumoReport && (
-                <div
-                  data-testid="superkumo-hud-card"
-                  className="bg-zinc-950/90 border border-zinc-800 rounded-lg px-3 py-2 text-[11px] font-mono tabular-nums shadow-sm"
+          {/* SLIM CHART CONTROL FOOTER (Sub-pane collapse chevrons, Zoom +/- / Fit & Apache-2.0 Vela attribution) */}
+          {chartMode === 'vela-pro' && (
+            <div className="mt-1.5 pt-1.5 border-t border-zinc-800/90 flex flex-wrap items-center justify-between gap-2 text-[11px] text-zinc-400 shrink-0">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  data-testid="toggle-pane-macd-btn"
+                  onClick={() => setCollapsedPanes((p) => ({ ...p, macd: !p.macd }))}
+                  className={`flex items-center gap-1 px-2 py-0.5 rounded border text-[10.5px] font-mono transition ${
+                    collapsedPanes.macd
+                      ? 'bg-zinc-950 text-zinc-500 border-zinc-800'
+                      : 'bg-zinc-950 text-sky-300 border-zinc-800 hover:border-sky-500/40'
+                  }`}
+                  title={collapsedPanes.macd ? 'Expand MACD pane' : 'Collapse MACD pane'}
                 >
-                  <div className="flex items-center justify-between gap-2 pb-1 mb-1.5 border-b border-zinc-800/80">
-                    <span className="font-bold text-zinc-200">SuperKumo MPro</span>
-                    <span className={superKumoReport.dashboard.trend === 'UP' ? 'text-emerald-400 font-bold' : 'text-rose-400 font-bold'}>
-                      {superKumoReport.dashboard.trend} {superKumoReport.dashboard.trend === 'UP' ? '▲' : '▼'}
-                    </span>
-                  </div>
-                  <div className="grid grid-cols-2 gap-x-4 gap-y-1 text-zinc-400">
-                    <div className="flex justify-between gap-2">
-                      <span>Last:</span>
-                      <span className="text-zinc-100 truncate">{superKumoReport.dashboard.lastSignalText}</span>
-                    </div>
-                    <div className="flex justify-between gap-2">
-                      <span>Trail Stop:</span>
-                      <span className="text-zinc-100">{superKumoReport.dashboard.trailStop !== null ? `$${superKumoReport.dashboard.trailStop.toFixed(2)}` : '—'}</span>
-                    </div>
-                    <div className="flex justify-between gap-2">
-                      <span>Tenkan / Kijun:</span>
-                      <span className="text-zinc-100">${superKumoReport.dashboard.tenkan.toFixed(2)} / ${superKumoReport.dashboard.kijun.toFixed(2)}</span>
-                    </div>
-                    <div className="flex justify-between gap-2">
-                      <span>ADX / Room:</span>
-                      <span className={superKumoReport.dashboard.roomUpOk ? 'text-emerald-300' : 'text-amber-300'}>
-                        {superKumoReport.dashboard.adx.toFixed(1)} · {superKumoReport.dashboard.roomUpOk ? 'Room OK' : 'Tight S/R'}
-                      </span>
-                    </div>
-                  </div>
-                </div>
-              )}
+                  <span>MACD</span>
+                  {collapsedPanes.macd ? <ChevronUp className="w-3 h-3" /> : <ChevronDown className="w-3 h-3" />}
+                </button>
 
-              {isVolumeSpikeActive && volumeSpikeReport && (
-                <div
-                  data-testid="volume-spike-hud-card"
-                  className="bg-zinc-950/90 border border-zinc-800 rounded-lg px-3 py-2 text-[11px] font-mono tabular-nums shadow-sm"
+                <button
+                  type="button"
+                  data-testid="toggle-pane-rsi-btn"
+                  onClick={() => setCollapsedPanes((p) => ({ ...p, rsi: !p.rsi }))}
+                  className={`flex items-center gap-1 px-2 py-0.5 rounded border text-[10.5px] font-mono transition ${
+                    collapsedPanes.rsi
+                      ? 'bg-zinc-950 text-zinc-500 border-zinc-800'
+                      : 'bg-zinc-950 text-purple-300 border-zinc-800 hover:border-purple-500/40'
+                  }`}
+                  title={collapsedPanes.rsi ? 'Expand RSI pane' : 'Collapse RSI pane'}
                 >
-                  <div className="flex items-center justify-between gap-2 pb-1 mb-1.5 border-b border-zinc-800/80">
-                    <span className="font-bold text-zinc-200">Vol Spike &amp; Change Pro</span>
-                    <span
-                      className={`font-bold ${
-                        volumeSpikeReport.dashboard.mtfSentimentScore >= 2
-                          ? 'text-emerald-400'
-                          : volumeSpikeReport.dashboard.mtfSentimentScore <= -2
-                            ? 'text-rose-400'
-                            : 'text-amber-300'
-                      }`}
-                    >
-                      {volumeSpikeReport.dashboard.mtfSentimentScore > 0 ? '+' : ''}
-                      {volumeSpikeReport.dashboard.mtfSentimentScore}/10 {volumeSpikeReport.dashboard.sentimentLabel}
-                    </span>
-                  </div>
-                  <div className="grid grid-cols-2 gap-x-4 gap-y-1 text-zinc-400">
-                    <div className="flex justify-between gap-2">
-                      <span>Z-Score / MA:</span>
-                      <span className={volumeSpikeReport.dashboard.isSpike ? 'text-amber-300 font-bold' : 'text-zinc-100'}>
-                        {volumeSpikeReport.dashboard.zScore.toFixed(2)}σ ({volumeSpikeReport.dashboard.pctOfMa}% MA)
-                        {volumeSpikeReport.dashboard.isChurn ? ' · CHURN' : ''}
-                      </span>
-                    </div>
-                    <div className="flex justify-between gap-2">
-                      <span>Buy / Sell:</span>
-                      <span className="text-zinc-100">
-                        <strong className="text-emerald-400">{volumeSpikeReport.dashboard.buyPct.toFixed(0)}%</strong>
-                        {' / '}
-                        <strong className="text-rose-400">{volumeSpikeReport.dashboard.sellPct.toFixed(0)}%</strong>
-                      </span>
-                    </div>
-                    <div className="flex justify-between gap-2">
-                      <span>Wk Delta:</span>
-                      <span className="text-zinc-100">
-                        {volumeSpikeReport.dashboard.weekDeltaChgPct !== null
-                          ? `${volumeSpikeReport.dashboard.weekDeltaChgPct >= 0 ? '+' : ''}${volumeSpikeReport.dashboard.weekDeltaChgPct.toFixed(0)}%`
-                          : '—'}
-                      </span>
-                    </div>
-                    <div className="flex justify-between gap-2">
-                      <span>Mo Delta:</span>
-                      <span className="text-zinc-100">
-                        {volumeSpikeReport.dashboard.monthDeltaChgPct !== null
-                          ? `${volumeSpikeReport.dashboard.monthDeltaChgPct >= 0 ? '+' : ''}${volumeSpikeReport.dashboard.monthDeltaChgPct.toFixed(0)}%`
-                          : '—'}
-                      </span>
-                    </div>
-                  </div>
-                </div>
-              )}
-            </div>
-          )}
+                  <span>RSI</span>
+                  {collapsedPanes.rsi ? <ChevronUp className="w-3 h-3" /> : <ChevronDown className="w-3 h-3" />}
+                </button>
 
-          {/* Indicator Footnotes / Legend (hidden in fullscreen so 100% of vertical space goes to Candles/MACD/RSI/Time Axis) */}
-          {!isExpanded && (
-            <div className="mt-2.5 pt-2 border-t border-zinc-800 flex flex-wrap items-center justify-between text-[11px] text-zinc-500 gap-2 shrink-0">
-              <div className="flex items-center space-x-4">
-                <span className="flex items-center gap-1.5">
-                  <span className="w-2.5 h-2.5 rounded-sm bg-emerald-500"></span>
-                  <span>Bullish Candle / 23.6% Trigger</span>
-                </span>
-                <span className="flex items-center gap-1.5">
-                  <span className="w-2.5 h-2.5 rounded-sm bg-rose-500"></span>
-                  <span>Bearish Candle / Stop Loss</span>
-                </span>
-                <span className="flex items-center gap-1.5">
-                  <span className="w-2.5 h-2.5 rounded-sm bg-amber-500"></span>
-                  <span>61.8% Golden Pocket TP2</span>
-                </span>
-                <span className="flex items-center gap-1.5">
-                  <span className="w-2.5 h-2.5 rounded-sm bg-sky-400"></span>
-                  <span>MACD Line / 38.2% TP1</span>
-                </span>
+                {hasCustomSubPane && (
+                  <button
+                    type="button"
+                    data-testid="toggle-pane-custom-btn"
+                    onClick={() => setCollapsedPanes((p) => ({ ...p, custom: !p.custom }))}
+                    className={`flex items-center gap-1 px-2 py-0.5 rounded border text-[10.5px] font-mono transition ${
+                      collapsedPanes.custom
+                        ? 'bg-zinc-950 text-zinc-500 border-zinc-800'
+                        : 'bg-zinc-950 text-emerald-300 border-zinc-800 hover:border-emerald-500/40'
+                    }`}
+                    title={collapsedPanes.custom ? 'Expand lower oscillator sub-pane' : 'Collapse lower oscillator sub-pane'}
+                  >
+                    <span>Sub-Pane</span>
+                    {collapsedPanes.custom ? <ChevronUp className="w-3 h-3" /> : <ChevronDown className="w-3 h-3" />}
+                  </button>
+                )}
+
+                <div className="flex items-center gap-0.5 pl-1 border-l border-zinc-800 ml-0.5">
+                  <button
+                    type="button"
+                    onClick={handleZoomIn}
+                    className="p-1 hover:bg-zinc-800 text-zinc-400 hover:text-white rounded transition"
+                    title="Zoom In (+)"
+                  >
+                    <ZoomIn className="w-3.5 h-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleZoomOut}
+                    className="p-1 hover:bg-zinc-800 text-zinc-400 hover:text-white rounded transition"
+                    title="Zoom Out (-)"
+                  >
+                    <ZoomOut className="w-3.5 h-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleFitContent}
+                    className="p-1 hover:bg-zinc-800 text-zinc-400 hover:text-white rounded transition"
+                    title="Fit Content (Alt+R)"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" />
+                  </button>
+                </div>
               </div>
-              <div className="font-mono text-zinc-500">
-                Style: <strong className="text-emerald-400 uppercase">{candleStyle}</strong> &bull; Scale: <strong className="text-amber-400 uppercase">{scaleMode}</strong> &bull; Engine: Vela Studio
+
+              <div className="font-mono text-[10.5px] text-zinc-500 uppercase whitespace-nowrap">
+                {candleStyle} &bull; {scaleMode} &bull; Vela Studio
               </div>
             </div>
           )}
         </div>
 
-        {/* Right col: Chart & POC Reader + Setup Blueprint + SEC Filing Insight (Hidden when in expanded fullscreen) */}
+        {/* Right Col: Height-Bounded Tabbed Rail (Levels & POC | Setup & Read | SEC) */}
         {!isExpanded && (
-          <div className="space-y-4">
-            <ChartPocReaderPanel reading={chartPocReading} structuralReading={marketStructuralSummary} />
-            {activeSetup ? (
-              <div className="bg-zinc-900 border border-zinc-800 rounded-xl p-4 space-y-3.5 shadow-xl">
-                <div className="flex items-center justify-between pb-2.5 border-b border-zinc-800">
-                  <div className="flex items-center space-x-2">
-                    <Sliders className="w-4 h-4 text-emerald-400" />
-                    <span className="text-xs font-bold text-white tracking-wide">SETUP BLUEPRINT</span>
-                  </div>
-                  <span className="text-xs font-bold text-emerald-400 bg-emerald-500/10 px-2 py-0.5 rounded border border-emerald-500/30">
-                    Score: {activeSetup.qualityScore}%
-                  </span>
-                </div>
-
-                {/* Exact Geometry */}
-                <div className="space-y-2 text-xs font-mono">
-                  <div className="flex justify-between items-center py-1 border-b border-zinc-800/60">
-                    <span className="text-zinc-400">Trigger (23.6%):</span>
-                    <span className="text-emerald-400 font-bold">${activeSetup.triggerPrice.toFixed(2)}</span>
-                  </div>
-                  <div className="flex justify-between items-center py-1 border-b border-zinc-800/60">
-                    <span className="text-zinc-400">Stop Loss:</span>
-                    <span className="text-rose-400 font-bold">${activeSetup.stopLoss.toFixed(2)}</span>
-                  </div>
-                  <div className="flex justify-between items-center py-1 border-b border-zinc-800/60">
-                    <span className="text-zinc-400">Target 1 (38.2%):</span>
-                    <span className="text-blue-400 font-bold">${activeSetup.targets.tp1.toFixed(2)}</span>
-                  </div>
-                  <div className="flex justify-between items-center py-1 border-b border-zinc-800/60">
-                    <span className="text-zinc-400">Target 2 (61.8%):</span>
-                    <span className="text-amber-400 font-bold">${activeSetup.targets.tp2.toFixed(2)}</span>
-                  </div>
-                  <div className="flex justify-between items-center py-1 border-b border-zinc-800/60">
-                    <span className="text-zinc-400">Risk/Reward:</span>
-                    <span className="text-white font-bold bg-zinc-800 px-2 py-0.5 rounded">
-                      1 : {activeSetup.riskRewardRatio}
-                    </span>
-                  </div>
-                </div>
-
-                {/* 3-Tranche Scaling Plan */}
-                <div className="p-3 bg-zinc-950 rounded-lg border border-zinc-800/80 space-y-1.5 text-[11px]">
-                  <div className="font-semibold text-zinc-200 flex items-center justify-between">
-                    <span>3-Tranche Scaling:</span>
-                    <span className="text-emerald-400 text-[10px]">33 / 33 / 34</span>
-                  </div>
-                  <div className="text-zinc-400 space-y-1">
-                    <div className="flex items-start gap-1.5">
-                      <span className="text-emerald-400 font-bold">1.</span>
-                      <span>{activeSetup.scalingTranches.tranche1}</span>
-                    </div>
-                    <div className="flex items-start gap-1.5">
-                      <span className="text-sky-400 font-bold">2.</span>
-                      <span>{activeSetup.scalingTranches.tranche2}</span>
-                    </div>
-                    <div className="flex items-start gap-1.5">
-                      <span className="text-amber-400 font-bold">3.</span>
-                      <span>{activeSetup.scalingTranches.tranche3}</span>
-                    </div>
-                  </div>
-                </div>
-
-                {onOpenCalculator && (
-                  <button
-                    onClick={() => onOpenCalculator(activeSetup)}
-                    className="w-full py-2.5 bg-emerald-500 hover:bg-emerald-400 text-zinc-950 font-bold text-xs rounded-lg transition shadow-lg shadow-emerald-500/20 flex items-center justify-center gap-2"
-                  >
-                    <Calculator className="w-4 h-4" />
-                    <span>Position Sizing Calculator</span>
-                  </button>
-                )}
-              </div>
-            ) : (
-              <div className="bg-zinc-900 border border-zinc-800 rounded-xl p-5 text-center text-xs text-zinc-400 shadow-xl">
-                <Layers className="w-8 h-8 text-zinc-600 mx-auto mb-2" />
-                <div className="font-semibold text-white">No Divergence in Current Window</div>
-                <p className="mt-1 text-zinc-500 leading-relaxed">
-                  Switch timeframe (e.g. 15m, 1h, 1d) or pick an active setup from the Live Scanner tab.
-                </p>
-              </div>
-            )}
-
-            {/* SEC EDGAR Intelligence Card */}
-            <div className="bg-zinc-900 border border-zinc-800 rounded-xl p-4 space-y-2.5 shadow-xl">
-              <div className="flex items-center justify-between pb-2 border-b border-zinc-800">
-                <div className="flex items-center space-x-2">
-                  <FileText className="w-4 h-4 text-violet-400" />
-                  <span className="text-xs font-bold text-white">SEC EDGAR Filings</span>
-                </div>
-                <span className="text-[10px] text-zinc-500 font-mono">Free SEC REST API</span>
-              </div>
-
-              {secData && secData.available ? (
-                <div className="space-y-2">
-                  <div className="text-xs text-zinc-300">
-                    Issuer: <span className="text-white font-medium">{secData.entityName || symbol}</span>
-                  </div>
-                  <div className="space-y-1.5">
-                    {secData.filings.slice(0, 3).map((f: any, idx: number) => (
-                      <div
-                        key={idx}
-                        className="p-2 rounded bg-zinc-950 border border-zinc-800/80 text-[11px] flex items-center justify-between"
-                      >
-                        <div>
-                          <span className="font-bold text-violet-400">Form {f.form}</span>
-                          <div className="text-zinc-400 text-[10px] truncate max-w-[170px]">
-                            {f.description}
-                          </div>
-                        </div>
-                        <span className="text-zinc-500 text-[10px] font-mono">{f.filingDate}</span>
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              ) : (
-                <p className="text-xs text-zinc-400 leading-relaxed">
-                  SEC EDGAR filings are queried for US stocks using official SEC CIK numbers.
-                </p>
-              )}
-            </div>
-          </div>
+          <ChartRightRail
+            symbol={symbol}
+            chartPocReading={chartPocReading}
+            marketStructuralSummary={marketStructuralSummary}
+            effectiveVolumeProfile={effectiveVolumeProfile}
+            activeSetup={activeSetup}
+            onOpenCalculator={onOpenCalculator}
+            secData={secData}
+            isSuperKumoActive={isSuperKumoActive}
+            superKumoReport={superKumoReport}
+            isVolumeSpikeActive={isVolumeSpikeActive}
+            volumeSpikeReport={volumeSpikeReport}
+          />
         )}
       </div>
 

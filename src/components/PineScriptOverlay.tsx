@@ -9,8 +9,12 @@ import {
   createPillCollisionPlacer,
   drawOverlayPill,
   estimateOverlayPillSize,
+  filterSignalItemsByDensity,
+  getAllPaneBounds,
   getPrimaryPaneBounds,
   syncCanvasToContainer,
+  type ChartDensityMode,
+  type OverlayRect,
 } from '../utils/chartOverlayPrimitives';
 
 interface PineScriptOverlayProps {
@@ -19,6 +23,9 @@ interface PineScriptOverlayProps {
   containerRef: React.RefObject<HTMLDivElement | null>;
   results: PineExecutionResult[];
   subPaneSeriesMap?: Record<string, ISeriesApi<any>>;
+  density?: ChartDensityMode;
+  showFloatingHud?: boolean;
+  reservedRects?: OverlayRect[];
 }
 
 function drawPolygonFillSegment(
@@ -49,37 +56,19 @@ function getPane3Rect(
   primaryPlotWidth: number,
   primaryPaneHeight: number
 ): { top: number; height: number; width: number } | null {
-  try {
-    const panes = chart.panes?.();
-    if (panes && panes.length > 3) {
-      const el = panes[3].getHTMLElement?.();
-      const size = chart.paneSize?.(3);
-      if (el) {
-        const h = size?.height && size.height > 20 ? Math.floor(size.height) : el.clientHeight;
-        const w = size?.width && size.width > 60 ? Math.floor(size.width) : primaryPlotWidth;
-        // Sum preceding panes heights + 1px separators if offsetTop is 0
-        let top = el.offsetTop || 0;
-        if (top <= 0) {
-          top = 0;
-          for (let i = 0; i < 3; i++) {
-            const pSize = chart.paneSize?.(i);
-            const pEl = panes[i]?.getHTMLElement?.();
-            top += (pSize?.height || pEl?.clientHeight || 0) + 1;
-          }
-        }
-        if (h > 24 && top < totalHeight) {
-          return { top, height: h, width: w };
-        }
-      }
-    }
-  } catch {
-    // ignore teardown edge cases
+  const allPanes = getAllPaneBounds(chart, totalWidth, totalHeight);
+  const p3 = allPanes.find((p) => p.index === 3);
+  if (p3 && p3.height > 24) {
+    return { top: p3.top, height: p3.height, width: p3.width };
   }
-  // Safe structural estimate if chart.panes isn't exposing offsetTop yet
   const remaining = totalHeight - primaryPaneHeight;
   if (remaining > 90) {
     const estH = Math.floor(remaining * 0.32);
-    return { top: totalHeight - estH - 26, height: estH, width: primaryPlotWidth || Math.max(100, totalWidth - 60) };
+    return {
+      top: totalHeight - estH - 26,
+      height: estH,
+      width: primaryPlotWidth || Math.max(100, totalWidth - 60),
+    };
   }
   return null;
 }
@@ -90,6 +79,9 @@ export const PineScriptOverlay: React.FC<PineScriptOverlayProps> = ({
   containerRef,
   results,
   subPaneSeriesMap = {},
+  density = 'standard',
+  showFloatingHud = false,
+  reservedRects = [],
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const [collapsedTables, setCollapsedTables] = useState<Record<string, boolean>>({});
@@ -144,7 +136,7 @@ export const PineScriptOverlay: React.FC<PineScriptOverlayProps> = ({
 
     let rafId = 0;
 
-    const renderOverlay = () => {
+    const renderOverlay = (frameTs: number = performance.now()) => {
       if (!canvasRef.current || !containerRef.current || !chart || !mainSeries) return;
 
       const synced = syncCanvasToContainer(canvasRef.current, containerRef.current);
@@ -161,10 +153,10 @@ export const PineScriptOverlay: React.FC<PineScriptOverlayProps> = ({
       const nextPane3Height = pane3Rect ? pane3Rect.height : null;
 
       setPaneBox((prev) =>
-        Math.abs(prev.rightOffset - nextRightOffset) >= 2 ||
-        Math.abs(prev.paneHeight - paneHeight) >= 2 ||
-        Math.abs(prev.paneBottomOffset - nextPaneBottomOffset) >= 2 ||
-        Math.abs(prev.plotWidth - plotWidth) >= 4 ||
+        prev.rightOffset !== nextRightOffset ||
+        prev.paneHeight !== paneHeight ||
+        prev.paneBottomOffset !== nextPaneBottomOffset ||
+        prev.plotWidth !== plotWidth ||
         prev.pane3Top !== nextPane3Top ||
         prev.pane3Height !== nextPane3Height
           ? {
@@ -231,9 +223,11 @@ export const PineScriptOverlay: React.FC<PineScriptOverlayProps> = ({
         const placer = createPillCollisionPlacer({
           plotWidth,
           paneHeight,
-          topMargin: 28,
-          bottomMargin: 28,
-          padding: 3,
+          topMargin: 8,
+          bottomMargin: 10,
+          padding: 4,
+          reservedRects,
+          sharedFrame: { keyObject: chart, frameKey: Math.round(frameTs) },
         });
 
         ctx.save();
@@ -415,8 +409,21 @@ export const PineScriptOverlay: React.FC<PineScriptOverlayProps> = ({
             ctx.restore();
           }
 
-          // 6. Plotshape / Plotchar / Plotarrow Markers
-          for (const sh of res.shapes) {
+          // 6. Plotshape / Plotchar / Plotarrow Markers (density-aware & collision-free)
+          const visibleShapes = filterSignalItemsByDensity(
+            res.shapes,
+            density,
+            (sh, idx) => {
+              const labelUpper = `${sh.text || ''} ${sh.char || ''}`.toUpperCase();
+              const base = idx / Math.max(1, res.shapes.length);
+              if (labelUpper.includes('PRIME') || labelUpper.includes('★')) return 10 + base;
+              if (labelUpper.includes('BUY') || labelUpper.includes('UP')) return 8 + base;
+              if (labelUpper.includes('WEAK') || labelUpper.includes('FADE')) return 6 + base;
+              return 4 + base;
+            },
+            14
+          );
+          for (const sh of visibleShapes) {
             const x = timeToX(sh.time);
             const rawY = priceToY(sh.price);
             if (x === null || x < 4 || x > plotWidth - 4) continue;
@@ -512,7 +519,13 @@ export const PineScriptOverlay: React.FC<PineScriptOverlayProps> = ({
           }
 
           // 7. Pine Strategy Trades
-          for (const tr of res.strategyTrades) {
+          const visibleTrades = filterSignalItemsByDensity(
+            res.strategyTrades,
+            density,
+            (_tr, idx) => 5 + idx / Math.max(1, res.strategyTrades.length),
+            12
+          );
+          for (const tr of visibleTrades) {
             const x = timeToX(tr.time);
             const y = priceToY(tr.price);
             if (x === null || y === null || x < 4 || x > plotWidth - 4) continue;
@@ -699,7 +712,7 @@ export const PineScriptOverlay: React.FC<PineScriptOverlayProps> = ({
 
     const scheduleRender = () => {
       cancelAnimationFrame(rafId);
-      rafId = requestAnimationFrame(renderOverlay);
+      rafId = requestAnimationFrame((ts) => renderOverlay(ts));
     };
 
     scheduleRender();
@@ -721,7 +734,7 @@ export const PineScriptOverlay: React.FC<PineScriptOverlayProps> = ({
       }
       ro.disconnect();
     };
-  }, [chart, mainSeries, containerRef, activeResults, subPaneSeriesMap]);
+  }, [chart, mainSeries, containerRef, activeResults, subPaneSeriesMap, density, reservedRects]);
 
   if (activeResults.length === 0) return null;
 
@@ -870,8 +883,8 @@ export const PineScriptOverlay: React.FC<PineScriptOverlayProps> = ({
         className="absolute inset-0 w-full h-full pointer-events-none z-10"
       />
 
-      {allOverlayTables.map((item) => renderTableCard(item, 'overlay'))}
-      {allSubPaneTables.map((item) => renderTableCard(item, 'subpane'))}
+      {showFloatingHud && allOverlayTables.map((item) => renderTableCard(item, 'overlay'))}
+      {showFloatingHud && allSubPaneTables.map((item) => renderTableCard(item, 'subpane'))}
     </>
   );
 };

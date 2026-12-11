@@ -78,7 +78,9 @@ describe('chartLayouts & Gabz_Supertrend integration', () => {
     );
 
     const layouts = loadChartLayouts();
-    assert.ok(layouts.some((l) => l.id === 'my-old-layout'));
+    const legacyMigrated = layouts.find((l) => l.id === 'my-old-layout');
+    assert.ok(legacyMigrated);
+    assert.equal(legacyMigrated.density, 'standard', 'Legacy layout without density must migrate to standard');
     assert.ok(layouts.some((l) => l.id === GABZ_SUPERTREND_LAYOUT_ID));
   });
 
@@ -93,8 +95,11 @@ describe('chartLayouts & Gabz_Supertrend integration', () => {
       showLuxAlgoNWE: false,
       showVolumeProfile: true,
       showInstitutionalZones: false,
+      density: 'analysis',
     });
     assert.ok(layouts.some((l) => l.id === savedLayout.id && l.name === 'Swing Momentum'));
+    assert.equal(savedLayout.density, 'analysis');
+    assert.equal(loadChartLayouts().find((l) => l.id === savedLayout.id)?.density, 'analysis');
     assert.equal(localStorage.getItem(ACTIVE_CHART_LAYOUT_STORAGE_KEY), savedLayout.id);
 
     // Built-in preset cannot be deleted

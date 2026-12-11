@@ -132,12 +132,32 @@ export function syncCanvasToContainer(
   return { width, height, ctx };
 }
 
+export type ChartDensityMode = 'minimal' | 'standard' | 'analysis';
+
+export interface OverlayRect {
+  leftX: number;
+  topY: number;
+  width: number;
+  height: number;
+}
+
+export interface PaneRect {
+  index: number;
+  top: number;
+  height: number;
+  width: number;
+}
+
 export function getPrimaryPaneHeight(
   chart: IChartApi,
   totalHeight: number,
   fallbackRatio: number = 0.65
 ): number {
   try {
+    const size = chart.paneSize?.(0);
+    if (size && size.height > 40) {
+      return Math.floor(size.height);
+    }
     const panes = chart.panes?.();
     if (panes && panes.length > 0) {
       const el = panes[0].getHTMLElement?.();
@@ -174,6 +194,43 @@ export function getPrimaryPaneBounds(
   };
 }
 
+export function getAllPaneBounds(
+  chart: IChartApi,
+  totalWidth: number,
+  totalHeight: number
+): PaneRect[] {
+  const result: PaneRect[] = [];
+  try {
+    const panes = chart.panes?.() ?? [];
+    let runningTop = 0;
+    for (let i = 0; i < panes.length; i++) {
+      const pSize = chart.paneSize?.(i);
+      const pEl = panes[i]?.getHTMLElement?.();
+      const h =
+        pSize && pSize.height > 4
+          ? Math.floor(pSize.height)
+          : pEl && pEl.clientHeight > 4
+            ? Math.floor(pEl.clientHeight)
+            : 0;
+      const w =
+        pSize && pSize.width > 40
+          ? Math.floor(pSize.width)
+          : pEl && pEl.clientWidth > 40
+            ? Math.floor(pEl.clientWidth)
+            : Math.max(100, Math.floor(totalWidth - 58));
+      const elTop = pEl?.offsetTop;
+      const top = typeof elTop === 'number' && elTop > 0 ? elTop : runningTop;
+      if (h > 0 && top < totalHeight) {
+        result.push({ index: i, top, height: h, width: w });
+      }
+      runningTop = top + h + 1;
+    }
+  } catch {
+    // Fallback below if chart is mid-teardown
+  }
+  return result;
+}
+
 export interface PillPlacementRect {
   leftX: number;
   centerY: number;
@@ -191,7 +248,17 @@ export interface PillCollisionPlacer {
     align?: 'left' | 'center' | 'right';
     nudgeOffsets?: number[];
   }) => { leftX: number; centerY: number } | null;
+  reserveRect: (rect: OverlayRect) => void;
+  getPlacedRects: () => readonly PillPlacementRect[];
 }
+
+interface FrameRegistryEntry {
+  frameKey: number;
+  placed: PillPlacementRect[];
+  reservedKeys: Set<string>;
+}
+
+const chartFrameRegistries = new WeakMap<object, FrameRegistryEntry>();
 
 export function createPillCollisionPlacer(bounds: {
   plotWidth: number;
@@ -199,17 +266,59 @@ export function createPillCollisionPlacer(bounds: {
   topMargin?: number;
   bottomMargin?: number;
   padding?: number;
+  reservedRects?: OverlayRect[];
+  sharedFrame?: { keyObject: object | null; frameKey: number } | null;
 }): PillCollisionPlacer {
   const {
     plotWidth,
     paneHeight,
-    topMargin = 28,
+    topMargin = 10,
     bottomMargin = 6,
     padding = 4,
+    reservedRects = [],
+    sharedFrame = null,
   } = bounds;
-  const placed: PillPlacementRect[] = [];
+
+  let placed: PillPlacementRect[] = [];
+  let reservedKeys: Set<string> | null = null;
+
+  if (sharedFrame?.keyObject) {
+    let entry = chartFrameRegistries.get(sharedFrame.keyObject);
+    if (!entry || entry.frameKey !== sharedFrame.frameKey) {
+      entry = {
+        frameKey: sharedFrame.frameKey,
+        placed: [],
+        reservedKeys: new Set<string>(),
+      };
+      chartFrameRegistries.set(sharedFrame.keyObject, entry);
+    }
+    placed = entry.placed;
+    reservedKeys = entry.reservedKeys;
+  }
+
+  const reserveRect = (rect: OverlayRect) => {
+    if (rect.width <= 0 || rect.height <= 0) return;
+    const key = `${Math.round(rect.leftX)}:${Math.round(rect.topY)}:${Math.round(rect.width)}:${Math.round(rect.height)}`;
+    if (reservedKeys) {
+      if (reservedKeys.has(key)) return;
+      reservedKeys.add(key);
+    }
+    placed.push({
+      leftX: rect.leftX,
+      topY: rect.topY,
+      centerY: rect.topY + rect.height / 2,
+      width: rect.width,
+      height: rect.height,
+    });
+  };
+
+  for (const r of reservedRects) {
+    reserveRect(r);
+  }
 
   return {
+    reserveRect,
+    getPlacedRects: () => placed,
     tryPlace({
       x,
       y,
@@ -256,6 +365,22 @@ export function createPillCollisionPlacer(bounds: {
       return null;
     },
   };
+}
+
+export function filterSignalItemsByDensity<T>(
+  items: T[],
+  density: ChartDensityMode,
+  getPriority: (item: T, index: number) => number,
+  maxStandardCount: number = 10
+): T[] {
+  if (density === 'minimal') return [];
+  if (density === 'analysis' || items.length <= maxStandardCount) return items;
+  return items
+    .map((item, index) => ({ item, index, score: getPriority(item, index) }))
+    .sort((a, b) => b.score - a.score || b.index - a.index)
+    .slice(0, maxStandardCount)
+    .sort((a, b) => a.index - b.index)
+    .map((entry) => entry.item);
 }
 
 export function estimateOverlayPillSize(

@@ -9,10 +9,13 @@ import {
   createPillCollisionPlacer,
   drawOverlayPill,
   estimateOverlayPillSize,
+  filterSignalItemsByDensity,
   formatOverlayPrice,
   getPrimaryPaneBounds,
   resolveSuperTrendHudLayout,
   syncCanvasToContainer,
+  type ChartDensityMode,
+  type OverlayRect,
 } from '../utils/chartOverlayPrimitives';
 import { Eye, EyeOff, TrendingUp } from 'lucide-react';
 
@@ -46,6 +49,10 @@ interface SuperTrendProOverlayProps {
   onHideOverlay?: () => void;
   toolbarTopClass?: string;
   reservePriceLabelLane?: boolean;
+  density?: ChartDensityMode;
+  showFloatingHud?: boolean;
+  showInlineOverlayControls?: boolean;
+  reservedRects?: OverlayRect[];
 }
 
 const fmtPrice = (v: number | null | undefined) => formatOverlayPrice(v, 4);
@@ -115,6 +122,10 @@ export const SuperTrendProOverlay: React.FC<SuperTrendProOverlayProps> = ({
   onHideOverlay,
   toolbarTopClass = 'top-2',
   reservePriceLabelLane = false,
+  density = 'standard',
+  showFloatingHud = false,
+  showInlineOverlayControls = false,
+  reservedRects = [],
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const [internalToggles, setInternalToggles] = useState<SuperTrendVisualToggles>(
@@ -142,7 +153,7 @@ export const SuperTrendProOverlay: React.FC<SuperTrendProOverlayProps> = ({
 
     let rafId = 0;
 
-    const renderOverlay = () => {
+    const renderOverlay = (frameTs: number = performance.now()) => {
       if (!canvasRef.current || !containerRef.current || !chart || !mainSeries || !report) return;
 
       const synced = syncCanvasToContainer(canvasRef.current, containerRef.current);
@@ -155,16 +166,16 @@ export const SuperTrendProOverlay: React.FC<SuperTrendProOverlayProps> = ({
         plotWidth,
         paneHeight,
         reservePriceLabelLane,
-        showTable: toggles.table,
-        showLegend: toggles.legend,
+        showTable: showFloatingHud && toggles.table,
+        showLegend: showFloatingHud && toggles.legend,
       });
 
       const nextPaneBottomOffset = Math.max(8, Math.round(totalHeight - paneHeight + 6));
       setPaneBox((prev) =>
-        Math.abs(prev.rightOffset - hudLayout.rightOffset) >= 2 ||
+        prev.rightOffset !== hudLayout.rightOffset ||
         prev.priceLabelLanePx !== hudLayout.priceLabelLanePx ||
-        Math.abs(prev.paneHeight - paneHeight) >= 2 ||
-        Math.abs(prev.paneBottomOffset - nextPaneBottomOffset) >= 2
+        prev.paneHeight !== paneHeight ||
+        prev.paneBottomOffset !== nextPaneBottomOffset
           ? {
               rightOffset: hudLayout.rightOffset,
               priceLabelLanePx: hudLayout.priceLabelLanePx,
@@ -174,16 +185,16 @@ export const SuperTrendProOverlay: React.FC<SuperTrendProOverlayProps> = ({
           : prev
       );
 
-      // Reserve right-side telemetry card column + right-edge price-line lane so signal pills stay legible
+      // Reserve right-side telemetry card column + top-left anchored legend box + shared cross-layer frame
       const effectiveLabelWidth = hudLayout.effectiveLabelWidth;
-      const topMargin = toolbarTopClass.includes('9') ? 58 : toolbarTopClass.includes('16') ? 82 : 34;
-
       const placer = createPillCollisionPlacer({
         plotWidth: effectiveLabelWidth,
         paneHeight,
-        topMargin,
+        topMargin: showInlineOverlayControls ? 38 : 8,
         bottomMargin: 10,
         padding: 4,
+        reservedRects,
+        sharedFrame: { keyObject: chart, frameKey: Math.round(frameTs) },
       });
 
       ctx.save();
@@ -527,7 +538,7 @@ export const SuperTrendProOverlay: React.FC<SuperTrendProOverlayProps> = ({
 
     const scheduleRender = () => {
       cancelAnimationFrame(rafId);
-      rafId = requestAnimationFrame(renderOverlay);
+      rafId = requestAnimationFrame((ts) => renderOverlay(ts));
     };
 
     scheduleRender();
@@ -549,7 +560,7 @@ export const SuperTrendProOverlay: React.FC<SuperTrendProOverlayProps> = ({
       }
       ro.disconnect();
     };
-  }, [chart, mainSeries, containerRef, report, toggles, toolbarTopClass, reservePriceLabelLane]);
+  }, [chart, mainSeries, containerRef, report, toggles, showFloatingHud, showInlineOverlayControls, reservePriceLabelLane, density, reservedRects]);
 
   if (!report) return null;
 
@@ -562,7 +573,7 @@ export const SuperTrendProOverlay: React.FC<SuperTrendProOverlayProps> = ({
   };
 
   const d = report.dashboard;
-  const showLegendCard = toggles.legend && paneBox.paneHeight >= 470;
+  const showLegendCard = showFloatingHud && toggles.legend && paneBox.paneHeight >= 470;
 
   return (
     <>
@@ -572,7 +583,8 @@ export const SuperTrendProOverlay: React.FC<SuperTrendProOverlayProps> = ({
         className="absolute inset-0 w-full h-full pointer-events-none z-10"
       />
 
-      {/* Top-Left Compact Layer Toggle Bar */}
+      {/* Top-Left Compact Layer Toggle Bar (only when inline mode enabled) */}
+      {showInlineOverlayControls && (
       <div
         className={`absolute ${toolbarTopClass} left-2 z-20 flex flex-wrap items-center gap-0.5 bg-[#090d18]/90 backdrop-blur-md border border-[#2962FF]/50 rounded-lg px-1.5 py-0.5 text-[9.5px] font-mono shadow-lg ${
           paneBox.priceLabelLanePx > 0 ? 'max-w-[calc(100%-365px)]' : 'max-w-[calc(100%-265px)]'
@@ -620,9 +632,10 @@ export const SuperTrendProOverlay: React.FC<SuperTrendProOverlayProps> = ({
           </button>
         ))}
       </div>
+      )}
 
-      {/* Top-Right TradingView Blue-Framed Telemetry Table */}
-      {toggles.table && (
+      {/* Top-Right TradingView Blue-Framed Telemetry Table (shown only if Floating HUD pinned) */}
+      {showFloatingHud && toggles.table && (
         <div
           data-testid="supertrend-telemetry-table"
           data-reserved-price-lane={paneBox.priceLabelLanePx}

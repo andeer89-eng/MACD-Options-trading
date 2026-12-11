@@ -1,3 +1,5 @@
+import type { ChartDensityMode } from './chartOverlayPrimitives';
+
 export type ChartCandleStyle = 'candles' | 'heikin-ashi' | 'hollow' | 'line' | 'area';
 export type ChartScaleMode = 'linear' | 'logarithmic' | 'percentage';
 
@@ -12,6 +14,7 @@ export interface SavedChartLayout {
   showLuxAlgoNWE: boolean;
   showVolumeProfile: boolean;
   showInstitutionalZones: boolean;
+  density?: ChartDensityMode;
   timeframe?: string;
   chartRange?: string;
   isBuiltIn?: boolean;
@@ -34,6 +37,7 @@ export const DEFAULT_CHART_LAYOUTS: SavedChartLayout[] = [
     showLuxAlgoNWE: false,
     showVolumeProfile: true,
     showInstitutionalZones: false,
+    density: 'standard',
     isBuiltIn: true,
     updatedAt: 1765440000000,
   },
@@ -48,10 +52,28 @@ export const DEFAULT_CHART_LAYOUTS: SavedChartLayout[] = [
     showLuxAlgoNWE: true,
     showVolumeProfile: true,
     showInstitutionalZones: true,
+    density: 'standard',
     isBuiltIn: true,
     updatedAt: 1765430000000,
   },
 ];
+
+function migrateLayout(layout: SavedChartLayout): { layout: SavedChartLayout; changed: boolean } {
+  if (
+    layout.density === 'minimal' ||
+    layout.density === 'standard' ||
+    layout.density === 'analysis'
+  ) {
+    return { layout, changed: false };
+  }
+  return {
+    layout: {
+      ...layout,
+      density: 'standard',
+    },
+    changed: true,
+  };
+}
 
 export function loadChartLayouts(): SavedChartLayout[] {
   if (typeof window === 'undefined') {
@@ -70,14 +92,21 @@ export function loadChartLayouts(): SavedChartLayout[] {
       return DEFAULT_CHART_LAYOUTS;
     }
 
-    const existingIds = new Set(parsed.map((l: SavedChartLayout) => l?.id).filter(Boolean));
+    let migratedAny = false;
+    const migratedParsed = (parsed as SavedChartLayout[]).map((item) => {
+      const m = migrateLayout(item);
+      if (m.changed) migratedAny = true;
+      return m.layout;
+    });
+
+    const existingIds = new Set(migratedParsed.map((l) => l?.id).filter(Boolean));
     const missing = DEFAULT_CHART_LAYOUTS.filter((d) => !existingIds.has(d.id));
-    if (missing.length > 0) {
-      const merged = [...missing, ...parsed];
+    if (missing.length > 0 || migratedAny) {
+      const merged = missing.length > 0 ? [...missing, ...migratedParsed] : migratedParsed;
       localStorage.setItem(CHART_LAYOUTS_STORAGE_KEY, JSON.stringify(merged));
       return merged;
     }
-    return parsed as SavedChartLayout[];
+    return migratedParsed;
   } catch {
     return DEFAULT_CHART_LAYOUTS;
   }

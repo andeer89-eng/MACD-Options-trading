@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { BarChart3, Target, ShieldAlert, Sparkles, Compass } from 'lucide-react';
 import type { ChartPocReading } from '../../utils/volumeProfileEngine';
 import type { MarketStructuralSummary } from '../../utils/marketStructuralContext';
@@ -6,12 +6,16 @@ import type { MarketStructuralSummary } from '../../utils/marketStructuralContex
 interface ChartPocReaderPanelProps {
   reading: ChartPocReading | null;
   structuralReading?: MarketStructuralSummary | null;
+  compactThesis?: boolean;
 }
 
 export const ChartPocReaderPanel: React.FC<ChartPocReaderPanelProps> = ({
   reading,
   structuralReading,
+  compactThesis = false,
 }) => {
+  const [thesisExpanded, setThesisExpanded] = useState(false);
+
   if (!reading) {
     return (
       <div className="bg-zinc-900 border border-zinc-800 rounded-xl p-4 text-xs text-zinc-400 shadow-xl">
@@ -172,12 +176,26 @@ export const ChartPocReaderPanel: React.FC<ChartPocReaderPanelProps> = ({
 
       {/* Synthesized Actionable Chart Read */}
       <div className="p-2.5 rounded-lg bg-zinc-950 border border-zinc-800/80 space-y-1.5">
-        <div className="flex items-center gap-1.5 text-[10px] font-bold text-amber-300 uppercase tracking-wider">
-          <Sparkles className="w-3 h-3 text-amber-400" />
-          <span>Structural Read ({reading.symbol} · {reading.timeframe})</span>
+        <div className="flex items-center justify-between gap-1.5">
+          <div className="flex items-center gap-1.5 text-[10px] font-bold text-amber-300 uppercase tracking-wider">
+            <Sparkles className="w-3 h-3 text-amber-400" />
+            <span>Structural Read ({reading.symbol} · {reading.timeframe})</span>
+          </div>
+          {compactThesis && reading.thesisBullets.length > 3 && (
+            <button
+              type="button"
+              onClick={() => setThesisExpanded((p) => !p)}
+              className="text-[10px] font-semibold text-sky-400 hover:text-sky-300 transition shrink-0"
+            >
+              {thesisExpanded ? 'Show less' : `+${reading.thesisBullets.length - 3} more`}
+            </button>
+          )}
         </div>
         <ul className="space-y-1 text-[11px] text-zinc-300 leading-relaxed">
-          {reading.thesisBullets.map((line, idx) => (
+          {(compactThesis && !thesisExpanded
+            ? reading.thesisBullets.slice(0, 3)
+            : reading.thesisBullets
+          ).map((line, idx) => (
             <li key={idx} className="flex items-start gap-1.5">
               <span className="text-amber-400 shrink-0">&bull;</span>
               <span>{line}</span>

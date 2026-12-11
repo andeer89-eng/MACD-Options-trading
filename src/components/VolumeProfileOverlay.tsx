@@ -7,9 +7,11 @@ import {
 } from '../utils/volumeProfileEngine';
 import {
   createChartCoordBridge,
+  createPillCollisionPlacer,
   formatOverlayPrice,
   getPrimaryPaneBounds,
   syncCanvasToContainer,
+  type OverlayRect,
 } from '../utils/chartOverlayPrimitives';
 
 interface VolumeProfileOverlayProps {
@@ -19,6 +21,7 @@ interface VolumeProfileOverlayProps {
   candles: Candle[];
   visible: boolean;
   rightPaddingPx?: number;
+  reservedRects?: OverlayRect[];
   onProfileUpdate?: (profile: VolumeProfileResult | null) => void;
 }
 
@@ -35,10 +38,12 @@ export const VolumeProfileOverlay: React.FC<VolumeProfileOverlayProps> = ({
   candles,
   visible,
   rightPaddingPx = 0,
+  reservedRects = [],
   onProfileUpdate,
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const lastSignatureRef = useRef<string>('');
+  const frameCounterRef = useRef<number>(0);
   const onProfileUpdateRef = useRef(onProfileUpdate);
   onProfileUpdateRef.current = onProfileUpdate;
 
@@ -93,6 +98,16 @@ export const VolumeProfileOverlay: React.FC<VolumeProfileOverlayProps> = ({
       }
 
       const { priceToY } = createChartCoordBridge(chart, mainSeries);
+      frameCounterRef.current += 1;
+      const placer = createPillCollisionPlacer({
+        plotWidth,
+        paneHeight,
+        topMargin: 10,
+        bottomMargin: 8,
+        padding: 4,
+        reservedRects,
+        sharedFrame: { keyObject: chart, frameKey: frameCounterRef.current },
+      });
 
       ctx.save();
       ctx.beginPath();
@@ -148,7 +163,7 @@ export const VolumeProfileOverlay: React.FC<VolumeProfileOverlayProps> = ({
         }
       }
 
-      // 3. Draw VAH / VAL dashed lines & Gold POC ray
+      // 3. Draw VAH / VAL dashed lines & Gold POC ray with right-side non-colliding edge tags
       const drawLevelLine = (
         y: number | null,
         color: string,
@@ -167,27 +182,41 @@ export const VolumeProfileOverlay: React.FC<VolumeProfileOverlayProps> = ({
         ctx.stroke();
         ctx.setLineDash([]);
 
-        // Left-side compact price tag so it never overlaps right-side cards or axis labels
+        // Right-side compact tag beside VP histogram bars (completely clear of top-left Legend Stack)
         ctx.font = '700 9.5px "JetBrains Mono", ui-monospace, monospace';
-        const textW = ctx.measureText(label).width + 10;
-        ctx.fillStyle = 'rgba(9, 9, 11, 0.88)';
-        ctx.beginPath();
-        ctx.roundRect(48, y - 8, textW, 16, 3);
-        ctx.fill();
-        ctx.strokeStyle = color;
-        ctx.lineWidth = 0.9;
-        ctx.stroke();
+        const textW = Math.ceil(ctx.measureText(label).width + 10);
+        const pillH = 16;
+        const anchorRightX = Math.max(textW + 12, profileRightX - maxBarWidth - 6);
+        const placed = placer.tryPlace({
+          x: anchorRightX,
+          y,
+          width: textW,
+          height: pillH,
+          align: 'right',
+          nudgeOffsets: [0, -18, 18],
+        });
 
-        ctx.fillStyle = color;
-        ctx.textAlign = 'left';
-        ctx.textBaseline = 'middle';
-        ctx.fillText(label, 53, y + 0.5);
+        if (placed) {
+          const boxTop = placed.centerY - pillH / 2;
+          ctx.fillStyle = 'rgba(9, 9, 11, 0.92)';
+          ctx.beginPath();
+          ctx.roundRect(placed.leftX, boxTop, textW, pillH, 3);
+          ctx.fill();
+          ctx.strokeStyle = color;
+          ctx.lineWidth = 0.9;
+          ctx.stroke();
+
+          ctx.fillStyle = color;
+          ctx.textAlign = 'left';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(label, placed.leftX + 5, placed.centerY + 0.5);
+        }
         ctx.restore();
       };
 
+      drawLevelLine(yPoc, '#F59E0B', `POC $${formatOverlayPrice(profile.poc, 2)}`, false, 1.8);
       drawLevelLine(yVah, 'rgba(56, 189, 248, 0.78)', `VAH $${formatOverlayPrice(profile.vah, 2)}`, true, 1.2);
       drawLevelLine(yVal, 'rgba(56, 189, 248, 0.78)', `VAL $${formatOverlayPrice(profile.val, 2)}`, true, 1.2);
-      drawLevelLine(yPoc, '#F59E0B', `POC $${formatOverlayPrice(profile.poc, 2)}`, false, 1.8);
 
       ctx.restore();
     };
