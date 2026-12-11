@@ -1,0 +1,800 @@
+//@version=6
+// =============================================================================
+// SUPERTREND v12 PRO — OVERLAY  (v3.0)
+// =============================================================================
+// NEW in v3.0 (from the original v12):
+//   1. ST Support / Resistance tag on the SuperTrend line (+ table row)
+//   2. Trend-flip flag (UP / DOWN) with the broken level
+//   3. Graded buy signals: PRIME ★ / A 3/3 / A 2/3 / B
+//      (confirmations: flow turn + volume/pressure + higher-TF flow)
+//   4. Early (buy forming) diamond
+//   5. Liquidity sweeps (bullish / bearish "+")
+//   6. Weakness flag with higher-TF confirmation (1D / 2D / 1W / 1M ✓ or ▼)
+//   7. ST Flow engine + HTF flow states (same math as the ST Flow pane)
+//   8. SMA 200 line, S/R box price tags, signal legend strip
+// Retained: Spec A fade engine, Page-Hinkley, rolling edge, fib targets, gaps.
+// Companion pane: ST_Flow_pane.pine
+// =============================================================================
+
+indicator("SuperTrend v12 PRO", "ST v12 PRO", overlay = true,
+     max_labels_count = 500, max_lines_count = 500, max_boxes_count = 500)
+
+// ---------- Color constants ----------
+color UP_COLOR    = #089981
+color DN_COLOR    = #f23645
+color WARN_COLOR  = #ff9800
+color ACCUM_COLOR = #ff9800
+color WEAK_COLOR  = #ce93d8
+color BLUE_COLOR  = #5b9cf6
+color YEL_COLOR   = #ffb74d
+color SUP_COLOR   = #ffeb3b
+color GAP_COLOR   = #ff5252
+color FIB_T1_COL  = #00bcd4
+color FIB_T2_COL  = #ffa726
+color FIB_T3_COL  = #e040fb
+// v12 palette
+color FLOW_ACC    = #1abc9c
+color FLOW_CON    = #2fb36a
+color FLOW_DIS    = #c2209c
+color FLOW_PRS    = #f0524f
+color FLOW_NEU    = #6b7280
+color GRADE_A3    = #2962ff
+color GRADE_A2    = #089981
+color EARLY_COL   = #00b0ff
+color PRIME_COL   = #ffd600
+color SWEEP_BULL  = #29b6f6
+color SWEEP_BEAR  = #7c4dff
+color SMA_COL     = #ff9800
+
+// =============================================================================
+// HELPERS
+// =============================================================================
+// ST Flow state machine. Returns [flow, stateId]
+//   flow    = 100 * EMA(volume * (2*closeLoc-1)) / SMA(volume)   (about -100..+100)
+//   stateId = 0 Neutral | 1 Accumulation | 2 Confirmation | 3 Distribution | 4 Pressure
+f_flowState(int len, int trendLen, float neutralThr) =>
+    rng     = high - low
+    loc     = rng > 0 ? (close - low) / rng : 0.5
+    delta   = volume * (2.0 * loc - 1.0)
+    avgVol  = ta.sma(volume, len)
+    emaD    = ta.ema(delta, len)
+    trendMa = ta.ema(close, trendLen)
+    flowVal = avgVol > 0 ? 100.0 * emaD / avgVol : 0.0
+    trendUp = close >= trendMa
+    int stId = math.abs(flowVal) < neutralThr ? 0 : flowVal > 0 ? (trendUp ? 2 : 1) : (trendUp ? 3 : 4)
+    [flowVal, stId]
+
+f_stateName(int s) =>
+    s == 1 ? "Accumulation" : s == 2 ? "Confirmation" : s == 3 ? "Distribution" : s == 4 ? "Pressure" : "Neutral"
+
+f_stateColor(int s) =>
+    s == 1 ? FLOW_ACC : s == 2 ? FLOW_CON : s == 3 ? FLOW_DIS : s == 4 ? FLOW_PRS : FLOW_NEU
+
+// =============================================================================
+// INPUTS
+// =============================================================================
+g_st = "SuperTrend Cloud"
+stFac  = input.float(3.0, "ST Factor", step = 0.1, group = g_st, tooltip = "ATR multiplier for SuperTrend band. Higher = wider cloud, fewer flips.")
+stLen  = input.int(10, "ST ATR Period", minval = 1, group = g_st)
+stBand = input.float(0.5, "Cloud Band (xATR)", step = 0.1, group = g_st)
+
+g_ema = "Moving Averages"
+e1Len      = input.int(20,  "EMA 20",  group = g_ema)
+e2Len      = input.int(50,  "EMA 50",  group = g_ema)
+e3Len      = input.int(200, "EMA 200", group = g_ema)
+showSma200 = input.bool(true, "Show SMA 200 (orange)", group = g_ema, tooltip = "Orange 200-period simple MA, plotted next to the white-dot EMA 200 like the original v12.")
+
+g_sig = "RSI / Pivot Signals"
+rsiLen = input.int(14, "RSI Length", group = g_sig)
+dcaThr = input.int(45, "DCA RSI Threshold", group = g_sig)
+wkThr  = input.int(55, "Weakness RSI Threshold", group = g_sig)
+pivLR  = input.int(2,  "Pivot Left/Right", group = g_sig)
+
+g_vol = "Volume Confirmation"
+volLen     = input.int(50,    "Volume Z-Score Window", group = g_vol)
+zSpike     = input.float(2.0, "Spike Z-Score",   step = 0.1, group = g_vol)
+zExtreme   = input.float(3.0, "Extreme Z-Score", step = 0.1, group = g_vol)
+pressLen   = input.int(5,     "B/S Pressure Smoothing", group = g_vol)
+useVolConf = input.bool(true, "Require Volume Confirmation on Signals", group = g_vol)
+
+g_flow = "ST Flow Engine (v12)"
+flowLen      = input.int(10, "Flow Smoothing Length", minval = 2, group = g_flow, tooltip = "EMA length of the candle-anatomy volume delta, normalized by average volume. Same math as the ST Flow pane.")
+flowTrendLen = input.int(50, "Flow Trend EMA", minval = 2, group = g_flow, tooltip = "Price vs this EMA splits positive flow into Accumulation (price below) / Confirmation (price above), and negative flow into Distribution (price above) / Pressure (price below).")
+flowNeutral  = input.float(30.0, "Neutral Band (±)", step = 1.0, group = g_flow, tooltip = "|Flow| below this is labelled Neutral.")
+capThr       = input.float(40.0, "Capitulation Flow Threshold", step = 1.0, group = g_flow, tooltip = "Flow must be below minus this value, at a 20-bar low, with a volume spike, to count as capitulation (used as PRIME context).")
+capVolZ      = input.float(1.5, "Capitulation Min Volume Z", step = 0.1, group = g_flow)
+
+g_grade = "Signal Grading (v12)"
+showGrade     = input.bool(true,  "Show Graded Buys (PRIME / A / B)", group = g_grade, tooltip = "Confirmed pivot-low buy triggers graded by 3 confirmations: (1) flow turned up since the pivot, (2) volume spike or buy pressure at the pivot, (3) 1W or 1M flow bullish. 3/3 = A, 2/3 = A, 1/3 = B. PRIME = 3/3 plus a bullish sweep or capitulation nearby.")
+showEarly     = input.bool(true,  "Show Early (buy forming)", group = g_grade, tooltip = "Blue diamond: flow rising 2 bars in a row from negative/accumulation, RSI below 50, price near its recent low. Fires on bar close.")
+earlyLook     = input.int(10,     "Early: Low Lookback (bars)", minval = 2, group = g_grade)
+earlyCool     = input.int(5,      "Early: Cooldown (bars)", minval = 1, group = g_grade)
+showSweeps    = input.bool(true,  "Show Liquidity Sweeps", group = g_grade, tooltip = "'+' marker when price wicks beyond the prior N-bar extreme and closes back inside it.")
+sweepLen      = input.int(20,     "Sweep Lookback (bars)", minval = 3, group = g_grade)
+showFlip      = input.bool(true,  "Show Trend-Flip Flag", group = g_grade, tooltip = "UP / DOWN flag on the latest SuperTrend flip, plus a tag with the level that was broken.")
+showStTag     = input.bool(true,  "Show ST Support / Resistance Tag", group = g_grade)
+showLegend    = input.bool(true,  "Show Signal Legend Strip", group = g_grade)
+showLegacyDca = input.bool(false, "Show Legacy DCA Diamond (v9)", group = g_grade, tooltip = "The orange DCA diamond from v9. v12 replaced it with the blue Early diamond + graded triangles, so it is off by default.")
+showDcaCall   = input.bool(true,  "Legacy 'Early Buy / DCA' Callout", group = g_grade, tooltip = "Only active when the legacy DCA diamond is on.")
+
+g_fade = "Mean-Reversion Fade (Spec A)"
+showFade   = input.bool(true,  "Enable Fade Signals", group = g_fade)
+fadeZLong  = input.float(-2.0, "Long-Fade Z Threshold (X1)",  step = 0.1, group = g_fade)
+fadeZShort = input.float( 2.0, "Short-Fade Z Threshold (X1)", step = 0.1, group = g_fade)
+fadeDevThr = input.float(1.5,  "VWAP Deviation Threshold (X2)", step = 0.1, group = g_fade)
+adxLen     = input.int(14,    "ADX Length (X3)", group = g_fade)
+adxChop    = input.float(20,  "Chop Threshold", group = g_fade)
+adxTrend   = input.float(25,  "Trend Invalidation", group = g_fade)
+gapAtrMax  = input.float(1.5, "Max Overnight Gap (xATR)", step = 0.1, group = g_fade, tooltip = "Fade gate: reject fades when gap exceeds this (failure mode 2).")
+
+g_vwap = "VWAP Mode"
+intraVwapAuto = input.bool(true, "Auto Session-VWAP on Intraday", group = g_vwap)
+vwapLen       = input.int(20, "Rolling VWAP Length (HTF)", group = g_vwap)
+
+g_ph = "Page-Hinkley Regime Detector"
+usePH      = input.bool(true, "Use Page-Hinkley (else legacy ratio)", group = g_ph)
+phDelta    = input.float(0.3, "Drift Tolerance (δ)", step = 0.05, group = g_ph)
+phLambda   = input.float(6.0, "Alarm Threshold (λ)", step = 0.5, group = g_ph)
+phCooldown = input.int(20,    "Post-Alarm Cooldown (bars)", group = g_ph)
+volRegMax  = input.float(2.0, "Legacy: Vol Regime Ceiling", step = 0.1, group = g_ph)
+
+g_edge = "Edge Instrumentation"
+trackEdge       = input.bool(true, "Track Realized Hit Rate", group = g_edge)
+edgeHorizon     = input.int(3,     "Forward Horizon (bars)", minval = 1, group = g_edge)
+edgeWindow      = input.int(100,   "Rolling Window Size (0 = full history)", minval = 0, group = g_edge)
+edgeTargetLong  = input.float(54.0, "Long-Fade Edge Target (%)",  group = g_edge)
+edgeTargetShort = input.float(52.0, "Short-Fade Edge Target (%)", group = g_edge)
+
+g_fib = "Auto Fib Targets (Long)"
+showFib     = input.bool(true,  "Show Auto Fib Targets (Long)", group = g_fib, tooltip = "Upside fib-extension targets above the most recent confirmed up-leg (recent swing low to swing high after it). Long-only.")
+fibPivLR    = input.int(10,    "Fib Swing Strength", minval = 2, group = g_fib, tooltip = "Left/right bars to confirm swing anchors. If T1 does not match the original, lower this so a narrow spike high registers as a pivot.")
+fibT1       = input.float(1.272, "Target 1 Level", step = 0.001, group = g_fib)
+fibT2       = input.float(1.618, "Target 2 Level", step = 0.001, group = g_fib)
+fibT3       = input.float(2.0,   "Target 3 Level", step = 0.001, group = g_fib)
+fibRightExt = input.int(30,    "Line Right Extent (bars)", minval = 5, group = g_fib)
+
+g_gap = "Gap-Fill Levels"
+showGaps    = input.bool(true,  "Show Gap-Fill Levels", group = g_gap)
+gapMinAtr   = input.float(2.0,  "Min Gap Size (xATR)", step = 0.1, group = g_gap)
+maxGapLines = input.int(3,      "Max Gap Lines", minval = 1, group = g_gap)
+
+g_visual = "Chart Visuals"
+showTint     = input.bool(true, "Background Pressure Tint", group = g_visual)
+showSR       = input.bool(true, "Show Multi-Band S/R", group = g_visual)
+showSrTags   = input.bool(true, "Show S/R Box Price Tags", group = g_visual, tooltip = "Price tags on the right edge of every S/R box (top and bottom), like the original v12.")
+srPivLR      = input.int(5,    "S/R Pivot Strength", group = g_visual)
+srMaxPivots  = input.int(30,   "Max Pivots Tracked", group = g_visual)
+srClusterAtr = input.float(0.6,"Cluster Width (xATR)", step = 0.1, group = g_visual)
+srMaxBands   = input.int(3,    "Max Bands per Side", minval = 1, group = g_visual)
+srLeftLook   = input.int(100,  "Box Left Extent (bars)", group = g_visual)
+
+// =============================================================================
+// CORE CALCULATIONS — all stateful ta.* calls unconditional (own statements)
+// =============================================================================
+[stLine, stDir] = ta.supertrend(stFac, stLen)
+atrBand  = ta.atr(stLen) * stBand
+isUp     = close > stLine
+cloudTop = isUp ? stLine + atrBand : stLine
+cloudBot = isUp ? stLine : stLine - atrBand
+
+ema20  = ta.ema(close, e1Len)
+ema50  = ta.ema(close, e2Len)
+ema200 = ta.ema(close, e3Len)
+sma200 = ta.sma(close, 200)
+rsi    = ta.rsi(close, rsiLen)
+atr14  = ta.atr(14)
+
+volMean   = ta.sma(volume, volLen)
+volStd    = ta.stdev(volume, volLen)
+volZ      = volStd > 0 ? (volume - volMean) / volStd : 0.0
+range_    = high - low
+bodyLoc   = range_ > 0 ? (close - low) / range_ : 0.5
+volDelta  = volume * (2 * bodyLoc - 1)
+pressure  = ta.ema(volDelta, pressLen)
+pressNorm = volMean > 0 ? pressure / volMean : 0.0
+
+isSpike   = volZ >=  zSpike
+isExtreme = volZ >=  zExtreme
+isLowVol  = volZ <= -1.0
+volStatus = isExtreme ? "EXTREME ▲" : isSpike ? "SPIKE ▲" : isLowVol ? "LOW ▼" : "normal"
+volColor  = isExtreme ? WARN_COLOR : isSpike ? ACCUM_COLOR : isLowVol ? color.gray : color.white
+
+pressState = pressNorm >  0.15 ? "BUY ▲"  : pressNorm < -0.15 ? "SELL ▼" : "balanced"
+pressColor = pressNorm >  0.15 ? UP_COLOR : pressNorm < -0.15 ? DN_COLOR : color.gray
+
+sessVwap = ta.vwap(hlc3)
+vwapNum  = ta.sma(close * volume, vwapLen)
+vwapDen  = ta.sma(volume, vwapLen)
+rollVwap = vwapDen > 0 ? vwapNum / vwapDen : close
+
+useSessVwap   = intraVwapAuto and timeframe.isintraday
+effectiveVwap = useSessVwap ? sessVwap : rollVwap
+vwapLabel     = useSessVwap ? "Session VWAP" : "Rolling VWAP"
+x2            = atr14 > 0 ? (close - effectiveVwap) / atr14 : 0.0
+
+[_diPlus, _diMinus, adxVal] = ta.dmi(adxLen, adxLen)
+isChop    = adxVal <  adxChop
+isTrend   = adxVal >= adxTrend
+regimeStr = isTrend ? "TREND" : isChop ? "CHOP" : "TRANSITION"
+regimeCol = isTrend ? WARN_COLOR : isChop ? UP_COLOR : color.gray
+
+gapAtr = atr14 > 0 ? math.abs(open - close[1]) / atr14 : 0.0
+gapOk  = gapAtr <= gapAtrMax
+
+// ---------- ST Flow engine (chart TF + 1D / 2D / 1W / 1M) ----------
+[flow, flowSt]  = f_flowState(flowLen, flowTrendLen, flowNeutral)
+[_flowD,  stD]  = request.security(syminfo.tickerid, "D",  f_flowState(flowLen, flowTrendLen, flowNeutral))
+[_flow2D, st2D] = request.security(syminfo.tickerid, "2D", f_flowState(flowLen, flowTrendLen, flowNeutral))
+[_flowW,  stW]  = request.security(syminfo.tickerid, "W",  f_flowState(flowLen, flowTrendLen, flowNeutral))
+[_flowM,  stM]  = request.security(syminfo.tickerid, "M",  f_flowState(flowLen, flowTrendLen, flowNeutral))
+
+flowLowN = ta.lowest(flow, 20)
+capNow   = flow <= flowLowN and flow < -capThr and volZ >= capVolZ
+
+// ---------- Page-Hinkley CUSUM ----------
+var float phMean     = na
+var float phUp       = 0.0
+var float phDn       = 0.0
+var int   phAlarmBar = -100000
+var int   phAlarmCnt = 0
+
+phInput = math.log(math.max(volume, 1.0))
+phAlpha = 1.0 / volLen
+phMean := na(phMean) ? phInput : phMean + phAlpha * (phInput - phMean)
+phUp   := math.max(0.0, phUp + phInput - phMean - phDelta)
+phDn   := math.max(0.0, phDn - phInput + phMean - phDelta)
+phStat  = math.max(phUp, phDn)
+phAlarm = phStat > phLambda
+if phAlarm
+    phAlarmBar := bar_index
+    phAlarmCnt := phAlarmCnt + 1
+    phUp       := 0.0
+    phDn       := 0.0
+phUnstable = bar_index - phAlarmBar < phCooldown
+
+volLongMean    = ta.sma(volume, 200)
+legacyRegimeOk = volLongMean > 0 ? volMean / volLongMean <= volRegMax : true
+volRegimeOk    = usePH ? not phUnstable : legacyRegimeOk
+
+gatesOk   = isChop and gapOk and volRegimeOk and not isTrend
+longFade  = showFade and gatesOk and volZ < fadeZLong  and x2 < -fadeDevThr
+shortFade = showFade and gatesOk and volZ > fadeZShort and x2 >  fadeDevThr
+
+fadeState = (longFade        ? "LONG-FADE ▲"         :
+     shortFade               ? "SHORT-FADE ▼"        :
+     gatesOk                 ? "armed"               :
+     isTrend                 ? "rejected (trend)"    :
+     not gapOk               ? "rejected (gap)"      :
+     usePH and phUnstable    ? "rejected (PH alarm)" :
+     not legacyRegimeOk      ? "rejected (vol regime)" :
+     "idle")
+fadeCol = longFade ? UP_COLOR : shortFade ? DN_COLOR : gatesOk ? ACCUM_COLOR : color.gray
+
+// =============================================================================
+// PIVOT SIGNALS (DCA / Weakness) — pivot-bar referenced
+// =============================================================================
+ph = ta.pivothigh(high, pivLR, pivLR)
+pl = ta.pivotlow(low,   pivLR, pivLR)
+
+rsiAtPiv   = rsi[pivLR]
+spikeAtPiv = isSpike[pivLR]
+pressAtPiv = pressNorm[pivLR]
+
+dcaCore   = not na(pl) and rsiAtPiv < dcaThr
+weakCore  = not na(ph) and rsiAtPiv > wkThr
+dcaVolOk  = spikeAtPiv or pressAtPiv >  0.10
+weakVolOk = spikeAtPiv or pressAtPiv < -0.10
+dcaSig    = dcaCore  and (not useVolConf or dcaVolOk)
+weakSig   = weakCore and (not useVolConf or weakVolOk)
+
+// =============================================================================
+// v12 SIGNAL ENGINE — sweeps, early buy, graded buys, weakness TF badge
+// =============================================================================
+// ---- Liquidity sweeps ----
+swLo     = ta.lowest(low, sweepLen)[1]
+swHi     = ta.highest(high, sweepLen)[1]
+lowWick  = math.min(open, close) - low
+upWick   = high - math.max(open, close)
+sweepBull = showSweeps and low  < swLo and close > swLo and lowWick >= range_ * 0.4
+sweepBear = showSweeps and high > swHi and close < swHi and upWick  >= range_ * 0.4
+
+// ---- Early (buy forming) ----
+lowestN    = ta.lowest(low, earlyLook)
+flowRising = flow > flow[1] and flow[1] > flow[2]
+nearLow    = low <= lowestN + atr14 * 0.5
+earlyRaw   = showEarly and flowRising and (flow < 0 or flowSt == 1) and rsi < 50 and nearLow
+var int lastEarly = -1000
+earlyBuy = earlyRaw and barstate.isconfirmed and (bar_index - lastEarly >= earlyCool)
+if earlyBuy
+    lastEarly := bar_index
+
+// ---- Graded buys (trigger = confirmed pivot low + RSI gate) ----
+htfBull = stW == 1 or stW == 2 or stM == 1 or stM == 2
+c1 = flow > flow[pivLR]          // money flow has turned up since the pivot low
+c2 = dcaVolOk                    // volume spike or buy pressure at the pivot bar
+c3 = htfBull                     // 1W or 1M flow bullish (accumulation / confirmation)
+gScore = (c1 ? 1 : 0) + (c2 ? 1 : 0) + (c3 ? 1 : 0)
+
+bsSweep  = ta.barssince(sweepBull)
+bsCap    = ta.barssince(capNow)
+primeCtx = bsSweep <= pivLR + 5 or bsCap <= pivLR + 5
+
+gA3     = showGrade and dcaCore and gScore == 3
+gPrime  = gA3 and primeCtx
+gA3only = gA3 and not gPrime
+gA2     = showGrade and dcaCore and gScore == 2
+gB      = showGrade and dcaCore and gScore == 1
+
+var string lastSigTxt = "—"
+var int    lastSigBar = -1
+if gPrime
+    lastSigTxt := "PRIME ★"
+    lastSigBar := bar_index - pivLR
+else if gA3only
+    lastSigTxt := "A 3/3"
+    lastSigBar := bar_index - pivLR
+else if gA2
+    lastSigTxt := "A 2/3"
+    lastSigBar := bar_index - pivLR
+else if gB
+    lastSigTxt := "B"
+    lastSigBar := bar_index - pivLR
+
+// ---- Weakness with higher-TF confirmation ----
+bearM  = stM  == 3 or stM  == 4
+bearW  = stW  == 3 or stW  == 4
+bear2D = st2D == 3 or st2D == 4
+bearD  = stD  == 3 or stD  == 4
+weakTf = bearM ? "1M ✓" : bearW ? "1W ✓" : bear2D ? "2D ✓" : bearD ? "1D ✓" : "▼"
+if weakSig
+    label.new(bar_index - pivLR, ph, weakTf + " WEAKNESS",
+         color = weakTf == "▼" ? WEAK_COLOR : FLOW_DIS, textcolor = color.white,
+         style = label.style_label_down, size = size.small)
+
+// ---- Trend-flip flag ----
+flipDn     = not isUp and isUp[1]
+flipUp     = isUp and not isUp[1]
+prevStLine = stLine[1]
+var label flipLb  = na
+var label flipLvl = na
+if showFlip and (flipDn or flipUp)
+    label.delete(flipLb)
+    label.delete(flipLvl)
+    if flipDn
+        flipLb  := label.new(bar_index, high, "DOWN", color = DN_COLOR, textcolor = color.white,
+             style = label.style_label_down, size = size.small)
+        flipLvl := label.new(bar_index, prevStLine, "Support " + str.tostring(prevStLine, format.mintick),
+             color = UP_COLOR, textcolor = color.white, style = label.style_label_right, size = size.small)
+    else
+        flipLb  := label.new(bar_index, low, "UP", color = UP_COLOR, textcolor = color.white,
+             style = label.style_label_up, size = size.small)
+        flipLvl := label.new(bar_index, prevStLine, "Resistance " + str.tostring(prevStLine, format.mintick),
+             color = DN_COLOR, textcolor = color.white, style = label.style_label_right, size = size.small)
+
+// ---- ST Support / Resistance tag (right edge, follows the live ST line) ----
+var label stTag = na
+if barstate.islast and showStTag
+    label.delete(stTag)
+    stTag := label.new(bar_index + 3, stLine,
+         (isUp ? "Support " : "Resistance ") + str.tostring(stLine, format.mintick),
+         color = isUp ? UP_COLOR : DN_COLOR, textcolor = color.white,
+         style = label.style_label_left, size = size.small)
+
+// =============================================================================
+// EDGE INSTRUMENTATION — rolling-window hit rate
+// =============================================================================
+var array<int> longOutcomes  = array.new<int>()
+var array<int> shortOutcomes = array.new<int>()
+
+if trackEdge and bar_index > edgeHorizon
+    if longFade[edgeHorizon]
+        array.push(longOutcomes, close > close[edgeHorizon] ? 1 : 0)
+        if edgeWindow > 0 and array.size(longOutcomes) > edgeWindow
+            array.shift(longOutcomes)
+    if shortFade[edgeHorizon]
+        array.push(shortOutcomes, close < close[edgeHorizon] ? 1 : 0)
+        if edgeWindow > 0 and array.size(shortOutcomes) > edgeWindow
+            array.shift(shortOutcomes)
+
+longTotal  = array.size(longOutcomes)
+shortTotal = array.size(shortOutcomes)
+longHits   = longTotal  > 0 ? array.sum(longOutcomes)  : 0.0
+shortHits  = shortTotal > 0 ? array.sum(shortOutcomes) : 0.0
+longRate   = longTotal  > 0 ? 100.0 * longHits  / longTotal  : na
+shortRate  = shortTotal > 0 ? 100.0 * shortHits / shortTotal : na
+
+// =============================================================================
+// AUTO FIB ANCHOR TRACKING (recent up-leg)
+// =============================================================================
+fph = ta.pivothigh(high, fibPivLR, fibPivLR)
+fpl = ta.pivotlow(low,   fibPivLR, fibPivLR)
+
+var float fibLow    = na
+var float fibHigh   = na
+var int   fibLowBar = na
+
+if not na(fpl)
+    fibLow    := fpl
+    fibLowBar := bar_index - fibPivLR
+    fibHigh   := na
+if not na(fph) and not na(fibLow) and (bar_index - fibPivLR) > fibLowBar
+    if na(fibHigh) or fph >= fibHigh
+        fibHigh := fph
+
+fibValid = showFib and not na(fibLow) and not na(fibHigh) and fibHigh > fibLow
+fibRange = fibValid ? fibHigh - fibLow : na
+fibP1    = fibValid ? fibLow + fibRange * fibT1 : na
+fibP2    = fibValid ? fibLow + fibRange * fibT2 : na
+fibP3    = fibValid ? fibLow + fibRange * fibT3 : na
+
+// =============================================================================
+// S/R PIVOT COLLECTION
+// =============================================================================
+srPh = ta.pivothigh(high, srPivLR, srPivLR)
+srPl = ta.pivotlow(low,   srPivLR, srPivLR)
+
+var array<float> resPivots = array.new<float>()
+var array<float> supPivots = array.new<float>()
+
+if not na(srPh)
+    array.push(resPivots, srPh)
+    if array.size(resPivots) > srMaxPivots
+        array.shift(resPivots)
+if not na(srPl)
+    array.push(supPivots, srPl)
+    if array.size(supPivots) > srMaxPivots
+        array.shift(supPivots)
+
+// =============================================================================
+// GAP-FILL LEVELS
+// =============================================================================
+var array<line>  gapLines  = array.new<line>()
+var array<float> gapLevels = array.new<float>()
+var array<bool>  gapIsDown = array.new<bool>()
+var array<label> gapLabels = array.new<label>()
+
+if showGaps and array.size(gapLevels) > 0
+    gi = array.size(gapLevels) - 1
+    while gi >= 0
+        gLvl   = array.get(gapLevels, gi)
+        gIsDn  = array.get(gapIsDown, gi)
+        filled = gIsDn ? high >= gLvl : low <= gLvl
+        if filled
+            line.delete(array.get(gapLines, gi))
+            label.delete(array.get(gapLabels, gi))
+            array.remove(gapLines, gi)
+            array.remove(gapLabels, gi)
+            array.remove(gapLevels, gi)
+            array.remove(gapIsDown, gi)
+        gi := gi - 1
+
+gapSignedAtr = atr14 > 0 ? (open - close[1]) / atr14 : 0.0
+newGapDown   = showGaps and gapSignedAtr <= -gapMinAtr
+newGapUp     = showGaps and gapSignedAtr >=  gapMinAtr
+
+if newGapDown or newGapUp
+    nLvl = close[1]
+    nLn  = line.new(bar_index - 1, nLvl, bar_index, nLvl, color = color.new(GAP_COLOR, 0),
+         width = 1, style = line.style_dashed, extend = extend.right)
+    nLb  = label.new(bar_index, nLvl, str.tostring(nLvl, format.mintick),
+         color = color.new(GAP_COLOR, 100), textcolor = GAP_COLOR,
+         style = label.style_label_left, size = size.small)
+    array.push(gapLines,  nLn)
+    array.push(gapLabels, nLb)
+    array.push(gapLevels, nLvl)
+    array.push(gapIsDown, newGapDown)
+    if array.size(gapLines) > maxGapLines
+        line.delete(array.shift(gapLines))
+        label.delete(array.shift(gapLabels))
+        array.shift(gapLevels)
+        array.shift(gapIsDown)
+
+if barstate.islast and array.size(gapLabels) > 0
+    for gj = 0 to array.size(gapLabels) - 1
+        label.set_x(array.get(gapLabels, gj), bar_index)
+
+// =============================================================================
+// LEGACY EARLY BUY / DCA CALLOUT (off by default in v12)
+// =============================================================================
+var label dcaCallout = na
+if showLegacyDca and showDcaCall and dcaSig
+    label.delete(dcaCallout)
+    dcaCallout := label.new(bar_index - pivLR, na, "EARLY BUY / DCA",
+         color = color.new(ACCUM_COLOR, 0), textcolor = color.white,
+         style = label.style_label_up, size = size.small, yloc = yloc.belowbar)
+
+// =============================================================================
+// AUTO FIB TARGET DRAWING (short flags near price, extend right)
+// =============================================================================
+var line  fibLn1 = na
+var line  fibLn2 = na
+var line  fibLn3 = na
+var label fibLb1 = na
+var label fibLb2 = na
+var label fibLb3 = na
+
+if barstate.islast
+    line.delete(fibLn1)
+    line.delete(fibLn2)
+    line.delete(fibLn3)
+    label.delete(fibLb1)
+    label.delete(fibLb2)
+    label.delete(fibLb3)
+    if fibValid
+        fLeft  = bar_index
+        fRight = bar_index + fibRightExt
+        fibLn1 := line.new(fLeft, fibP1, fRight, fibP1, color = color.new(FIB_T1_COL, 0), width = 1, style = line.style_dashed)
+        fibLn2 := line.new(fLeft, fibP2, fRight, fibP2, color = color.new(FIB_T2_COL, 0), width = 1, style = line.style_dashed)
+        fibLn3 := line.new(fLeft, fibP3, fRight, fibP3, color = color.new(FIB_T3_COL, 0), width = 1, style = line.style_dashed)
+        fibLb1 := label.new(fLeft, fibP1, "LONG T1  " + str.tostring(fibP1, format.mintick), color = FIB_T1_COL, textcolor = color.white, style = label.style_label_right, size = size.small)
+        fibLb2 := label.new(fLeft, fibP2, "LONG T2  " + str.tostring(fibP2, format.mintick), color = FIB_T2_COL, textcolor = color.white, style = label.style_label_right, size = size.small)
+        fibLb3 := label.new(fLeft, fibP3, "LONG T3  " + str.tostring(fibP3, format.mintick), color = FIB_T3_COL, textcolor = color.white, style = label.style_label_right, size = size.small)
+
+// =============================================================================
+// PLOTS
+// =============================================================================
+emaStack = ema20 > ema50 and ema50 > ema200
+
+p1 = plot(cloudTop, "Cloud Top", color.new(isUp ? UP_COLOR : DN_COLOR, 70), 1)
+p2 = plot(cloudBot, "Cloud Bot", color.new(isUp ? UP_COLOR : DN_COLOR, 70), 1)
+fill(p1, p2, color.new(isUp ? UP_COLOR : DN_COLOR, 55), "Cloud Fill")
+
+plot(ema20,  "EMA 20",  BLUE_COLOR,  2)
+plot(ema50,  "EMA 50",  YEL_COLOR,   2)
+plot(ema200, "EMA 200", color.white, 2, plot.style_circles)
+plot(showSma200 ? sma200 : na, "SMA 200", SMA_COL, 2)
+plot(effectiveVwap, "VWAP (effective)", color.new(ACCUM_COLOR, 30), 1)
+
+// v12 signals
+plotshape(gA3only, "A 3/3", shape.triangleup, location.belowbar, GRADE_A3, text = "●●●", textcolor = GRADE_A3, offset = -pivLR, size = size.small)
+plotshape(gA2,     "A 2/3", shape.triangleup, location.belowbar, GRADE_A2, text = "●●",  textcolor = GRADE_A2, offset = -pivLR, size = size.small)
+plotshape(gB,      "B",     shape.triangleup, location.belowbar, color.new(GRADE_A2, 45), text = "●", textcolor = color.new(GRADE_A2, 45), offset = -pivLR, size = size.tiny)
+plotchar(gPrime,   "PRIME", "★", location.belowbar, PRIME_COL, offset = -pivLR, text = "●●●", textcolor = PRIME_COL, size = size.normal)
+plotshape(earlyBuy, "Early (buy forming)", shape.diamond, location.belowbar, EARLY_COL, size = size.small)
+plotchar(sweepBull, "Sweep Bullish", "+", location.belowbar, SWEEP_BULL, size = size.tiny)
+plotchar(sweepBear, "Sweep Bearish", "+", location.abovebar, SWEEP_BEAR, size = size.tiny)
+
+// legacy / fade / regime markers
+plotshape(showLegacyDca and dcaSig, "Legacy DCA Diamond", shape.diamond, location.belowbar, ACCUM_COLOR, offset = -pivLR, size = size.small)
+plotshape(isExtreme, "Volume Extreme",     shape.triangleup, location.belowbar, ACCUM_COLOR, size = size.tiny)
+plotshape(longFade,  "Long Fade (Spec A)", shape.labelup,    location.belowbar, UP_COLOR, text = "FADE↑", textcolor = color.white, size = size.tiny)
+plotshape(shortFade, "Short Fade (Spec A)",shape.labeldown,  location.abovebar, DN_COLOR, text = "FADE↓", textcolor = color.white, size = size.tiny)
+plotshape(phAlarm,   "PH Regime Alarm",    shape.xcross,     location.top,      color.new(WEAK_COLOR, 30), size = size.tiny)
+
+tintColor = (
+     not showTint                       ? na :
+     longFade                           ? color.new(UP_COLOR, 70) :
+     shortFade                          ? color.new(DN_COLOR, 70) :
+     phUnstable                         ? color.new(WEAK_COLOR, 90) :
+     isExtreme and pressNorm >  0.10    ? color.new(UP_COLOR, 82) :
+     isExtreme and pressNorm < -0.10    ? color.new(DN_COLOR, 82) :
+     isSpike   and pressNorm >  0.10    ? color.new(UP_COLOR, 90) :
+     isSpike   and pressNorm < -0.10    ? color.new(DN_COLOR, 90) :
+     na)
+bgcolor(tintColor, title = "Pressure / Fade / PH Tint")
+
+// =============================================================================
+// MULTI-BAND S/R (+ price tags on the box edges)
+// =============================================================================
+var array<box>   resBoxes = array.new<box>()
+var array<box>   supBoxes = array.new<box>()
+var array<label> srTags   = array.new<label>()
+
+if showSR and barstate.islast
+    for oldBx in resBoxes
+        box.delete(oldBx)
+    array.clear(resBoxes)
+    for oldBx2 in supBoxes
+        box.delete(oldBx2)
+    array.clear(supBoxes)
+    for oldLb in srTags
+        label.delete(oldLb)
+    array.clear(srTags)
+
+    cWidth = atr14 * srClusterAtr
+    pad    = atr14 * 0.15
+    leftX  = math.max(0, bar_index - srLeftLook)
+
+    if array.size(resPivots) > 0
+        sortR = array.copy(resPivots)
+        array.sort(sortR, order.descending)
+        clusterTopsR = array.new<float>()
+        clusterBotsR = array.new<float>()
+        float curTopR = na
+        float curBotR = na
+
+        for i = 0 to array.size(sortR) - 1
+            v = array.get(sortR, i)
+            if v >= close
+                if na(curTopR)
+                    curTopR := v
+                    curBotR := v
+                else if curBotR - v <= cWidth
+                    curBotR := v
+                else
+                    array.push(clusterTopsR, curTopR)
+                    array.push(clusterBotsR, curBotR)
+                    curTopR := v
+                    curBotR := v
+        if not na(curTopR)
+            array.push(clusterTopsR, curTopR)
+            array.push(clusterBotsR, curBotR)
+
+        nR = math.min(array.size(clusterTopsR), srMaxBands)
+        if nR > 0
+            for i = 0 to nR - 1
+                top  = array.get(clusterTopsR, i) + pad
+                bot  = array.get(clusterBotsR, i) - pad
+                bxR = box.new(leftX, top, bar_index + 5, bot,
+                     border_color = DN_COLOR, bgcolor = color.new(DN_COLOR, 85),
+                     text = i == 0 ? "RESISTANCE" : "", text_color = DN_COLOR,
+                     text_halign = text.align_right, text_size = size.small)
+                array.push(resBoxes, bxR)
+                if showSrTags
+                    array.push(srTags, label.new(bar_index + 6, top, str.tostring(top, format.mintick), color = DN_COLOR, textcolor = color.white, style = label.style_label_left, size = size.small))
+                    array.push(srTags, label.new(bar_index + 6, bot, str.tostring(bot, format.mintick), color = DN_COLOR, textcolor = color.white, style = label.style_label_left, size = size.small))
+
+    if array.size(supPivots) > 0
+        sortS = array.copy(supPivots)
+        array.sort(sortS, order.ascending)
+        clusterTopsS = array.new<float>()
+        clusterBotsS = array.new<float>()
+        float curTopS = na
+        float curBotS = na
+
+        for i = 0 to array.size(sortS) - 1
+            v = array.get(sortS, i)
+            if v <= close
+                if na(curBotS)
+                    curBotS := v
+                    curTopS := v
+                else if v - curTopS <= cWidth
+                    curTopS := v
+                else
+                    array.push(clusterTopsS, curTopS)
+                    array.push(clusterBotsS, curBotS)
+                    curBotS := v
+                    curTopS := v
+        if not na(curBotS)
+            array.push(clusterTopsS, curTopS)
+            array.push(clusterBotsS, curBotS)
+
+        nS = math.min(array.size(clusterTopsS), srMaxBands)
+        if nS > 0
+            for i = 0 to nS - 1
+                top  = array.get(clusterTopsS, i) + pad
+                bot  = array.get(clusterBotsS, i) - pad
+                bxS = box.new(leftX, top, bar_index + 5, bot,
+                     border_color = SUP_COLOR, bgcolor = color.new(SUP_COLOR, 85),
+                     text = i == 0 ? "SUPPORT" : "", text_color = SUP_COLOR,
+                     text_halign = text.align_right, text_size = size.small)
+                array.push(supBoxes, bxS)
+                if showSrTags
+                    array.push(srTags, label.new(bar_index + 6, top, str.tostring(top, format.mintick), color = SUP_COLOR, textcolor = color.black, style = label.style_label_left, size = size.small))
+                    array.push(srTags, label.new(bar_index + 6, bot, str.tostring(bot, format.mintick), color = SUP_COLOR, textcolor = color.black, style = label.style_label_left, size = size.small))
+
+// =============================================================================
+// DASHBOARD
+// =============================================================================
+var table panel = table.new(position.top_right, 2, 24, bgcolor = #131722, border_color = #363c4e, border_width = 1)
+
+if barstate.islast
+    windowDesc = edgeWindow > 0 ? "last " + str.tostring(edgeWindow) + " signals" : "full history"
+
+    tt_trend  = "SuperTrend direction (price vs SuperTrend line).\n• UPTREND (green): price ABOVE line — favor longs.\n• DOWNTREND (red): price BELOW line — favor shorts / wait.\n• A flip is the primary trend-change signal (UP / DOWN flag on chart)."
+    tt_stlvl  = "Live SuperTrend line.\n• Uptrend: ST SUPPORT — a close below it flips the trend DOWN.\n• Downtrend: ST RESISTANCE — a close above it flips the trend UP.\nUse it as the invalidation / trailing-stop level for the current trend."
+    tt_regime = "ADX trend-strength bucket (Spec A X3).\n• CHOP (green, ADX < 20): range-bound — fades ENABLED.\n• TRANSITION (gray, 20–25): unclear — wait.\n• TREND (orange, ADX ≥ 25): directional — fades REJECTED (failure mode 1)."
+    tt_rsi    = "RSI momentum oscillator (0–100).\n• < 30 oversold, > 70 overbought, 50 = bull/bear divider.\nDrives DCA (RSI < " + str.tostring(dcaThr) + ") and Weakness (RSI > " + str.tostring(wkThr) + ") pivot filters."
+    tt_volume = "Current-bar volume status (Z-score engine).\n• EXTREME / SPIKE: high conviction — confirms breakouts and capitulations.\n• LOW: thin — discount the signal."
+    tt_volz   = "Volume Z-score over " + str.tostring(volLen) + " bars (Spec A X1).\n• < " + str.tostring(fadeZLong) + "σ arms LONG-FADE.\n• > " + str.tostring(fadeZShort) + "σ arms SHORT-FADE.\nTypical range: -2 to +3."
+    tt_press  = "Buy/sell pressure — volume biased by where the bar closes in its range.\n• BUY (> +15%): closes near highs.\n• SELL (< -15%): closes near lows.\nConfirms direction on pivot signals."
+    tt_vwap   = "Volume-Weighted Average Price — fair-value reference.\n• Session-anchored on intraday, rolling " + str.tostring(vwapLen) + "-bar on daily+.\nPrice persistently above = buyers paying a premium."
+    tt_x2     = "Price deviation from VWAP in ATR units (Spec A X2).\n• |X2| > " + str.tostring(fadeDevThr) + " ATR arms the fade.\nNegative = below VWAP (long-fade candidate)."
+    tt_gap    = "Overnight gap |open − prev close| in ATR units.\n• ≤ " + str.tostring(gapAtrMax) + " ATR: normal.\n• > " + str.tostring(gapAtrMax) + " ATR: shock — fades REJECTED (failure mode 2)."
+    tt_ph     = "Page-Hinkley CUSUM on log(volume).\n• stable (green): regime intact.\n• UNSTABLE (orange): structural shift — fades REJECTED for " + str.tostring(phCooldown) + " bars (failure mode 3).\nAlarms this session: " + str.tostring(phAlarmCnt) + "."
+    tt_fade   = "Spec A mean-reversion fade state.\n• LONG-FADE ▲ / SHORT-FADE ▼: signal LIVE.\n• armed: gates pass, waiting for X1+X2.\n• rejected (...): a failure-mode gate blocked — reason shown."
+    tt_edgeL  = "Realized hit rate of long-fades after " + str.tostring(edgeHorizon) + " bars.\n• Spec target ≥ " + str.tostring(edgeTargetLong) + "%.\n• Window: " + windowDesc + ".\n• Require n ≥ 30."
+    tt_edgeS  = "Realized hit rate of short-fades after " + str.tostring(edgeHorizon) + " bars.\n• Spec target ≥ " + str.tostring(edgeTargetShort) + "%.\n• Window: " + windowDesc + ".\n• Require n ≥ 30."
+    tt_volconf= "Volume confirmation gate for DCA / Weakness.\n• ON: pivot must coincide with a volume spike OR matching B/S pressure.\n• OFF: pure RSI + pivot — more signals, lower quality."
+    tt_flow   = "ST Flow on the chart timeframe: smoothed buy/sell volume pressure (-100..+100) with a state.\n• Accumulation: money in while price is weak — early-buy zone.\n• Confirmation: money in with price strong — trend healthy.\n• Distribution: money out while price is strong — topping risk.\n• Pressure: money out with price weak — avoid / wait.\n• Neutral: |flow| < " + str.tostring(flowNeutral) + "."
+    tt_htf    = "Flow state on the weekly and monthly timeframe.\n• Both Accumulation/Confirmation = higher-TF tailwind for longs (counts as confirmation #3 for graded buys).\n• Distribution/Pressure on 1W/1M = weakness flags show '1W ✓' / '1M ✓'."
+    tt_last   = "Most recent graded buy.\n• PRIME ★: 3/3 confirmations + sweep/capitulation nearby — highest quality.\n• A 3/3, A 2/3: strong / decent.\n• B: only 1 confirmation — treat as early / watch.\nBars-ago counts from the pivot bar where the marker is drawn."
+    tt_emas   = "EMA alignment.\n• 20 > 50 > 200 ✓ (green): full bullish stack.\n• Mixed: timeframes conflict — prefer range/fade strategies."
+    tt_ema20  = "EMA 20 — fast MA. Price above = short-term bullish; often dynamic support in uptrends."
+    tt_ema50  = "EMA 50 — medium MA. Dynamic S/R during pullbacks within larger trends."
+    tt_ema200 = "EMA 200 — slow MA (white dots). Macro floor/ceiling. Clean break = major regime change."
+    tt_sma200 = "SMA 200 — simple 200-period average (orange line). Classic institutional trend line; confluence with EMA 200 makes a stronger level."
+
+    longHit  = (longTotal  > 0) and (nz(longRate,  0) >= edgeTargetLong)
+    shortHit = (shortTotal > 0) and (nz(shortRate, 0) >= edgeTargetShort)
+    longRateStr  = longTotal  > 0 ? str.tostring(longRate,  "0.0") + "%  n=" + str.tostring(longTotal)  : "—"
+    shortRateStr = shortTotal > 0 ? str.tostring(shortRate, "0.0") + "%  n=" + str.tostring(shortTotal) : "—"
+    phStateStr = phUnstable ? "UNSTABLE" : "stable"
+    phStateCol = phUnstable ? WARN_COLOR : UP_COLOR
+    lastSigStr = lastSigBar >= 0 ? lastSigTxt + " · " + str.tostring(bar_index - lastSigBar) + " bars ago" : "—"
+
+    table.cell(panel, 0, 0,  "SuperTrend v12", bgcolor = #1e222d, text_color = #5b9cf6, text_size = size.small)
+    table.cell(panel, 1, 0,  syminfo.ticker,   bgcolor = #1e222d, text_color = color.white, text_size = size.small)
+
+    table.cell(panel, 0, 1, "Trend", text_color = color.gray, text_size = size.small, tooltip = tt_trend)
+    table.cell(panel, 1, 1, isUp ? "▲ UPTREND" : "▼ DOWNTREND", text_color = isUp ? UP_COLOR : DN_COLOR, text_size = size.small, tooltip = tt_trend)
+    table.cell(panel, 0, 2, isUp ? "ST support" : "ST resistance", text_color = color.gray, text_size = size.small, tooltip = tt_stlvl)
+    table.cell(panel, 1, 2, str.tostring(stLine, format.mintick), text_color = isUp ? UP_COLOR : DN_COLOR, text_size = size.small, tooltip = tt_stlvl)
+    table.cell(panel, 0, 3, "Regime (ADX)", text_color = color.gray, text_size = size.small, tooltip = tt_regime)
+    table.cell(panel, 1, 3, regimeStr + " " + str.tostring(adxVal, "0.0"), text_color = regimeCol, text_size = size.small, tooltip = tt_regime)
+    table.cell(panel, 0, 4, "RSI", text_color = color.gray, text_size = size.small, tooltip = tt_rsi)
+    table.cell(panel, 1, 4, str.tostring(rsi, "0.0"), text_color = color.white, text_size = size.small, tooltip = tt_rsi)
+    table.cell(panel, 0, 5, "Volume", text_color = color.gray, text_size = size.small, tooltip = tt_volume)
+    table.cell(panel, 1, 5, volStatus, text_color = volColor, text_size = size.small, tooltip = tt_volume)
+    table.cell(panel, 0, 6, "Vol Z (X1)", text_color = color.gray, text_size = size.small, tooltip = tt_volz)
+    table.cell(panel, 1, 6, str.tostring(volZ, "0.00") + "σ", text_color = volColor, text_size = size.small, tooltip = tt_volz)
+    table.cell(panel, 0, 7, "B/S Pressure", text_color = color.gray, text_size = size.small, tooltip = tt_press)
+    table.cell(panel, 1, 7, pressState + " " + str.tostring(pressNorm * 100, "+0.0") + "%", text_color = pressColor, text_size = size.small, tooltip = tt_press)
+    table.cell(panel, 0, 8, vwapLabel, text_color = ACCUM_COLOR, text_size = size.small, tooltip = tt_vwap)
+    table.cell(panel, 1, 8, str.tostring(effectiveVwap, "#.##"), text_color = color.white, text_size = size.small, tooltip = tt_vwap)
+    table.cell(panel, 0, 9, "VWAP Dev (X2)", text_color = color.gray, text_size = size.small, tooltip = tt_x2)
+    table.cell(panel, 1, 9, str.tostring(x2, "+0.00") + " ATR", text_color = math.abs(x2) > fadeDevThr ? ACCUM_COLOR : color.white, text_size = size.small, tooltip = tt_x2)
+    table.cell(panel, 0, 10, "Gap (ATR)", text_color = color.gray, text_size = size.small, tooltip = tt_gap)
+    table.cell(panel, 1, 10, str.tostring(gapAtr, "0.00"), text_color = gapOk ? color.white : DN_COLOR, text_size = size.small, tooltip = tt_gap)
+    table.cell(panel, 0, 11, "PH Stat / λ", text_color = color.gray, text_size = size.small, tooltip = tt_ph)
+    table.cell(panel, 1, 11, str.tostring(phStat, "0.0") + " / " + str.tostring(phLambda, "0.0") + "  " + phStateStr, text_color = phStateCol, text_size = size.small, tooltip = tt_ph)
+    table.cell(panel, 0, 12, "Fade Signal", text_color = color.gray, text_size = size.small, tooltip = tt_fade)
+    table.cell(panel, 1, 12, fadeState, text_color = fadeCol, text_size = size.small, tooltip = tt_fade)
+    table.cell(panel, 0, 13, "Edge: Long-Fade", text_color = color.gray, text_size = size.small, tooltip = tt_edgeL)
+    table.cell(panel, 1, 13, longRateStr, text_color = longHit ? UP_COLOR : color.white, text_size = size.small, tooltip = tt_edgeL)
+    table.cell(panel, 0, 14, "Edge: Short-Fade", text_color = color.gray, text_size = size.small, tooltip = tt_edgeS)
+    table.cell(panel, 1, 14, shortRateStr, text_color = shortHit ? DN_COLOR : color.white, text_size = size.small, tooltip = tt_edgeS)
+    table.cell(panel, 0, 15, "Vol Confirm", text_color = color.gray, text_size = size.small, tooltip = tt_volconf)
+    table.cell(panel, 1, 15, useVolConf ? "ON" : "OFF", text_color = useVolConf ? UP_COLOR : color.gray, text_size = size.small, tooltip = tt_volconf)
+    table.cell(panel, 0, 16, "ST Flow", text_color = color.gray, text_size = size.small, tooltip = tt_flow)
+    table.cell(panel, 1, 16, f_stateName(flowSt) + " · " + str.tostring(flow, "0"), text_color = f_stateColor(flowSt), text_size = size.small, tooltip = tt_flow)
+    table.cell(panel, 0, 17, "HTF Flow 1W / 1M", text_color = color.gray, text_size = size.small, tooltip = tt_htf)
+    table.cell(panel, 1, 17, f_stateName(stW) + " / " + f_stateName(stM), text_color = htfBull ? UP_COLOR : color.gray, text_size = size.small, tooltip = tt_htf)
+    table.cell(panel, 0, 18, "Last Signal", text_color = color.gray, text_size = size.small, tooltip = tt_last)
+    table.cell(panel, 1, 18, lastSigStr, text_color = lastSigBar >= 0 ? PRIME_COL : color.gray, text_size = size.small, tooltip = tt_last)
+    table.cell(panel, 0, 19, "EMAs", text_color = color.gray, text_size = size.small, tooltip = tt_emas)
+    table.cell(panel, 1, 19, emaStack ? "20 > 50 > 200 ✓" : "Mixed", text_color = emaStack ? UP_COLOR : color.gray, text_size = size.small, tooltip = tt_emas)
+    table.cell(panel, 0, 20, "EMA 20",  text_color = BLUE_COLOR,  text_size = size.small, tooltip = tt_ema20)
+    table.cell(panel, 1, 20, str.tostring(ema20,  "#.##"), text_color = color.white, text_size = size.small, tooltip = tt_ema20)
+    table.cell(panel, 0, 21, "EMA 50",  text_color = YEL_COLOR,   text_size = size.small, tooltip = tt_ema50)
+    table.cell(panel, 1, 21, str.tostring(ema50,  "#.##"), text_color = color.white, text_size = size.small, tooltip = tt_ema50)
+    table.cell(panel, 0, 22, "EMA 200", text_color = color.white, text_size = size.small, tooltip = tt_ema200)
+    table.cell(panel, 1, 22, str.tostring(ema200, "#.##"), text_color = color.white, text_size = size.small, tooltip = tt_ema200)
+    table.cell(panel, 0, 23, "SMA 200", text_color = SMA_COL, text_size = size.small, tooltip = tt_sma200)
+    table.cell(panel, 1, 23, str.tostring(sma200, "#.##"), text_color = color.white, text_size = size.small, tooltip = tt_sma200)
+
+// =============================================================================
+// SIGNAL LEGEND STRIP (bottom right, like the original v12)
+// =============================================================================
+var table legend = table.new(position.bottom_right, 8, 1, bgcolor = #0b1220, frame_color = #00b0ff, frame_width = 1, border_color = #17324a, border_width = 1)
+
+if barstate.islast and showLegend
+    table.cell(legend, 0, 0, "★ PRIME / +",        text_color = PRIME_COL,   bgcolor = #3a2c08, text_size = size.small, tooltip = "PRIME: A 3/3 buy with a bullish sweep or capitulation nearby. Highest-quality buy marker (gold star).")
+    table.cell(legend, 1, 0, "▲ A ●●● 3/3",        text_color = GRADE_A3,    text_size = size.small, tooltip = "Grade A, all 3 confirmations: flow turned up + volume/pressure + 1W/1M flow bullish.")
+    table.cell(legend, 2, 0, "▲ A ●● 2/3",         text_color = GRADE_A2,    text_size = size.small, tooltip = "Grade A, 2 of 3 confirmations.")
+    table.cell(legend, 3, 0, "▲ B ●",              text_color = color.new(GRADE_A2, 35), text_size = size.small, tooltip = "Grade B, only 1 confirmation. Early / watch-list quality.")
+    table.cell(legend, 4, 0, "◆ Early (buy forming)", text_color = EARLY_COL, text_size = size.small, tooltip = "Blue diamond: flow rising from negative/accumulation, RSI < 50, price near recent low. Fires on bar close; not yet a confirmed pivot.")
+    table.cell(legend, 5, 0, "1W ✓ / ▼ Weakness",  text_color = FLOW_DIS,    text_size = size.small, tooltip = "Weakness flag. '1M/1W/2D/1D ✓' = that higher timeframe's flow is also bearish (Distribution/Pressure). '▼' = unconfirmed by higher timeframes.")
+    table.cell(legend, 6, 0, "+ Sweep bullish",    text_color = SWEEP_BULL,  text_size = size.small, tooltip = "Wick below the prior " + str.tostring(sweepLen) + "-bar low that closes back above it — stop-run / liquidity grab.")
+    table.cell(legend, 7, 0, "+ Sweep bearish",    text_color = SWEEP_BEAR,  text_size = size.small, tooltip = "Wick above the prior " + str.tostring(sweepLen) + "-bar high that closes back below it — stop-run / liquidity grab.")
+
+// =============================================================================
+// ALERTS
+// =============================================================================
+alertcondition(ta.change(stDir) != 0,     "SuperTrend Flip",    "SuperTrend direction flipped")
+alertcondition(flipUp,                    "ST Flip UP",         "SuperTrend flipped UP")
+alertcondition(flipDn,                    "ST Flip DOWN",       "SuperTrend flipped DOWN")
+alertcondition(gPrime,                    "PRIME Buy",          "PRIME buy: 3/3 confirmations + sweep/capitulation")
+alertcondition(gA3only or gA2,            "Grade A Buy",        "Grade A buy signal (2/3 or 3/3)")
+alertcondition(gB,                        "Grade B Buy",        "Grade B buy signal (1/3)")
+alertcondition(earlyBuy,                  "Early Buy Forming",  "Early (buy forming) diamond")
+alertcondition(sweepBull,                 "Sweep Bullish",      "Bullish liquidity sweep")
+alertcondition(sweepBear,                 "Sweep Bearish",      "Bearish liquidity sweep")
+alertcondition(dcaSig,                    "DCA / Buy Signal",   "DCA diamond (volume-confirmed)")
+alertcondition(weakSig,                   "Weakness Signal",    "Weakness flag (volume-confirmed)")
+alertcondition(isExtreme,                 "Volume Extreme",     "Extreme volume spike")
+alertcondition(isSpike and not isExtreme, "Volume Spike",       "Volume spike (Z >= spike threshold)")
+alertcondition(longFade,                  "Spec A Long Fade",   "Long-fade armed: vol-Z, VWAP dev, chop, gates OK")
+alertcondition(shortFade,                 "Spec A Short Fade",  "Short-fade armed: vol-Z, VWAP dev, chop, gates OK")
+alertcondition(phAlarm,                   "PH Regime Alarm",    "Page-Hinkley change-point alarm fired")
+alertcondition(newGapDown or newGapUp,    "Gap Detected",       "Large gap detected — gap-fill level drawn")

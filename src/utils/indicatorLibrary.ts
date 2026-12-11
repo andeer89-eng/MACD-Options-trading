@@ -1,3 +1,8 @@
+import {
+  SUPERTREND_V12_PRO_PINE_V6,
+  ST_FLOW_PINE_V6,
+} from './gabzSupertrendScripts';
+
 export type IndicatorCategory =
   | 'Trend'
   | 'Oscillator'
@@ -827,6 +832,36 @@ hline(-40, "Short -0.40", color=color.maroon)`,
 ];
 
 export const DEFAULT_CUSTOM_INDICATORS: CustomPineIndicator[] = [
+  {
+    id: 'supertrend-v12-pro',
+    name: 'SuperTrend v12 PRO',
+    author: 'Gabz / SuperTrend v12 PRO (Pine v6)',
+    description:
+      'v3.0 institutional overlay: SuperTrend(10,3.0) cloud, EMA 20/50/200 + SMA 200, VWAP, ST Flow + 1D/2D/1W/1M HTF graded buys (PRIME ★ / A 3/3 / A 2/3 / B), Early diamonds, Liquidity Sweeps, Weakness badges, Spec A Mean-Reversion Fade + Page-Hinkley CUSUM + Edge Hit-Rate, Auto Fib T1/T2/T3, Gap-Fills, and Multi-Band S/R.',
+    category: 'Trend',
+    version: 'v6',
+    overlay: true,
+    enabled: true,
+    isBuiltIn: false,
+    importedAt: Date.now() - 140000,
+    syntaxValid: true,
+    pineCode: SUPERTREND_V12_PRO_PINE_V6,
+  },
+  {
+    id: 'st-flow',
+    name: 'ST Flow',
+    author: 'Gabz / SuperTrend v12 Companion (Pine v6)',
+    description:
+      'Companion sub-pane volume flow engine (-100..+100): 4-state histogram (Accumulation, Confirmation, Distribution, Pressure), 1D/2D/1W/1M HTF strips, Flow/Price Divergences (▲▼), Capitulation (◆), and Absorption (+) matching SuperTrend v12 PRO math.',
+    category: 'Volume',
+    version: 'v6',
+    overlay: false,
+    enabled: true,
+    isBuiltIn: false,
+    importedAt: Date.now() - 145000,
+    syntaxValid: true,
+    pineCode: ST_FLOW_PINE_V6,
+  },
   {
     id: 'buying-checklist-pro',
     name: 'BUYING CHECKLIST PRO',

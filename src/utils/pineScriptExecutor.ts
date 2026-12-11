@@ -23,6 +23,7 @@ export interface PinePlotSeries {
   style: PinePlotStyle;
   color: string;
   lineWidth: number;
+  histbase?: number;
   points: PinePlotPoint[];
 }
 
@@ -136,6 +137,8 @@ export interface PineExecutionResult {
   labels: PineLabelObject[];
   tables: PineTableObject[];
   strategyTrades: PineStrategyTradeMarker[];
+  lastCandleTimeSec?: number;
+  barStepSec?: number;
   summaryValue: string;
   summaryStatus: 'BULLISH' | 'BEARISH' | 'NEUTRAL';
 }
@@ -642,22 +645,35 @@ export async function executePineScriptIndicator(
           if (!match) continue;
 
           const itemOpts = item.options || {};
+          const rawOffset = Number(itemOpts.offset ?? opts.offset);
+          const barOffset = Number.isFinite(rawOffset) ? Math.round(rawOffset) : 0;
+          const targetIdx = Math.max(0, Math.min(unique.length - 1, match.index + barOffset));
+          const targetCandle = unique[targetIdx];
+          const targetTimeSec = Math.floor(targetCandle.timestamp / 1000);
+
           const rawLoc = String(itemOpts.location ?? opts.location ?? 'AboveBar');
+          const locNorm = rawLoc.toLowerCase();
           const loc: PineShapeMarker['location'] =
-            rawLoc === 'BelowBar' || rawLoc === 'Top' || rawLoc === 'Bottom' || rawLoc === 'Absolute'
-              ? rawLoc
-              : 'AboveBar';
+            locNorm.includes('belowbar')
+              ? 'BelowBar'
+              : locNorm === 'top'
+                ? 'Top'
+                : locNorm === 'bottom'
+                  ? 'Bottom'
+                  : locNorm === 'absolute'
+                    ? 'Absolute'
+                    : 'AboveBar';
 
           const anchorPrice =
             loc === 'Absolute' && typeof v === 'number'
               ? v
               : loc === 'BelowBar' || loc === 'Bottom'
-                ? match.candle.low
-                : match.candle.high;
+                ? targetCandle.low
+                : targetCandle.high;
 
           shapes.push({
-            time: timeSec,
-            barIndex: match.index,
+            time: targetTimeSec,
+            barIndex: targetIdx,
             price: anchorPrice,
             shape: String(itemOpts.shape ?? opts.shape ?? 'shape_circle'),
             location: loc,
@@ -673,6 +689,10 @@ export async function executePineScriptIndicator(
       // Standard numeric plot series (line / stepline / histogram / columns / area / circles / cross)
       const baseColor = pineColorToCss(opts.color, '#38bdf8');
       const plotName = String(entry.title || key);
+      const histbase =
+        typeof opts.histbase === 'number' && Number.isFinite(opts.histbase)
+          ? opts.histbase
+          : undefined;
       const ptsOut: PinePlotPoint[] = [];
       const timeToVal = new Map<number, number>();
 
@@ -695,6 +715,7 @@ export async function executePineScriptIndicator(
           style: mapPlotStyle(opts.style),
           color: baseColor,
           lineWidth: Math.max(1, Math.min(4, Number(opts.linewidth) || 2)),
+          ...(histbase !== undefined ? { histbase } : {}),
           points: ptsOut,
         });
       }
@@ -790,6 +811,12 @@ export async function executePineScriptIndicator(
         ? `${primaryPlot.name}: ${fmtNum(lastVal)}`
         : `${shapes.length} signals · ${boxes.length} boxes`;
 
+    const lastCandleTimeSec = Math.floor(last.timestamp / 1000);
+    const barStepSec =
+      unique.length >= 2
+        ? Math.max(60, Math.floor((last.timestamp - unique[0].timestamp) / 1000 / (unique.length - 1)))
+        : 86_400;
+
     const result: PineExecutionResult = {
       indicatorId: indicator.id,
       name: String(ctx?.indicator?.title || indicator.name || header.name),
@@ -808,6 +835,8 @@ export async function executePineScriptIndicator(
       labels,
       tables,
       strategyTrades,
+      lastCandleTimeSec,
+      barStepSec,
       summaryValue,
       summaryStatus,
     };

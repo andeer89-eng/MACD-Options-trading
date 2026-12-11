@@ -685,7 +685,7 @@ export function calculateCustomIndicatorById(
   if (norm.includes('ofs') || norm.includes('order-flow-strategy')) {
     return calculateOrderFlowCustomIndicator(candles);
   }
-  if (norm.includes('supertrend')) return calculateSuperTrend(candles);
+  if (norm.includes('supertrend') && !norm.includes('v12')) return calculateSuperTrend(candles);
   if (norm.includes('trendcloud')) return calculateTrendCloudPro(candles);
   if (norm.includes('matrix')) return calculateMatrixAIPro(candles);
   if (norm.includes('agaig') || norm.includes('avwap')) return calculateAGAIGAvwap(candles);

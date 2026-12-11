@@ -18,6 +18,7 @@ interface PineScriptOverlayProps {
   mainSeries: ISeriesApi<any> | null;
   containerRef: React.RefObject<HTMLDivElement | null>;
   results: PineExecutionResult[];
+  subPaneSeriesMap?: Record<string, ISeriesApi<any>>;
 }
 
 function drawPolygonFillSegment(
@@ -41,29 +42,93 @@ function drawPolygonFillSegment(
   ctx.restore();
 }
 
+function getPane3Rect(
+  chart: IChartApi,
+  totalWidth: number,
+  totalHeight: number,
+  primaryPlotWidth: number,
+  primaryPaneHeight: number
+): { top: number; height: number; width: number } | null {
+  try {
+    const panes = chart.panes?.();
+    if (panes && panes.length > 3) {
+      const el = panes[3].getHTMLElement?.();
+      const size = chart.paneSize?.(3);
+      if (el) {
+        const h = size?.height && size.height > 20 ? Math.floor(size.height) : el.clientHeight;
+        const w = size?.width && size.width > 60 ? Math.floor(size.width) : primaryPlotWidth;
+        // Sum preceding panes heights + 1px separators if offsetTop is 0
+        let top = el.offsetTop || 0;
+        if (top <= 0) {
+          top = 0;
+          for (let i = 0; i < 3; i++) {
+            const pSize = chart.paneSize?.(i);
+            const pEl = panes[i]?.getHTMLElement?.();
+            top += (pSize?.height || pEl?.clientHeight || 0) + 1;
+          }
+        }
+        if (h > 24 && top < totalHeight) {
+          return { top, height: h, width: w };
+        }
+      }
+    }
+  } catch {
+    // ignore teardown edge cases
+  }
+  // Safe structural estimate if chart.panes isn't exposing offsetTop yet
+  const remaining = totalHeight - primaryPaneHeight;
+  if (remaining > 90) {
+    const estH = Math.floor(remaining * 0.32);
+    return { top: totalHeight - estH - 26, height: estH, width: primaryPlotWidth || Math.max(100, totalWidth - 60) };
+  }
+  return null;
+}
+
 export const PineScriptOverlay: React.FC<PineScriptOverlayProps> = ({
   chart,
   mainSeries,
   containerRef,
   results,
+  subPaneSeriesMap = {},
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const [collapsedTables, setCollapsedTables] = useState<Record<string, boolean>>({});
   const [paneBox, setPaneBox] = useState<{
     rightOffset: number;
     paneHeight: number;
     paneBottomOffset: number;
+    plotWidth: number;
+    pane3Top: number | null;
+    pane3Height: number | null;
   }>({
     rightOffset: 68,
     paneHeight: 380,
     paneBottomOffset: 190,
+    plotWidth: 740,
+    pane3Top: null,
+    pane3Height: null,
   });
 
-  const overlayResults = results.filter((r) => r.ok && r.overlay);
-  const allTables: Array<{ key: string; table: PineTableObject; title: string }> = [];
+  const activeResults = results.filter((r) => r.ok);
+  const overlayResults = activeResults.filter((r) => r.overlay);
+  const subPaneResults = activeResults.filter((r) => !r.overlay);
+
+  const allOverlayTables: Array<{ key: string; table: PineTableObject; title: string }> = [];
   for (const res of overlayResults) {
     res.tables.forEach((tb, idx) => {
-      allTables.push({
+      allOverlayTables.push({
         key: `${res.indicatorId}-tbl-${idx}`,
+        table: tb,
+        title: res.name,
+      });
+    });
+  }
+
+  const allSubPaneTables: Array<{ key: string; table: PineTableObject; title: string }> = [];
+  for (const res of subPaneResults) {
+    res.tables.forEach((tb, idx) => {
+      allSubPaneTables.push({
+        key: `${res.indicatorId}-subtbl-${idx}`,
         table: tb,
         title: res.name,
       });
@@ -85,288 +150,432 @@ export const PineScriptOverlay: React.FC<PineScriptOverlayProps> = ({
       const synced = syncCanvasToContainer(canvasRef.current, containerRef.current);
       if (!synced) return;
       const { width, height: totalHeight, ctx } = synced;
-      const { plotWidth, paneHeight } = getPrimaryPaneBounds(chart, width, totalHeight, 0.65);
+      const { plotWidth, paneHeight } = getPrimaryPaneBounds(chart, width, totalHeight, 0.56);
+      const pane3Rect = subPaneResults.length > 0
+        ? getPane3Rect(chart, width, totalHeight, plotWidth, paneHeight)
+        : null;
 
       const nextRightOffset = Math.max(58, Math.round(width - plotWidth + 8));
       const nextPaneBottomOffset = Math.max(8, Math.round(totalHeight - paneHeight + 6));
+      const nextPane3Top = pane3Rect ? pane3Rect.top : null;
+      const nextPane3Height = pane3Rect ? pane3Rect.height : null;
+
       setPaneBox((prev) =>
         Math.abs(prev.rightOffset - nextRightOffset) >= 2 ||
         Math.abs(prev.paneHeight - paneHeight) >= 2 ||
-        Math.abs(prev.paneBottomOffset - nextPaneBottomOffset) >= 2
+        Math.abs(prev.paneBottomOffset - nextPaneBottomOffset) >= 2 ||
+        Math.abs(prev.plotWidth - plotWidth) >= 4 ||
+        prev.pane3Top !== nextPane3Top ||
+        prev.pane3Height !== nextPane3Height
           ? {
               rightOffset: nextRightOffset,
               paneHeight,
               paneBottomOffset: nextPaneBottomOffset,
+              plotWidth,
+              pane3Top: nextPane3Top,
+              pane3Height: nextPane3Height,
             }
           : prev
       );
 
-      if (overlayResults.length === 0) return;
-
-      const placer = createPillCollisionPlacer({
-        plotWidth,
-        paneHeight,
-        topMargin: 32,
-        bottomMargin: 8,
-        padding: 3,
-      });
+      if (activeResults.length === 0) return;
 
       const { timeToX, priceToY } = createChartCoordBridge(chart, mainSeries);
 
-      ctx.save();
-      ctx.beginPath();
-      ctx.rect(0, 0, plotWidth, paneHeight);
-      ctx.clip();
-
-      // Estimate bar spacing from any plot or logical spacing
+      // Compute shared candle spacing & last anchor coordinate for future bar_index + N projection
       let barWidth = 8;
-      for (const r of overlayResults) {
+      let lastBarX: number | null = null;
+      let lastBarTimeSec: number | null = null;
+      let barStepSec = 86_400;
+
+      for (const r of activeResults) {
         const refPts = r.plots[0]?.points;
         if (refPts && refPts.length >= 2) {
-          const x1 = timeToX(refPts[refPts.length - 2].time);
-          const x2 = timeToX(refPts[refPts.length - 1].time);
-          if (x1 !== null && x2 !== null && Math.abs(x2 - x1) > 1) {
+          const tPrev = refPts[refPts.length - 2].time;
+          const tLast = refPts[refPts.length - 1].time;
+          const x1 = timeToX(tPrev);
+          const x2 = timeToX(tLast);
+          if (x1 !== null && x2 !== null && Math.abs(x2 - x1) > 0.5) {
             barWidth = Math.max(3, Math.min(28, Math.abs(x2 - x1)));
-            break;
           }
+          if (x2 !== null) lastBarX = x2;
+          lastBarTimeSec = r.lastCandleTimeSec ?? tLast;
+          barStepSec = r.barStepSec ?? Math.max(60, tLast - tPrev);
+          if (lastBarX !== null) break;
         }
       }
 
-      for (const res of overlayResults) {
-        // 1. Background Bands (bgcolor)
-        if (res.bgBands.length > 0) {
-          for (const bg of res.bgBands) {
-            const x = timeToX(bg.time);
-            if (x === null || x < -barWidth || x > plotWidth + barWidth) continue;
-            ctx.fillStyle = bg.color;
-            ctx.fillRect(x - barWidth / 2, 0, barWidth, paneHeight);
+      const resolveTimeToX = (
+        timeSec: number,
+        resLastTimeSec?: number,
+        resBarStepSec?: number
+      ): number | null => {
+        const direct = timeToX(timeSec);
+        if (direct !== null) return direct;
+        const refLastTime = resLastTimeSec ?? lastBarTimeSec;
+        const refStep = resBarStepSec ?? barStepSec;
+        if (refLastTime !== null && timeSec > refLastTime && refStep > 0) {
+          const anchorX = timeToX(refLastTime) ?? lastBarX;
+          if (anchorX !== null) {
+            const barsAhead = (timeSec - refLastTime) / refStep;
+            return anchorX + barsAhead * barWidth;
           }
         }
+        return null;
+      };
 
-        // 2. Fill Bands (fill(p1, p2, color)) grouped by contiguous color
-        for (const fill of res.fills) {
-          let segColor = '';
-          let segPts: Array<{ x: number; y1: number; y2: number }> = [];
-          for (const pt of fill.points) {
-            const x = timeToX(pt.time);
-            const y1 = priceToY(pt.y1);
-            const y2 = priceToY(pt.y2);
-            if (x === null || y1 === null || y2 === null) continue;
-            if (segPts.length > 0 && pt.color !== segColor) {
+      // =========================================================================
+      // PART A: PRIMARY PANE (PANE 0) OVERLAYS
+      // =========================================================================
+      if (overlayResults.length > 0) {
+        const placer = createPillCollisionPlacer({
+          plotWidth,
+          paneHeight,
+          topMargin: 28,
+          bottomMargin: 28,
+          padding: 3,
+        });
+
+        ctx.save();
+        ctx.beginPath();
+        ctx.rect(0, 0, plotWidth, paneHeight);
+        ctx.clip();
+
+        for (const res of overlayResults) {
+          // 1. Background Bands (bgcolor)
+          if (res.bgBands.length > 0) {
+            for (const bg of res.bgBands) {
+              const x = timeToX(bg.time);
+              if (x === null || x < -barWidth || x > plotWidth + barWidth) continue;
+              ctx.fillStyle = bg.color;
+              ctx.fillRect(x - barWidth / 2, 0, barWidth, paneHeight);
+            }
+          }
+
+          // 2. Fill Bands (fill(p1, p2, color))
+          for (const fill of res.fills) {
+            let segColor = '';
+            let segPts: Array<{ x: number; y1: number; y2: number }> = [];
+            for (const pt of fill.points) {
+              const x = timeToX(pt.time);
+              const y1 = priceToY(pt.y1);
+              const y2 = priceToY(pt.y2);
+              if (x === null || y1 === null || y2 === null) continue;
+              if (segPts.length > 0 && pt.color !== segColor) {
+                drawPolygonFillSegment(ctx, segPts, segColor);
+                segPts = [segPts[segPts.length - 1]];
+              }
+              segColor = pt.color;
+              segPts.push({ x, y1, y2 });
+            }
+            if (segPts.length >= 2) {
               drawPolygonFillSegment(ctx, segPts, segColor);
-              // Repeat boundary point cleanly so adjacent segments touch
-              segPts = [segPts[segPts.length - 1]];
             }
-            segColor = pt.color;
-            segPts.push({ x, y1, y2 });
           }
-          if (segPts.length >= 2) {
-            drawPolygonFillSegment(ctx, segPts, segColor);
-          }
-        }
 
-        // 3. Special Discontinuous / Point Plots (circles, cross, linebr)
-        for (const plot of res.plots) {
-          if (plot.style === 'circles' || plot.style === 'cross') {
-            for (const pt of plot.points) {
-              const x = timeToX(pt.time);
-              const y = priceToY(pt.value);
-              if (x === null || y === null || x < 0 || x > plotWidth) continue;
-              ctx.save();
-              const col = pt.color || plot.color;
-              if (plot.style === 'circles') {
-                ctx.fillStyle = col;
-                ctx.beginPath();
-                ctx.arc(x, y, Math.max(2, plot.lineWidth), 0, Math.PI * 2);
-                ctx.fill();
-              } else {
-                ctx.strokeStyle = col;
-                ctx.lineWidth = Math.max(1.2, plot.lineWidth * 0.8);
-                const r = 3;
-                ctx.beginPath();
-                ctx.moveTo(x - r, y);
-                ctx.lineTo(x + r, y);
-                ctx.moveTo(x, y - r);
-                ctx.lineTo(x, y + r);
-                ctx.stroke();
-              }
-              ctx.restore();
-            }
-          } else if (plot.style === 'linebr') {
-            let prev: { x: number; y: number; color: string } | null = null;
-            for (const pt of plot.points) {
-              const x = timeToX(pt.time);
-              const y = priceToY(pt.value);
-              if (x === null || y === null) {
-                prev = null;
-                continue;
-              }
-              const col = pt.color || plot.color;
-              if (prev && prev.color === col) {
+          // 3. Special Discontinuous / Point Plots (circles, cross, linebr)
+          for (const plot of res.plots) {
+            if (plot.style === 'circles' || plot.style === 'cross') {
+              for (const pt of plot.points) {
+                const x = timeToX(pt.time);
+                const y = priceToY(pt.value);
+                if (x === null || y === null || x < 0 || x > plotWidth) continue;
                 ctx.save();
-                ctx.strokeStyle = col;
-                ctx.lineWidth = plot.lineWidth;
-                ctx.beginPath();
-                ctx.moveTo(prev.x, prev.y);
-                ctx.lineTo(x, y);
-                ctx.stroke();
+                const col = pt.color || plot.color;
+                if (plot.style === 'circles') {
+                  ctx.fillStyle = col;
+                  ctx.beginPath();
+                  ctx.arc(x, y, Math.max(1.8, plot.lineWidth * 0.9), 0, Math.PI * 2);
+                  ctx.fill();
+                } else {
+                  ctx.strokeStyle = col;
+                  ctx.lineWidth = Math.max(1.2, plot.lineWidth * 0.8);
+                  const r = 3;
+                  ctx.beginPath();
+                  ctx.moveTo(x - r, y);
+                  ctx.lineTo(x + r, y);
+                  ctx.moveTo(x, y - r);
+                  ctx.lineTo(x, y + r);
+                  ctx.stroke();
+                }
                 ctx.restore();
               }
-              prev = { x, y, color: col };
-            }
-          }
-        }
-
-        // 4. Pine Boxes (box.new)
-        for (const bx of res.boxes) {
-          const x1Raw = timeToX(bx.leftTime);
-          const x2Raw = timeToX(bx.rightTime);
-          const yTop = priceToY(bx.top);
-          const yBot = priceToY(bx.bottom);
-          if (yTop === null || yBot === null) continue;
-
-          let leftX = x1Raw ?? 0;
-          let rightX = x2Raw ?? plotWidth - 6;
-          if (bx.extend === 'right' || bx.extend === 'both') rightX = plotWidth - 4;
-          if (bx.extend === 'left' || bx.extend === 'both') leftX = 4;
-          if (rightX < leftX) [leftX, rightX] = [rightX, leftX];
-          if (rightX < 0 || leftX > plotWidth) continue;
-
-          const topY = Math.min(yTop, yBot);
-          const boxH = Math.max(8, Math.abs(yBot - yTop));
-
-          ctx.save();
-          ctx.fillStyle = bx.bgcolor;
-          ctx.strokeStyle = bx.borderColor;
-          ctx.lineWidth = bx.borderWidth;
-          if (bx.borderStyle === 'dashed') ctx.setLineDash([5, 4]);
-          else if (bx.borderStyle === 'dotted') ctx.setLineDash([2, 3]);
-          ctx.fillRect(leftX, topY, rightX - leftX, boxH);
-          ctx.strokeRect(leftX, topY, rightX - leftX, boxH);
-          ctx.setLineDash([]);
-
-          if (bx.text) {
-            ctx.font = '700 9.5px "JetBrains Mono", ui-monospace, monospace';
-            ctx.fillStyle = bx.textColor;
-            ctx.textBaseline =
-              bx.textValign === 'top' ? 'top' : bx.textValign === 'bottom' ? 'bottom' : 'middle';
-            ctx.textAlign = bx.textHalign;
-            const tx =
-              bx.textHalign === 'left'
-                ? leftX + 6
-                : bx.textHalign === 'right'
-                  ? rightX - 6
-                  : leftX + (rightX - leftX) / 2;
-            const ty =
-              bx.textValign === 'top'
-                ? topY + 4
-                : bx.textValign === 'bottom'
-                  ? topY + boxH - 4
-                  : topY + boxH / 2;
-            ctx.fillText(bx.text, tx, ty);
-          }
-          ctx.restore();
-        }
-
-        // 5. Pine Lines (line.new)
-        for (const ln of res.lines) {
-          const x1 = timeToX(ln.x1Time);
-          const y1 = priceToY(ln.y1);
-          const x2 = timeToX(ln.x2Time);
-          const y2 = priceToY(ln.y2);
-          if (x1 === null || y1 === null || x2 === null || y2 === null) continue;
-
-          let sx = x1;
-          let sy = y1;
-          let ex = x2;
-          let ey = y2;
-          const dx = x2 - x1;
-          if (Math.abs(dx) > 0.5) {
-            const slope = (y2 - y1) / dx;
-            if (ln.extend === 'right' || ln.extend === 'both') {
-              ex = plotWidth;
-              ey = y1 + (ex - x1) * slope;
-            }
-            if (ln.extend === 'left' || ln.extend === 'both') {
-              sx = 0;
-              sy = y1 + (sx - x1) * slope;
+            } else if (plot.style === 'linebr') {
+              let prev: { x: number; y: number; color: string } | null = null;
+              for (const pt of plot.points) {
+                const x = timeToX(pt.time);
+                const y = priceToY(pt.value);
+                if (x === null || y === null) {
+                  prev = null;
+                  continue;
+                }
+                const col = pt.color || plot.color;
+                if (prev && prev.color === col) {
+                  ctx.save();
+                  ctx.strokeStyle = col;
+                  ctx.lineWidth = plot.lineWidth;
+                  ctx.beginPath();
+                  ctx.moveTo(prev.x, prev.y);
+                  ctx.lineTo(x, y);
+                  ctx.stroke();
+                  ctx.restore();
+                }
+                prev = { x, y, color: col };
+              }
             }
           }
 
-          ctx.save();
-          ctx.strokeStyle = ln.color;
-          ctx.lineWidth = ln.width;
-          if (ln.style === 'dashed') ctx.setLineDash([5, 4]);
-          else if (ln.style === 'dotted') ctx.setLineDash([2, 3]);
-          ctx.beginPath();
-          ctx.moveTo(sx, sy);
-          ctx.lineTo(ex, ey);
-          ctx.stroke();
-          ctx.restore();
-        }
+          // 4. Pine Boxes (box.new)
+          for (const bx of res.boxes) {
+            const x1Raw = resolveTimeToX(bx.leftTime, res.lastCandleTimeSec, res.barStepSec);
+            const x2Raw = resolveTimeToX(bx.rightTime, res.lastCandleTimeSec, res.barStepSec);
+            const yTop = priceToY(bx.top);
+            const yBot = priceToY(bx.bottom);
+            if (yTop === null || yBot === null) continue;
 
-        // 6. Plotshape / Plotchar / Plotarrow Markers
-        for (const sh of res.shapes) {
-          const x = timeToX(sh.time);
-          const y = priceToY(sh.price);
-          if (x === null || y === null || x < 4 || x > plotWidth - 4) continue;
+            let leftX = x1Raw ?? 0;
+            let rightX = x2Raw ?? plotWidth - 6;
+            if (bx.extend === 'right' || bx.extend === 'both') rightX = plotWidth - 4;
+            if (bx.extend === 'left' || bx.extend === 'both') leftX = 4;
+            if (rightX < leftX) [leftX, rightX] = [rightX, leftX];
+            leftX = Math.max(0, leftX);
+            rightX = Math.min(plotWidth - 2, rightX);
+            if (rightX <= 2 || leftX >= plotWidth) continue;
 
-          const isBelow = sh.location === 'BelowBar' || sh.location === 'Bottom';
-          const textTag = sh.text || sh.char;
+            const topY = Math.min(yTop, yBot);
+            const boxH = Math.max(8, Math.abs(yBot - yTop));
 
-          // Draw compact shape icon
-          ctx.save();
-          ctx.fillStyle = sh.color;
-          const iconY = isBelow ? y + 10 : y - 10;
-          if (sh.shape.includes('triangle_up') || sh.shape.includes('arrow_up') || sh.shape.includes('label_up')) {
-            ctx.beginPath();
-            ctx.moveTo(x, iconY - 5);
-            ctx.lineTo(x - 4.5, iconY + 4);
-            ctx.lineTo(x + 4.5, iconY + 4);
-            ctx.closePath();
-            ctx.fill();
-          } else if (sh.shape.includes('triangle_down') || sh.shape.includes('arrow_down') || sh.shape.includes('label_down')) {
-            ctx.beginPath();
-            ctx.moveTo(x, iconY + 5);
-            ctx.lineTo(x - 4.5, iconY - 4);
-            ctx.lineTo(x + 4.5, iconY - 4);
-            ctx.closePath();
-            ctx.fill();
-          } else if (sh.shape.includes('square')) {
-            ctx.fillRect(x - 3.5, iconY - 3.5, 7, 7);
-          } else if (sh.shape.includes('diamond')) {
-            ctx.beginPath();
-            ctx.moveTo(x, iconY - 4.5);
-            ctx.lineTo(x + 4.5, iconY);
-            ctx.lineTo(x, iconY + 4.5);
-            ctx.lineTo(x - 4.5, iconY);
-            ctx.closePath();
-            ctx.fill();
-          } else {
-            ctx.beginPath();
-            ctx.arc(x, iconY, 3.5, 0, Math.PI * 2);
-            ctx.fill();
+            ctx.save();
+            ctx.fillStyle = bx.bgcolor;
+            ctx.strokeStyle = bx.borderColor;
+            ctx.lineWidth = bx.borderWidth;
+            if (bx.borderStyle === 'dashed') ctx.setLineDash([5, 4]);
+            else if (bx.borderStyle === 'dotted') ctx.setLineDash([2, 3]);
+            ctx.fillRect(leftX, topY, rightX - leftX, boxH);
+            ctx.strokeRect(leftX, topY, rightX - leftX, boxH);
+            ctx.setLineDash([]);
+
+            if (bx.text) {
+              ctx.font = '700 9.5px "JetBrains Mono", ui-monospace, monospace';
+              ctx.fillStyle = bx.textColor;
+              ctx.textBaseline =
+                bx.textValign === 'top' ? 'top' : bx.textValign === 'bottom' ? 'bottom' : 'middle';
+              ctx.textAlign = bx.textHalign;
+              const tx =
+                bx.textHalign === 'left'
+                  ? leftX + 6
+                  : bx.textHalign === 'right'
+                    ? rightX - 6
+                    : leftX + (rightX - leftX) / 2;
+              const ty =
+                bx.textValign === 'top'
+                  ? topY + 4
+                  : bx.textValign === 'bottom'
+                    ? topY + boxH - 4
+                    : topY + boxH / 2;
+              ctx.fillText(bx.text, tx, ty);
+            }
+            ctx.restore();
           }
-          ctx.restore();
 
-          if (textTag) {
-            const size = estimateOverlayPillSize(ctx, textTag, 8.5, 2.5);
+          // 5. Pine Lines (line.new)
+          for (const ln of res.lines) {
+            const x1 = resolveTimeToX(ln.x1Time, res.lastCandleTimeSec, res.barStepSec);
+            const y1 = priceToY(ln.y1);
+            const x2 = resolveTimeToX(ln.x2Time, res.lastCandleTimeSec, res.barStepSec);
+            const y2 = priceToY(ln.y2);
+            if (x1 === null || y1 === null || x2 === null || y2 === null) continue;
+
+            let sx = x1;
+            let sy = y1;
+            let ex = Math.min(plotWidth - 2, x2);
+            let ey = y2;
+            const dx = x2 - x1;
+            if (Math.abs(dx) > 0.5) {
+              const slope = (y2 - y1) / dx;
+              if (ln.extend === 'right' || ln.extend === 'both') {
+                ex = plotWidth;
+                ey = y1 + (ex - x1) * slope;
+              }
+              if (ln.extend === 'left' || ln.extend === 'both') {
+                sx = 0;
+                sy = y1 + (sx - x1) * slope;
+              }
+            }
+
+            ctx.save();
+            ctx.strokeStyle = ln.color;
+            ctx.lineWidth = ln.width;
+            if (ln.style === 'dashed') ctx.setLineDash([5, 4]);
+            else if (ln.style === 'dotted') ctx.setLineDash([2, 3]);
+            ctx.beginPath();
+            ctx.moveTo(sx, sy);
+            ctx.lineTo(ex, ey);
+            ctx.stroke();
+            ctx.restore();
+          }
+
+          // 6. Plotshape / Plotchar / Plotarrow Markers
+          for (const sh of res.shapes) {
+            const x = timeToX(sh.time);
+            const rawY = priceToY(sh.price);
+            if (x === null || x < 4 || x > plotWidth - 4) continue;
+
+            const isTop = sh.location === 'Top';
+            const isBottom = sh.location === 'Bottom';
+            const isBelow = sh.location === 'BelowBar' || isBottom;
+            const y = isTop ? 18 : isBottom ? paneHeight - 36 : rawY;
+            if (y === null) continue;
+
+            ctx.save();
+            ctx.fillStyle = sh.color;
+            ctx.strokeStyle = sh.color;
+            const iconY = isTop ? 14 : isBottom ? paneHeight - 34 : isBelow ? y + 10 : y - 10;
+
+            if (sh.char) {
+              ctx.font = '700 12px "JetBrains Mono", ui-monospace, monospace';
+              ctx.textAlign = 'center';
+              ctx.textBaseline = 'middle';
+              ctx.fillText(sh.char, x, iconY);
+            } else if (
+              sh.shape.includes('triangle_up') ||
+              sh.shape.includes('arrow_up') ||
+              sh.shape.includes('label_up')
+            ) {
+              ctx.beginPath();
+              ctx.moveTo(x, iconY - 5);
+              ctx.lineTo(x - 4.5, iconY + 4);
+              ctx.lineTo(x + 4.5, iconY + 4);
+              ctx.closePath();
+              ctx.fill();
+            } else if (
+              sh.shape.includes('triangle_down') ||
+              sh.shape.includes('arrow_down') ||
+              sh.shape.includes('label_down')
+            ) {
+              ctx.beginPath();
+              ctx.moveTo(x, iconY + 5);
+              ctx.lineTo(x - 4.5, iconY - 4);
+              ctx.lineTo(x + 4.5, iconY - 4);
+              ctx.closePath();
+              ctx.fill();
+            } else if (sh.shape.includes('square')) {
+              ctx.fillRect(x - 3.5, iconY - 3.5, 7, 7);
+            } else if (sh.shape.includes('diamond')) {
+              ctx.beginPath();
+              ctx.moveTo(x, iconY - 4.5);
+              ctx.lineTo(x + 4.5, iconY);
+              ctx.lineTo(x, iconY + 4.5);
+              ctx.lineTo(x - 4.5, iconY);
+              ctx.closePath();
+              ctx.fill();
+            } else if (sh.shape.includes('xcross')) {
+              ctx.lineWidth = 1.6;
+              ctx.beginPath();
+              ctx.moveTo(x - 3.5, iconY - 3.5);
+              ctx.lineTo(x + 3.5, iconY + 3.5);
+              ctx.moveTo(x + 3.5, iconY - 3.5);
+              ctx.lineTo(x - 3.5, iconY + 3.5);
+              ctx.stroke();
+            } else {
+              ctx.beginPath();
+              ctx.arc(x, iconY, 3.5, 0, Math.PI * 2);
+              ctx.fill();
+            }
+            ctx.restore();
+
+            if (sh.text) {
+              const size = estimateOverlayPillSize(ctx, sh.text, 8.5, 2);
+              const placed = placer.tryPlace({
+                x,
+                y: isBelow ? iconY + 13 : iconY - 13,
+                width: size.width,
+                height: size.height,
+                align: 'center',
+                nudgeOffsets: isBelow ? [0, 14, -14, 28] : [0, -14, 14, -28],
+              });
+              if (placed) {
+                drawOverlayPill(
+                  ctx,
+                  placed.leftX,
+                  placed.centerY,
+                  sh.text,
+                  sh.textColor,
+                  sh.color,
+                  undefined,
+                  'left',
+                  8.5,
+                  2
+                );
+              }
+            }
+          }
+
+          // 7. Pine Strategy Trades
+          for (const tr of res.strategyTrades) {
+            const x = timeToX(tr.time);
+            const y = priceToY(tr.price);
+            if (x === null || y === null || x < 4 || x > plotWidth - 4) continue;
+            const isLongEntry = tr.kind === 'entry' && tr.direction === 'long';
+            const bg =
+              tr.kind === 'exit'
+                ? '#64748b'
+                : isLongEntry
+                  ? '#10b981'
+                  : '#ef4444';
+            const size = estimateOverlayPillSize(ctx, tr.label, 8.5, 2.5);
             const placed = placer.tryPlace({
               x,
-              y: isBelow ? y + 24 : y - 24,
+              y: isLongEntry ? y + 18 : y - 18,
               width: size.width,
               height: size.height,
               align: 'center',
-              nudgeOffsets: isBelow ? [0, 14, -14, 28] : [0, -14, 14, -28],
+              nudgeOffsets: [0, -16, 16, -32, 32],
             });
             if (placed) {
               drawOverlayPill(
                 ctx,
                 placed.leftX,
                 placed.centerY,
-                textTag,
-                sh.textColor,
-                sh.color,
+                tr.label,
+                '#ffffff',
+                bg,
+                undefined,
+                'left',
+                8.5,
+                2.5
+              );
+            }
+          }
+
+          // 8. Pine Labels (label.new) — respects right-edge bar offsets & label styles
+          for (const lb of res.labels) {
+            const rawX = resolveTimeToX(lb.time, res.lastCandleTimeSec, res.barStepSec);
+            const y = priceToY(lb.y);
+            if (rawX === null || y === null) continue;
+            const x = Math.max(4, Math.min(plotWidth - 6, rawX));
+            const size = estimateOverlayPillSize(ctx, lb.text, 8.5, 2.5);
+            const align: 'left' | 'center' | 'right' = lb.style.includes('label_left')
+              ? 'left'
+              : lb.style.includes('label_right')
+                ? 'right'
+                : 'center';
+            const placed = placer.tryPlace({
+              x,
+              y,
+              width: size.width,
+              height: size.height,
+              align,
+              nudgeOffsets: [0, -16, 16, -32, 32],
+            });
+            if (placed) {
+              drawOverlayPill(
+                ctx,
+                placed.leftX,
+                placed.centerY,
+                lb.text,
+                lb.textColor,
+                lb.color,
                 undefined,
                 'left',
                 8.5,
@@ -376,75 +585,116 @@ export const PineScriptOverlay: React.FC<PineScriptOverlayProps> = ({
           }
         }
 
-        // 7. Pine Strategy Trades (strategy.entry / strategy.close)
-        for (const tr of res.strategyTrades) {
-          const x = timeToX(tr.time);
-          const y = priceToY(tr.price);
-          if (x === null || y === null || x < 4 || x > plotWidth - 4) continue;
-          const isLongEntry = tr.kind === 'entry' && tr.direction === 'long';
-          const bg =
-            tr.kind === 'exit'
-              ? '#64748b'
-              : isLongEntry
-                ? '#10b981'
-                : '#ef4444';
-          const size = estimateOverlayPillSize(ctx, tr.label, 8.5, 2.5);
-          const placed = placer.tryPlace({
-            x,
-            y: isLongEntry ? y + 18 : y - 18,
-            width: size.width,
-            height: size.height,
-            align: 'center',
-            nudgeOffsets: [0, -16, 16, -32, 32],
-          });
-          if (placed) {
-            drawOverlayPill(
-              ctx,
-              placed.leftX,
-              placed.centerY,
-              tr.label,
-              '#ffffff',
-              bg,
-              undefined,
-              'left',
-              8.5,
-              2.5
-            );
-          }
-        }
+        ctx.restore();
+      }
 
-        // 8. Pine Labels (label.new)
-        for (const lb of res.labels) {
-          const x = timeToX(lb.time);
-          const y = priceToY(lb.y);
-          if (x === null || y === null || x < 4 || x > plotWidth - 4) continue;
-          const size = estimateOverlayPillSize(ctx, lb.text, 9, 3);
-          const placed = placer.tryPlace({
-            x,
-            y,
-            width: size.width,
-            height: size.height,
-            align: 'center',
-            nudgeOffsets: [0, -16, 16, -32, 32],
-          });
-          if (placed) {
+      // =========================================================================
+      // PART B: SUB-PANE (PANE 3) OVERLAYS FOR COMPANION INDICATORS (e.g. ST Flow)
+      // =========================================================================
+      if (subPaneResults.length > 0 && pane3Rect) {
+        const { top: p3Top, height: p3Height, width: p3Width } = pane3Rect;
+        ctx.save();
+        ctx.beginPath();
+        ctx.rect(0, p3Top, p3Width, p3Height);
+        ctx.clip();
+
+        for (const res of subPaneResults) {
+          const anchorSeries = subPaneSeriesMap[res.indicatorId];
+          const subPriceToY = (price: number): number | null => {
+            if (!anchorSeries) return null;
+            try {
+              const relY = anchorSeries.priceToCoordinate(price);
+              return typeof relY === 'number' && Number.isFinite(relY) ? p3Top + relY : null;
+            } catch {
+              return null;
+            }
+          };
+
+          // Sub-pane Background Regime Tint
+          if (res.bgBands.length > 0) {
+            for (const bg of res.bgBands) {
+              const x = timeToX(bg.time);
+              if (x === null || x < -barWidth || x > p3Width + barWidth) continue;
+              ctx.fillStyle = bg.color;
+              ctx.fillRect(x - barWidth / 2, p3Top, barWidth, p3Height);
+            }
+          }
+
+          // Sub-pane Labels (e.g. 1D / 2D / 1W / 1M strip badges)
+          const subLabelYs: number[] = [];
+          for (const lb of res.labels) {
+            const rawX = resolveTimeToX(lb.time, res.lastCandleTimeSec, res.barStepSec);
+            const rawY = subPriceToY(lb.y);
+            if (rawX === null || rawY === null) continue;
+            if (rawY < p3Top + 4 || rawY > p3Top + p3Height - 4) continue;
+            let y = rawY;
+            while (subLabelYs.some((prevY) => Math.abs(prevY - y) < 10)) {
+              y += 10;
+            }
+            if (y > p3Top + p3Height - 5) continue;
+            subLabelYs.push(y);
+            const size = estimateOverlayPillSize(ctx, lb.text, 7, 1);
+            const clampedX = Math.max(4, Math.min(p3Width - size.width - 4, rawX));
             drawOverlayPill(
               ctx,
-              placed.leftX,
-              placed.centerY,
+              clampedX,
+              y,
               lb.text,
               lb.textColor,
               lb.color,
               undefined,
               'left',
-              9,
-              3
+              7,
+              1
             );
           }
-        }
-      }
 
-      ctx.restore();
+          // Sub-pane Shapes (Divergence triangles, Capitulation diamonds, Absorption +)
+          for (const sh of res.shapes) {
+            const x = timeToX(sh.time);
+            if (x === null || x < 4 || x > p3Width - 4) continue;
+            const y =
+              sh.location === 'Top'
+                ? p3Top + 12
+                : sh.location === 'Bottom'
+                  ? p3Top + p3Height - 12
+                  : subPriceToY(sh.price) ?? p3Top + p3Height / 2;
+            ctx.save();
+            ctx.fillStyle = sh.color;
+            if (sh.char) {
+              ctx.font = '700 11px "JetBrains Mono", ui-monospace, monospace';
+              ctx.textAlign = 'center';
+              ctx.textBaseline = 'middle';
+              ctx.fillText(sh.char, x, y);
+            } else if (sh.shape.includes('triangle_up')) {
+              ctx.beginPath();
+              ctx.moveTo(x, y - 4);
+              ctx.lineTo(x - 4, y + 4);
+              ctx.lineTo(x + 4, y + 4);
+              ctx.closePath();
+              ctx.fill();
+            } else if (sh.shape.includes('triangle_down')) {
+              ctx.beginPath();
+              ctx.moveTo(x, y + 4);
+              ctx.lineTo(x - 4, y - 4);
+              ctx.lineTo(x + 4, y - 4);
+              ctx.closePath();
+              ctx.fill();
+            } else if (sh.shape.includes('diamond')) {
+              ctx.beginPath();
+              ctx.moveTo(x, y - 4);
+              ctx.lineTo(x + 4, y);
+              ctx.lineTo(x, y + 4);
+              ctx.lineTo(x - 4, y);
+              ctx.closePath();
+              ctx.fill();
+            }
+            ctx.restore();
+          }
+        }
+
+        ctx.restore();
+      }
     };
 
     const scheduleRender = () => {
@@ -471,9 +721,146 @@ export const PineScriptOverlay: React.FC<PineScriptOverlayProps> = ({
       }
       ro.disconnect();
     };
-  }, [chart, mainSeries, containerRef, overlayResults]);
+  }, [chart, mainSeries, containerRef, activeResults, subPaneSeriesMap]);
 
-  if (overlayResults.length === 0) return null;
+  if (activeResults.length === 0) return null;
+
+  const renderTableCard = (
+    item: { key: string; table: PineTableObject; title: string },
+    scope: 'overlay' | 'subpane'
+  ) => {
+    const { key, table, title } = item;
+    const pos = table.position.toLowerCase();
+    const isHorizontalStrip = table.cells.length === 1 && (table.cells[0]?.length ?? 0) >= 3;
+    const isTallDashboard = table.cells.length > 8;
+    const isCollapsed = Boolean(collapsedTables[key]);
+
+    // Horizontal Signal Legend Strips (bottom_right / bottom_left)
+    if (isHorizontalStrip) {
+      if (scope === 'overlay' && paneBox.paneHeight < 250) return null;
+      if (scope === 'subpane' && (paneBox.pane3Height ?? 0) < 95) return null;
+
+      const stripStyle: React.CSSProperties = {
+        right: pos.includes('left') ? undefined : `${paneBox.rightOffset}px`,
+        left: pos.includes('left') ? '12px' : undefined,
+        maxWidth: `${Math.max(220, paneBox.plotWidth - 28)}px`,
+        borderColor: table.borderColor,
+        backgroundColor: table.bgcolor,
+      };
+      if (scope === 'overlay') {
+        stripStyle.bottom = `${paneBox.paneBottomOffset}px`;
+      } else if (paneBox.pane3Top !== null && paneBox.pane3Height !== null) {
+        stripStyle.top = `${paneBox.pane3Top + paneBox.pane3Height - 20}px`;
+      } else {
+        return null;
+      }
+
+      return (
+        <div
+          key={key}
+          data-testid="pinescript-legend-strip"
+          style={stripStyle}
+          className={`absolute z-20 pointer-events-none rounded border shadow-lg backdrop-blur-sm flex flex-wrap items-center font-mono ${
+            scope === 'subpane'
+              ? 'px-1 py-[1px] gap-x-1 gap-y-0.5 text-[8px]'
+              : 'px-1.5 py-0.5 gap-x-1.5 gap-y-0.5 text-[8.5px]'
+          }`}
+        >
+          {table.cells[0].map((cell, cIdx) => (
+            <span
+              key={cIdx}
+              style={{
+                color: cell.textColor,
+                backgroundColor: cell.bgcolor,
+              }}
+              className="px-1 rounded whitespace-nowrap font-semibold"
+            >
+              {cell.text}
+            </span>
+          ))}
+        </div>
+      );
+    }
+
+    // Standard / Dashboard Table Cards
+    const stylePos: React.CSSProperties = {
+      borderColor: table.borderColor,
+      backgroundColor: table.bgcolor,
+    };
+
+    if (pos.includes('left')) {
+      stylePos.left = '12px';
+    } else {
+      stylePos.right = `${paneBox.rightOffset}px`;
+    }
+
+    if (scope === 'subpane') {
+      if (paneBox.pane3Top === null || (paneBox.pane3Height ?? 0) < 75) return null;
+      stylePos.top = `${paneBox.pane3Top + 4}px`;
+      stylePos.maxHeight = `${Math.max(48, (paneBox.pane3Height ?? 90) - 26)}px`;
+    } else {
+      if (pos.includes('bottom')) {
+        stylePos.bottom = `${paneBox.paneBottomOffset}px`;
+      } else if (pos.includes('middle')) {
+        stylePos.top = `${Math.max(40, Math.round(paneBox.paneHeight * 0.38))}px`;
+      } else {
+        stylePos.top = '6px';
+      }
+      stylePos.maxHeight = `${Math.max(120, paneBox.paneHeight - 34)}px`;
+    }
+
+    const visibleRows = isCollapsed ? table.cells.slice(0, 4) : table.cells;
+
+    return (
+      <div
+        key={key}
+        data-testid="pinescript-table-card"
+        style={stylePos}
+        className={`absolute z-20 rounded border shadow-xl font-mono overflow-y-auto backdrop-blur-sm ${
+          isTallDashboard
+            ? 'pointer-events-auto max-w-[196px] text-[8px]'
+            : 'pointer-events-none max-w-[185px] text-[8px]'
+        }`}
+      >
+        <div className="sticky top-0 px-1.5 py-[1px] text-[8.5px] font-bold text-zinc-200 bg-black/85 border-b border-white/10 flex items-center justify-between gap-2">
+          <span className="truncate">{title}</span>
+          {isTallDashboard && (
+            <button
+              type="button"
+              onClick={() =>
+                setCollapsedTables((prev) => ({ ...prev, [key]: !prev[key] }))
+              }
+              className="pointer-events-auto px-1 rounded bg-white/10 hover:bg-white/20 text-[8px] text-sky-300 font-bold shrink-0"
+              title={isCollapsed ? 'Expand all dashboard rows' : 'Compact dashboard table'}
+            >
+              {isCollapsed ? `+${table.cells.length - 4}` : 'Min'}
+            </button>
+          )}
+        </div>
+        <table className="w-full border-collapse">
+          <tbody>
+            {visibleRows.map((row, rIdx) => (
+              <tr key={rIdx} className="border-t border-white/10 first:border-t-0">
+                {row.map((cell, cIdx) => (
+                  <td
+                    key={cIdx}
+                    style={{
+                      color: cell.textColor,
+                      backgroundColor: cell.bgcolor,
+                      textAlign: cell.textHalign,
+                    }}
+                    className="px-1 py-[0.5px] whitespace-nowrap leading-[1.2]"
+                  >
+                    {cell.text}
+                  </td>
+                ))}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    );
+  };
 
   return (
     <>
@@ -483,60 +870,8 @@ export const PineScriptOverlay: React.FC<PineScriptOverlayProps> = ({
         className="absolute inset-0 w-full h-full pointer-events-none z-10"
       />
 
-      {allTables.map(({ key, table, title }) => {
-        const pos = table.position.toLowerCase();
-        const stylePos: React.CSSProperties = {};
-        if (pos.includes('left')) {
-          stylePos.left = '12px';
-        } else {
-          stylePos.right = `${paneBox.rightOffset}px`;
-        }
-        if (pos.includes('bottom')) {
-          stylePos.bottom = `${paneBox.paneBottomOffset}px`;
-        } else if (pos.includes('middle')) {
-          stylePos.top = `${Math.max(40, Math.round(paneBox.paneHeight * 0.4))}px`;
-        } else {
-          stylePos.top = '10px';
-        }
-
-        return (
-          <div
-            key={key}
-            data-testid="pinescript-table-card"
-            style={{
-              ...stylePos,
-              borderColor: table.borderColor,
-              backgroundColor: table.bgcolor,
-            }}
-            className="absolute z-20 pointer-events-none rounded border shadow-xl text-[9.5px] font-mono overflow-hidden backdrop-blur-sm max-w-[220px]"
-          >
-            <div className="px-2 py-0.5 text-[9px] font-bold text-zinc-200 bg-black/40 border-b border-white/10 truncate">
-              {title}
-            </div>
-            <table className="w-full border-collapse">
-              <tbody>
-                {table.cells.map((row, rIdx) => (
-                  <tr key={rIdx} className="border-t border-white/10 first:border-t-0">
-                    {row.map((cell, cIdx) => (
-                      <td
-                        key={cIdx}
-                        style={{
-                          color: cell.textColor,
-                          backgroundColor: cell.bgcolor,
-                          textAlign: cell.textHalign,
-                        }}
-                        className="px-2 py-0.5 whitespace-nowrap"
-                      >
-                        {cell.text}
-                      </td>
-                    ))}
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        );
-      })}
+      {allOverlayTables.map((item) => renderTableCard(item, 'overlay'))}
+      {allSubPaneTables.map((item) => renderTableCard(item, 'subpane'))}
     </>
   );
 };

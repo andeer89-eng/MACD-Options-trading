@@ -52,6 +52,9 @@ import {
   CheckSquare,
   Bot,
   Check,
+  Bookmark,
+  ChevronDown,
+  Save,
 } from 'lucide-react';
 import { Candle, IndicatorPoint, DivergenceSetup } from '../utils/trullasStrategy';
 import { calculateNadarayaWatsonEnvelope, calculateSmartMoneyConcepts } from '../utils/luxalgoIndicators';
@@ -126,6 +129,15 @@ import {
   loadBotCandidateQueue,
   removeQueuedBotCandidate,
 } from '../utils/botCandidateQueue';
+import {
+  loadChartLayouts,
+  getActiveChartLayoutId,
+  setActiveChartLayoutId,
+  saveChartLayout,
+  deleteChartLayout,
+  GABZ_SUPERTREND_LAYOUT_ID,
+  type SavedChartLayout,
+} from '../utils/chartLayouts';
 
 interface ChartViewerProps {
   initialSymbol?: string;
@@ -155,7 +167,23 @@ export const ChartViewer: React.FC<ChartViewerProps> = ({
   // Chart Engine Mode: 'vela-pro' (Vela Custom Studio) | 'vela-workspace' (LuxAlgo Vela Multi-Chart) | 'svg-fallback'
   const [chartMode, setChartMode] = useState<'vela-pro' | 'vela-workspace' | 'svg-fallback'>('vela-pro');
   const [velaLayout, setVelaLayout] = useState<'1' | '2h' | '2v' | '4'>('4');
-  const [showLuxAlgoNWE, setShowLuxAlgoNWE] = useState(true);
+
+  // Saved Chart Layouts State (e.g. Gabz_Supertrend)
+  const [savedLayouts, setSavedLayouts] = useState<SavedChartLayout[]>(() => loadChartLayouts());
+  const [activeLayoutId, setActiveLayoutId] = useState<string>(() => getActiveChartLayoutId());
+  const [showLayoutsMenu, setShowLayoutsMenu] = useState(false);
+  const [showSaveLayoutInput, setShowSaveLayoutInput] = useState(false);
+  const [saveLayoutNameInput, setSaveLayoutNameInput] = useState('');
+  const layoutsMenuRef = useRef<HTMLDivElement>(null);
+
+  const initialActiveLayout = useMemo(() => {
+    const found = savedLayouts.find((l) => l.id === activeLayoutId);
+    return found ?? savedLayouts.find((l) => l.id === GABZ_SUPERTREND_LAYOUT_ID) ?? savedLayouts[0];
+  }, []);
+
+  const [showLuxAlgoNWE, setShowLuxAlgoNWE] = useState<boolean>(
+    () => initialActiveLayout?.showLuxAlgoNWE ?? false
+  );
 
   // Indicator Modal & Active Indicators State
   const ACTIVE_INDICATORS_STORAGE_KEY = 'stageledger_active_chart_indicators';
@@ -165,7 +193,7 @@ export const ChartViewer: React.FC<ChartViewerProps> = ({
   const [selectedCategory, setSelectedCategory] = useState<string>('All');
   const [libraryIndicators, setLibraryIndicators] = useState<CustomPineIndicator[]>([]);
   const [activeCustomIndicatorIds, setActiveCustomIndicatorIds] = useState<string[]>(() => {
-    if (typeof window === 'undefined') return ['supertrend-v9-pro', 'matrix-ai-pro'];
+    if (typeof window === 'undefined') return ['supertrend-v12-pro', 'st-flow'];
     try {
       const saved = localStorage.getItem(ACTIVE_INDICATORS_STORAGE_KEY);
       if (saved) {
@@ -175,7 +203,7 @@ export const ChartViewer: React.FC<ChartViewerProps> = ({
     } catch {
       // ignore storage errors
     }
-    return ['supertrend-v9-pro', 'matrix-ai-pro'];
+    return initialActiveLayout?.activeIndicatorIds ?? ['supertrend-v12-pro', 'st-flow'];
   });
   const [hiddenIndicatorIds, setHiddenIndicatorIds] = useState<string[]>(() => {
     if (typeof window === 'undefined') return [];
@@ -188,7 +216,7 @@ export const ChartViewer: React.FC<ChartViewerProps> = ({
     } catch {
       // ignore storage errors
     }
-    return [];
+    return initialActiveLayout?.hiddenIndicatorIds ?? [];
   });
 
   // Live Bucharest & ET Clocks
@@ -224,22 +252,25 @@ export const ChartViewer: React.FC<ChartViewerProps> = ({
   const [qmxToggles, setQmxToggles] = useState<QmxVisualToggles>(DEFAULT_QMX_TOGGLES);
   const [superTrendToggles, setSuperTrendToggles] = useState<SuperTrendVisualToggles>(DEFAULT_SUPERTREND_TOGGLES);
   const [preferredHud, setPreferredHud] = useState<OverlayHudKind>('ofs');
-  const [showVolumeProfile, setShowVolumeProfile] = useState<boolean>(true);
+  const [showVolumeProfile, setShowVolumeProfile] = useState<boolean>(
+    () => initialActiveLayout?.showVolumeProfile ?? true
+  );
   const [showInstitutionalZones, setShowInstitutionalZones] = useState<boolean>(() => {
-    if (typeof window === 'undefined') return true;
+    if (typeof window === 'undefined') return false;
     try {
       const saved = localStorage.getItem('stageledger_show_inst_zones');
       if (saved !== null) return saved === 'true';
     } catch {
       // ignore storage errors
     }
-    return true;
+    return initialActiveLayout?.showInstitutionalZones ?? false;
   });
   const [isInstZonesHidden, setIsInstZonesHidden] = useState<boolean>(false);
   const [visibleVolumeProfile, setVisibleVolumeProfile] = useState<VolumeProfileResult | null>(null);
 
   // Universal Pine Script runtime results keyed by indicator ID
   const [pineResultsMap, setPineResultsMap] = useState<Record<string, PineExecutionResult>>({});
+  const [pineSubPaneSeriesMap, setPineSubPaneSeriesMap] = useState<Record<string, ISeriesApi<any>>>({});
 
   // Inline Pine Script importer state inside fx Indicators modal
   const [showInlineImporter, setShowInlineImporter] = useState(false);
@@ -322,7 +353,16 @@ export const ChartViewer: React.FC<ChartViewerProps> = ({
     return false;
   });
 
-  const isSuperTrendActive = visibleCustomIndicatorIds.some((id) =>
+  const isLegacySuperTrendId = (id: string) => {
+    const norm = id.toLowerCase();
+    return norm === 'supertrend-v9-pro' || (norm.includes('supertrend') && !norm.includes('v12'));
+  };
+
+  const isSuperTrendActive = visibleCustomIndicatorIds.some(isLegacySuperTrendId);
+  const isV12SuperTrendActive = visibleCustomIndicatorIds.some((id) =>
+    id.toLowerCase().includes('supertrend-v12')
+  );
+  const hasAnySuperTrendActive = visibleCustomIndicatorIds.some((id) =>
     id.toLowerCase().includes('supertrend')
   );
   const isSuperKumoActive = visibleCustomIndicatorIds.some((id) =>
@@ -405,7 +445,7 @@ export const ChartViewer: React.FC<ChartViewerProps> = ({
 
   const isFlagshipCustomId = (id: string) => {
     const norm = id.toLowerCase();
-    if (norm.includes('supertrend')) return true;
+    if (isLegacySuperTrendId(id)) return true;
     if (norm.includes('superkumo')) return true;
     if (norm.includes('volume-spike')) return true;
     if (norm.includes('ofs') || norm.includes('order-flow-strategy')) return true;
@@ -536,6 +576,71 @@ export const ChartViewer: React.FC<ChartViewerProps> = ({
       }
       return prev.filter((id) => !activeCustomIndicatorIds.includes(id));
     });
+  };
+
+  // Close Layouts dropdown on outside click
+  useEffect(() => {
+    if (!showLayoutsMenu) return;
+    const handleOutside = (e: MouseEvent) => {
+      if (layoutsMenuRef.current && !layoutsMenuRef.current.contains(e.target as Node)) {
+        setShowLayoutsMenu(false);
+        setShowSaveLayoutInput(false);
+      }
+    };
+    document.addEventListener('mousedown', handleOutside);
+    return () => document.removeEventListener('mousedown', handleOutside);
+  }, [showLayoutsMenu]);
+
+  const applySavedChartLayout = (layout: SavedChartLayout) => {
+    setActiveLayoutId(layout.id);
+    setActiveChartLayoutId(layout.id);
+    setActiveCustomIndicatorIds([...layout.activeIndicatorIds]);
+    setHiddenIndicatorIds([...layout.hiddenIndicatorIds]);
+    setCandleStyle(layout.candleStyle);
+    setScaleMode(layout.scaleMode);
+    setAutoScale(layout.autoScale);
+    setShowLuxAlgoNWE(layout.showLuxAlgoNWE);
+    setShowVolumeProfile(layout.showVolumeProfile);
+    setShowInstitutionalZones(layout.showInstitutionalZones);
+    setIsInstZonesHidden(false);
+    try {
+      localStorage.setItem(ACTIVE_INDICATORS_STORAGE_KEY, JSON.stringify(layout.activeIndicatorIds));
+      localStorage.setItem(HIDDEN_INDICATORS_STORAGE_KEY, JSON.stringify(layout.hiddenIndicatorIds));
+      localStorage.setItem('stageledger_show_inst_zones', String(layout.showInstitutionalZones));
+    } catch {
+      // ignore storage errors
+    }
+    setShowLayoutsMenu(false);
+    setShowSaveLayoutInput(false);
+  };
+
+  const handleSaveCurrentLayout = (nameToSave: string, targetId?: string) => {
+    const clean = nameToSave.trim();
+    if (!clean) return;
+    const { layouts, savedLayout } = saveChartLayout({
+      id: targetId,
+      name: clean,
+      activeIndicatorIds: activeCustomIndicatorIds,
+      hiddenIndicatorIds,
+      candleStyle,
+      scaleMode,
+      autoScale,
+      showLuxAlgoNWE,
+      showVolumeProfile,
+      showInstitutionalZones,
+      timeframe,
+      chartRange,
+    });
+    setSavedLayouts(layouts);
+    setActiveLayoutId(savedLayout.id);
+    setSaveLayoutNameInput('');
+    setShowSaveLayoutInput(false);
+  };
+
+  const handleDeleteSavedLayout = (id: string) => {
+    const next = deleteChartLayout(id);
+    setSavedLayouts(next);
+    setActiveLayoutId(getActiveChartLayoutId());
   };
 
   // Toggle Custom Indicator (Add / Full Remove)
@@ -706,7 +811,7 @@ export const ChartViewer: React.FC<ChartViewerProps> = ({
         timeVisible: true,
         secondsVisible: false,
         rightBarStaysOnScroll: true,
-        rightOffset: isSuperTrendActive ? 18 : 2,
+        rightOffset: isV12SuperTrendActive ? 38 : hasAnySuperTrendActive ? 18 : 2,
       },
     });
     chartInstanceRef.current = chart;
@@ -1108,6 +1213,7 @@ export const ChartViewer: React.FC<ChartViewerProps> = ({
     }
 
     // 8. Render Visible Custom Indicators from Library (Universal PineTS + Flagship Fallbacks)
+    const nextSubPaneSeriesMap: Record<string, ISeriesApi<any>> = {};
     for (const customId of visibleCustomIndicatorIds) {
       if (customId.toLowerCase().includes('volume-spike')) {
         const vsRep = calculateVolumeSpikeDetector(uniqueCandles);
@@ -1220,6 +1326,8 @@ export const ChartViewer: React.FC<ChartViewerProps> = ({
           } else if (plot.style === 'histogram' || plot.style === 'columns') {
             const histSubSeries = chart.addSeries(HistogramSeries, {
               color: plot.color,
+              base: plot.histbase ?? 0,
+              lastValueVisible: plot.histbase === undefined,
               priceLineVisible: false,
             }, paneIdx);
             histSubSeries.setData(
@@ -1296,7 +1404,7 @@ export const ChartViewer: React.FC<ChartViewerProps> = ({
                       ? LineStyle.Dotted
                       : LineStyle.Solid,
                 axisLabelVisible: true,
-                title: hl.title,
+                title: pineRes.overlay ? hl.title : '',
               });
             }
           }
@@ -1321,6 +1429,9 @@ export const ChartViewer: React.FC<ChartViewerProps> = ({
           } catch {
             // ignore marker collision edge cases
           }
+        }
+        if (!pineRes.overlay && subPaneAnchorSeries) {
+          nextSubPaneSeriesMap[customId] = subPaneAnchorSeries;
         }
         continue;
       }
@@ -1428,7 +1539,10 @@ export const ChartViewer: React.FC<ChartViewerProps> = ({
           panes[2].setStretchFactor(1.0); // RSI pane
         }
         if (panes[3] && typeof panes[3].setStretchFactor === 'function') {
-          panes[3].setStretchFactor(1.25); // Custom sub-pane (Volume Spike & Change Pro)
+          const hasStFlowSubPane = visibleCustomIndicatorIds.some((id) =>
+            id.toLowerCase().includes('st-flow')
+          );
+          panes[3].setStretchFactor(hasStFlowSubPane ? 1.55 : 1.25); // Custom sub-pane (ST Flow / Volume Spike)
         }
       }
     } catch {
@@ -1438,7 +1552,7 @@ export const ChartViewer: React.FC<ChartViewerProps> = ({
     // Preserve user's visible logical scroll/zoom range across background data polls & overlay changes
     const viewportKey = `${symbol}:${timeframe}:${chartMode}`;
     chart.timeScale().applyOptions({
-      rightOffset: isSuperTrendActive ? 18 : isOfsActive || isQmxActive ? 6 : 4,
+      rightOffset: isV12SuperTrendActive ? 38 : hasAnySuperTrendActive ? 18 : isOfsActive || isQmxActive ? 6 : 4,
     });
     let trackRangeReady = false;
 
@@ -1452,7 +1566,12 @@ export const ChartViewer: React.FC<ChartViewerProps> = ({
         const visibleCount = isOfsActive || isQmxActive ? 46 : 120;
         chart.timeScale().setVisibleLogicalRange({
           from: Math.max(0, uniqueCandles.length - visibleCount),
-          to: uniqueCandles.length + 5,
+          to: uniqueCandles.length + (isV12SuperTrendActive ? 38 : 5),
+        });
+      } else if (isV12SuperTrendActive && uniqueCandles.length > 90) {
+        chart.timeScale().setVisibleLogicalRange({
+          from: Math.max(0, uniqueCandles.length - 100),
+          to: uniqueCandles.length + 38,
         });
       } else {
         chart.timeScale().fitContent();
@@ -1472,6 +1591,7 @@ export const ChartViewer: React.FC<ChartViewerProps> = ({
 
     setChartApi(chart);
     setMainSeriesApi(mainSeries);
+    setPineSubPaneSeriesMap(nextSubPaneSeriesMap);
 
     // Responsive Resizer (handles window resize, fullscreen toggle & HUD open/close container resize)
     const handleResize = () => {
@@ -1691,13 +1811,13 @@ export const ChartViewer: React.FC<ChartViewerProps> = ({
     return matchesSearch && matchesCategory;
   });
 
-  // Visible Pine Script overlay results routed to universal canvas/table renderer
+  // Visible Pine Script results (both Pane 0 overlays and Pane 3 sub-panes) routed to universal canvas/table renderer
   const activePineOverlayResults = useMemo(
     () =>
       visibleCustomIndicatorIds
         .filter((id) => !isFlagshipCustomId(id))
         .map((id) => pineResultsMap[id])
-        .filter((r): r is PineExecutionResult => Boolean(r && r.ok && r.overlay)),
+        .filter((r): r is PineExecutionResult => Boolean(r && r.ok)),
     [visibleCustomIndicatorIds, pineResultsMap, libraryIndicators]
   );
 
@@ -1822,7 +1942,7 @@ export const ChartViewer: React.FC<ChartViewerProps> = ({
           isHidden,
         };
       }
-      if (norm.includes('supertrend')) {
+      if (isLegacySuperTrendId(id)) {
         const stRep = superTrendReport ?? calculateSuperTrendPro(uniqueChartCandles, { symbol, timeframe });
         const d = stRep?.dashboard;
         if (d) {
@@ -2277,6 +2397,130 @@ export const ChartViewer: React.FC<ChartViewerProps> = ({
               </span>
             )}
           </button>
+
+          {/* SAVED CHART LAYOUTS PICKER / SAVER */}
+          <div className="relative" ref={layoutsMenuRef}>
+            <button
+              type="button"
+              data-testid="chart-layouts-btn"
+              onClick={() => setShowLayoutsMenu((prev) => !prev)}
+              className={`flex items-center space-x-1.5 px-2.5 py-1.5 rounded-lg text-xs font-semibold border transition ${
+                showLayoutsMenu
+                  ? 'bg-sky-500/20 text-sky-300 border-sky-500/50'
+                  : 'bg-zinc-950 text-zinc-200 border-zinc-700 hover:border-sky-500/40 hover:text-sky-300'
+              }`}
+              title="Switch or Save Chart Layouts"
+            >
+              <Bookmark className="w-3.5 h-3.5 text-sky-400" />
+              <span className="max-w-[140px] truncate">
+                {savedLayouts.find((l) => l.id === activeLayoutId)?.name || 'Layouts'}
+              </span>
+              <ChevronDown className="w-3.5 h-3.5 text-zinc-400" />
+            </button>
+
+            {showLayoutsMenu && (
+              <div
+                data-testid="chart-layouts-menu"
+                className="absolute left-0 mt-1.5 w-80 bg-zinc-950 border border-zinc-800 rounded-xl shadow-2xl z-50 overflow-hidden"
+              >
+                <div className="px-3 py-2 border-b border-zinc-800 flex items-center justify-between bg-zinc-900/70">
+                  <span className="text-[11px] font-bold uppercase tracking-wider text-zinc-300">
+                    Saved Chart Layouts
+                  </span>
+                  <button
+                    type="button"
+                    data-testid="open-save-layout-btn"
+                    onClick={() => {
+                      setShowSaveLayoutInput((prev) => !prev);
+                      setSaveLayoutNameInput('');
+                    }}
+                    className="flex items-center gap-1 px-2 py-0.5 rounded bg-sky-600 hover:bg-sky-500 text-white text-[11px] font-semibold transition"
+                  >
+                    <Save className="w-3 h-3" />
+                    <span>Save Current</span>
+                  </button>
+                </div>
+
+                {showSaveLayoutInput && (
+                  <div className="p-2.5 border-b border-zinc-800 bg-zinc-900/40 flex items-center gap-1.5">
+                    <input
+                      type="text"
+                      data-testid="save-layout-name-input"
+                      placeholder="Layout name (e.g. My Setup)..."
+                      value={saveLayoutNameInput}
+                      onChange={(e) => setSaveLayoutNameInput(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' && saveLayoutNameInput.trim()) {
+                          handleSaveCurrentLayout(saveLayoutNameInput);
+                        }
+                      }}
+                      className="flex-1 px-2.5 py-1 bg-zinc-950 border border-zinc-700 rounded-md text-xs text-white placeholder-zinc-500 focus:outline-none focus:border-sky-500"
+                    />
+                    <button
+                      type="button"
+                      data-testid="confirm-save-layout-btn"
+                      disabled={!saveLayoutNameInput.trim()}
+                      onClick={() => handleSaveCurrentLayout(saveLayoutNameInput)}
+                      className="px-2.5 py-1 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 text-white text-xs font-bold rounded-md transition"
+                    >
+                      Save
+                    </button>
+                  </div>
+                )}
+
+                <div className="max-h-64 overflow-y-auto divide-y divide-zinc-800/70">
+                  {savedLayouts.map((layout) => {
+                    const isCurrent = layout.id === activeLayoutId;
+                    return (
+                      <div
+                        key={layout.id}
+                        data-testid={`chart-layout-item-${layout.id}`}
+                        className={`px-3 py-2 flex items-center justify-between gap-2 transition ${
+                          isCurrent ? 'bg-sky-500/10' : 'hover:bg-zinc-900/80'
+                        }`}
+                      >
+                        <button
+                          type="button"
+                          onClick={() => applySavedChartLayout(layout)}
+                          className="flex-1 text-left min-w-0"
+                        >
+                          <div className="flex items-center gap-1.5">
+                            {isCurrent && <Check className="w-3.5 h-3.5 text-sky-400 shrink-0" />}
+                            <span
+                              className={`text-xs font-bold truncate ${
+                                isCurrent ? 'text-sky-300' : 'text-zinc-100'
+                              }`}
+                            >
+                              {layout.name}
+                            </span>
+                            {layout.isBuiltIn && (
+                              <span className="text-[9px] px-1.5 py-0.2 rounded bg-zinc-800 text-zinc-400 font-mono">
+                                Preset
+                              </span>
+                            )}
+                          </div>
+                          <div className="text-[10px] text-zinc-500 font-mono truncate mt-0.5">
+                            {layout.activeIndicatorIds.length} indicators · {layout.candleStyle}
+                          </div>
+                        </button>
+
+                        {!layout.isBuiltIn && (
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteSavedLayout(layout.id)}
+                            className="p-1 text-zinc-500 hover:text-rose-400 rounded hover:bg-rose-500/10 transition"
+                            title={`Delete layout ${layout.name}`}
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+          </div>
 
           {/* Engine Selector */}
           <div className="flex items-center space-x-1 bg-zinc-950 p-1 rounded-lg border border-zinc-800 text-xs">
@@ -2999,9 +3243,7 @@ export const ChartViewer: React.FC<ChartViewerProps> = ({
                           setSuperTrendToggles((prev) => ({ ...prev, [key]: !prev[key] }))
                         }
                         onHideOverlay={() => {
-                          const stId = visibleCustomIndicatorIds.find((id) =>
-                            id.toLowerCase().includes('supertrend')
-                          );
+                          const stId = visibleCustomIndicatorIds.find(isLegacySuperTrendId);
                           if (stId) toggleIndicatorVisibility(stId);
                         }}
                         reservePriceLabelLane={hasRightEdgeSetupPriceLines}
@@ -3065,13 +3307,14 @@ export const ChartViewer: React.FC<ChartViewerProps> = ({
                         }
                       />
                     )}
-                    {/* Pro telemetry HUD cards docked cleanly beneath chart canvas (zero Pane 3 overlap) */}
+                    {/* Universal Pine Script canvas, S/R boxes, Fib rays, sub-pane strips & dashboards */}
                     {activePineOverlayResults.length > 0 && (
                       <PineScriptOverlay
                         chart={chartApi}
                         mainSeries={mainSeriesApi}
                         containerRef={chartContainerRef}
                         results={activePineOverlayResults}
+                        subPaneSeriesMap={pineSubPaneSeriesMap}
                       />
                     )}
                   </>

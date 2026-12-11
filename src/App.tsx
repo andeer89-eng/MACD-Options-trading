@@ -671,7 +671,7 @@ export default function App() {
                     const raw = localStorage.getItem(key);
                     const current: string[] = raw
                       ? JSON.parse(raw)
-                      : ['supertrend-v9-pro', 'matrix-ai-pro'];
+                      : ['supertrend-v12-pro', 'st-flow'];
                     if (!current.includes(ind.id)) {
                       localStorage.setItem(key, JSON.stringify([...current, ind.id]));
                     }
