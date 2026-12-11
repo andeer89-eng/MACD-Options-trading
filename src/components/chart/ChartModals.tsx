@@ -8,6 +8,7 @@ import {
   Search,
   Check,
   ShieldCheck,
+  SlidersHorizontal,
 } from 'lucide-react';
 import type { CustomPineIndicator, IndicatorCategory } from '../../utils/indicatorLibrary';
 import type { FeedMetadata } from '../../hooks/useChartData';
@@ -36,6 +37,8 @@ interface IndicatorsPickerModalProps {
   filteredIndicators: CustomPineIndicator[];
   activeCustomIndicatorIds: string[];
   onToggleIndicator: (id: string) => void;
+  configurableIndicatorIds?: Set<string>;
+  onOpenIndicatorSettings?: (id: string) => void;
 }
 
 export const IndicatorsPickerModal: React.FC<IndicatorsPickerModalProps> = ({
@@ -62,6 +65,8 @@ export const IndicatorsPickerModal: React.FC<IndicatorsPickerModalProps> = ({
   filteredIndicators,
   activeCustomIndicatorIds,
   onToggleIndicator,
+  configurableIndicatorIds,
+  onOpenIndicatorSettings,
 }) => {
   if (!isOpen) return null;
 
@@ -256,23 +261,39 @@ export const IndicatorsPickerModal: React.FC<IndicatorsPickerModalProps> = ({
                   <div className="text-[10px] text-zinc-500 font-mono">By {ind.author}</div>
                 </div>
 
-                <button
-                  onClick={() => onToggleIndicator(ind.id)}
-                  className={`px-3 py-1.5 text-xs font-bold rounded-lg transition whitespace-nowrap flex items-center space-x-1 ${
-                    isActive
-                      ? 'bg-rose-500/20 text-rose-300 border border-rose-500/40 hover:bg-rose-500/30'
-                      : 'bg-emerald-600 hover:bg-emerald-500 text-white'
-                  }`}
-                >
-                  {isActive ? (
-                    <>
-                      <Check className="w-3.5 h-3.5 text-rose-300" />
-                      <span>Active (Remove)</span>
-                    </>
-                  ) : (
-                    <span>+ Add to Chart</span>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  {configurableIndicatorIds?.has(ind.id) && onOpenIndicatorSettings && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onClose();
+                        onOpenIndicatorSettings(ind.id);
+                      }}
+                      className="p-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-300 hover:text-sky-300 border border-zinc-700 transition"
+                      title={`Settings for ${ind.name}`}
+                      aria-label={`Settings for ${ind.name}`}
+                    >
+                      <SlidersHorizontal className="w-3.5 h-3.5" />
+                    </button>
                   )}
-                </button>
+                  <button
+                    onClick={() => onToggleIndicator(ind.id)}
+                    className={`px-3 py-1.5 text-xs font-bold rounded-lg transition whitespace-nowrap flex items-center space-x-1 ${
+                      isActive
+                        ? 'bg-rose-500/20 text-rose-300 border border-rose-500/40 hover:bg-rose-500/30'
+                        : 'bg-emerald-600 hover:bg-emerald-500 text-white'
+                    }`}
+                  >
+                    {isActive ? (
+                      <>
+                        <Check className="w-3.5 h-3.5 text-rose-300" />
+                        <span>Active (Remove)</span>
+                      </>
+                    ) : (
+                      <span>+ Add to Chart</span>
+                    )}
+                  </button>
+                </div>
               </div>
             );
           })}

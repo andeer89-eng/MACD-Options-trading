@@ -15,6 +15,10 @@ export interface SavedChartLayout {
   showVolumeProfile: boolean;
   showInstitutionalZones: boolean;
   density?: ChartDensityMode;
+  showMacdPane?: boolean;
+  showRsiPane?: boolean;
+  showSubPane?: boolean;
+  showFloatingHud?: boolean;
   timeframe?: string;
   chartRange?: string;
   isBuiltIn?: boolean;
@@ -35,9 +39,13 @@ export const DEFAULT_CHART_LAYOUTS: SavedChartLayout[] = [
     scaleMode: 'linear',
     autoScale: true,
     showLuxAlgoNWE: false,
-    showVolumeProfile: true,
+    showVolumeProfile: false,
     showInstitutionalZones: false,
     density: 'standard',
+    showMacdPane: false,
+    showRsiPane: false,
+    showSubPane: true,
+    showFloatingHud: true,
     isBuiltIn: true,
     updatedAt: 1765440000000,
   },
@@ -53,26 +61,41 @@ export const DEFAULT_CHART_LAYOUTS: SavedChartLayout[] = [
     showVolumeProfile: true,
     showInstitutionalZones: true,
     density: 'standard',
+    showMacdPane: true,
+    showRsiPane: true,
+    showSubPane: true,
+    showFloatingHud: true,
     isBuiltIn: true,
     updatedAt: 1765430000000,
   },
 ];
 
 function migrateLayout(layout: SavedChartLayout): { layout: SavedChartLayout; changed: boolean } {
+  let changed = false;
+  let next = layout;
+
   if (
-    layout.density === 'minimal' ||
-    layout.density === 'standard' ||
-    layout.density === 'analysis'
+    layout.density !== 'minimal' &&
+    layout.density !== 'standard' &&
+    layout.density !== 'analysis'
   ) {
-    return { layout, changed: false };
+    next = { ...next, density: 'standard' };
+    changed = true;
   }
-  return {
-    layout: {
-      ...layout,
-      density: 'standard',
-    },
-    changed: true,
-  };
+
+  if (layout.id === GABZ_SUPERTREND_LAYOUT_ID && layout.showMacdPane === undefined) {
+    next = {
+      ...next,
+      showMacdPane: false,
+      showRsiPane: false,
+      showSubPane: true,
+      showFloatingHud: true,
+      showVolumeProfile: false,
+    };
+    changed = true;
+  }
+
+  return { layout: next, changed };
 }
 
 export function loadChartLayouts(): SavedChartLayout[] {

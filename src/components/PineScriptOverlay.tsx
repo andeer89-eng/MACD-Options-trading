@@ -23,9 +23,17 @@ interface PineScriptOverlayProps {
   containerRef: React.RefObject<HTMLDivElement | null>;
   results: PineExecutionResult[];
   subPaneSeriesMap?: Record<string, ISeriesApi<any>>;
+  subPaneIndex?: number | null;
   density?: ChartDensityMode;
   showFloatingHud?: boolean;
   reservedRects?: OverlayRect[];
+}
+
+function isStripPlot(plot: { name: string; histbase?: number }): boolean {
+  return (
+    /^\d+(?:D|W|M)\s+strip$/i.test(plot.name.trim()) ||
+    (plot.histbase !== undefined && plot.histbase <= -100)
+  );
 }
 
 function drawPolygonFillSegment(
@@ -49,23 +57,31 @@ function drawPolygonFillSegment(
   ctx.restore();
 }
 
-function getPane3Rect(
+function getSubPaneRect(
   chart: IChartApi,
   totalWidth: number,
   totalHeight: number,
   primaryPlotWidth: number,
-  primaryPaneHeight: number
+  primaryPaneHeight: number,
+  subPaneIndex?: number | null
 ): { top: number; height: number; width: number } | null {
   const allPanes = getAllPaneBounds(chart, totalWidth, totalHeight);
-  const p3 = allPanes.find((p) => p.index === 3);
-  if (p3 && p3.height > 24) {
-    return { top: p3.top, height: p3.height, width: p3.width };
+  const target =
+    subPaneIndex !== null && subPaneIndex !== undefined
+      ? allPanes.find((p) => p.index === subPaneIndex)
+      : allPanes.length > 1
+        ? allPanes[allPanes.length - 1]
+        : undefined;
+
+  if (target && target.index > 0 && target.height > 20) {
+    return { top: target.top, height: target.height, width: target.width };
   }
+
   const remaining = totalHeight - primaryPaneHeight;
-  if (remaining > 90) {
-    const estH = Math.floor(remaining * 0.32);
+  if (remaining > 60) {
+    const estH = Math.max(48, remaining - 28);
     return {
-      top: totalHeight - estH - 26,
+      top: primaryPaneHeight + 2,
       height: estH,
       width: primaryPlotWidth || Math.max(100, totalWidth - 60),
     };
@@ -73,32 +89,36 @@ function getPane3Rect(
   return null;
 }
 
+const CORE_DASHBOARD_ROW_MATCHER =
+  /^(trend|st support|st resistance|rsi|volume|st flow|1w \/ 1m flow|last signal|ema 20|ema 50|ema 200|sma 200)$/i;
+
 export const PineScriptOverlay: React.FC<PineScriptOverlayProps> = ({
   chart,
   mainSeries,
   containerRef,
   results,
   subPaneSeriesMap = {},
+  subPaneIndex = null,
   density = 'standard',
-  showFloatingHud = false,
+  showFloatingHud = true,
   reservedRects = [],
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
-  const [collapsedTables, setCollapsedTables] = useState<Record<string, boolean>>({});
+  const [expandedTables, setExpandedTables] = useState<Record<string, boolean>>({});
   const [paneBox, setPaneBox] = useState<{
     rightOffset: number;
     paneHeight: number;
     paneBottomOffset: number;
     plotWidth: number;
-    pane3Top: number | null;
-    pane3Height: number | null;
+    subPaneTop: number | null;
+    subPaneHeight: number | null;
   }>({
     rightOffset: 68,
     paneHeight: 380,
     paneBottomOffset: 190,
     plotWidth: 740,
-    pane3Top: null,
-    pane3Height: null,
+    subPaneTop: null,
+    subPaneHeight: null,
   });
 
   const activeResults = results.filter((r) => r.ok);
@@ -127,6 +147,12 @@ export const PineScriptOverlay: React.FC<PineScriptOverlayProps> = ({
     });
   }
 
+  const hasSubPaneLegendStrip =
+    showFloatingHud &&
+    allSubPaneTables.some(
+      (t) => t.table.cells.length === 1 && (t.table.cells[0]?.length ?? 0) >= 3
+    );
+
   useEffect(() => {
     const canvas = canvasRef.current;
     const container = containerRef.current;
@@ -142,30 +168,31 @@ export const PineScriptOverlay: React.FC<PineScriptOverlayProps> = ({
       const synced = syncCanvasToContainer(canvasRef.current, containerRef.current);
       if (!synced) return;
       const { width, height: totalHeight, ctx } = synced;
-      const { plotWidth, paneHeight } = getPrimaryPaneBounds(chart, width, totalHeight, 0.56);
-      const pane3Rect = subPaneResults.length > 0
-        ? getPane3Rect(chart, width, totalHeight, plotWidth, paneHeight)
-        : null;
+      const { plotWidth, paneHeight } = getPrimaryPaneBounds(chart, width, totalHeight, 0.62);
+      const subPaneRect =
+        subPaneResults.length > 0
+          ? getSubPaneRect(chart, width, totalHeight, plotWidth, paneHeight, subPaneIndex)
+          : null;
 
       const nextRightOffset = Math.max(58, Math.round(width - plotWidth + 8));
       const nextPaneBottomOffset = Math.max(8, Math.round(totalHeight - paneHeight + 6));
-      const nextPane3Top = pane3Rect ? pane3Rect.top : null;
-      const nextPane3Height = pane3Rect ? pane3Rect.height : null;
+      const nextSubTop = subPaneRect ? subPaneRect.top : null;
+      const nextSubHeight = subPaneRect ? subPaneRect.height : null;
 
       setPaneBox((prev) =>
         prev.rightOffset !== nextRightOffset ||
         prev.paneHeight !== paneHeight ||
         prev.paneBottomOffset !== nextPaneBottomOffset ||
         prev.plotWidth !== plotWidth ||
-        prev.pane3Top !== nextPane3Top ||
-        prev.pane3Height !== nextPane3Height
+        prev.subPaneTop !== nextSubTop ||
+        prev.subPaneHeight !== nextSubHeight
           ? {
               rightOffset: nextRightOffset,
               paneHeight,
               paneBottomOffset: nextPaneBottomOffset,
               plotWidth,
-              pane3Top: nextPane3Top,
-              pane3Height: nextPane3Height,
+              subPaneTop: nextSubTop,
+              subPaneHeight: nextSubHeight,
             }
           : prev
       );
@@ -220,13 +247,30 @@ export const PineScriptOverlay: React.FC<PineScriptOverlayProps> = ({
       // PART A: PRIMARY PANE (PANE 0) OVERLAYS
       // =========================================================================
       if (overlayResults.length > 0) {
+        const hudRects: OverlayRect[] = [...reservedRects];
+        if (showFloatingHud) {
+          const hasTopRightTable = allOverlayTables.some((item) => {
+            const isStrip =
+              item.table.cells.length === 1 && (item.table.cells[0]?.length ?? 0) >= 3;
+            const pos = item.table.position.toLowerCase();
+            return !isStrip && !pos.includes('left') && !pos.includes('bottom');
+          });
+          if (hasTopRightTable && plotWidth > 320) {
+            hudRects.push({
+              leftX: Math.max(0, plotWidth - 236),
+              topY: 4,
+              width: 234,
+              height: Math.min(240, Math.round(paneHeight * 0.56)),
+            });
+          }
+        }
         const placer = createPillCollisionPlacer({
           plotWidth,
           paneHeight,
           topMargin: 8,
           bottomMargin: 10,
           padding: 4,
-          reservedRects,
+          reservedRects: hudRects,
           sharedFrame: { keyObject: chart, frameKey: Math.round(frameTs) },
         });
 
@@ -561,25 +605,29 @@ export const PineScriptOverlay: React.FC<PineScriptOverlayProps> = ({
             }
           }
 
-          // 8. Pine Labels (label.new) — respects right-edge bar offsets & label styles
+          // 8. Pine Labels (label.new) — respects right-edge box tags & label styles
           for (const lb of res.labels) {
             const rawX = resolveTimeToX(lb.time, res.lastCandleTimeSec, res.barStepSec);
             const y = priceToY(lb.y);
             if (rawX === null || y === null) continue;
-            const x = Math.max(4, Math.min(plotWidth - 6, rawX));
-            const size = estimateOverlayPillSize(ctx, lb.text, 8.5, 2.5);
+            const size = estimateOverlayPillSize(ctx, lb.text, 8.5, 2);
             const align: 'left' | 'center' | 'right' = lb.style.includes('label_left')
               ? 'left'
               : lb.style.includes('label_right')
                 ? 'right'
                 : 'center';
+            const x =
+              align === 'left'
+                ? Math.max(4, Math.min(plotWidth - size.width - 4, rawX))
+                : Math.max(4, Math.min(plotWidth - 6, rawX));
             const placed = placer.tryPlace({
               x,
               y,
               width: size.width,
               height: size.height,
               align,
-              nudgeOffsets: [0, -16, 16, -32, 32],
+              nudgeOffsets:
+                align === 'left' ? [0, -10, 10, -20, 20] : [0, -16, 16, -32, 32],
             });
             if (placed) {
               drawOverlayPill(
@@ -592,7 +640,7 @@ export const PineScriptOverlay: React.FC<PineScriptOverlayProps> = ({
                 undefined,
                 'left',
                 8.5,
-                2.5
+                2
               );
             }
           }
@@ -602,13 +650,13 @@ export const PineScriptOverlay: React.FC<PineScriptOverlayProps> = ({
       }
 
       // =========================================================================
-      // PART B: SUB-PANE (PANE 3) OVERLAYS FOR COMPANION INDICATORS (e.g. ST Flow)
+      // PART B: SUB-PANE OVERLAYS FOR COMPANION INDICATORS (e.g. ST Flow)
       // =========================================================================
-      if (subPaneResults.length > 0 && pane3Rect) {
-        const { top: p3Top, height: p3Height, width: p3Width } = pane3Rect;
+      if (subPaneResults.length > 0 && subPaneRect) {
+        const { top: subTop, height: subHeight, width: subWidth } = subPaneRect;
         ctx.save();
         ctx.beginPath();
-        ctx.rect(0, p3Top, p3Width, p3Height);
+        ctx.rect(0, subTop, subWidth, subHeight);
         ctx.clip();
 
         for (const res of subPaneResults) {
@@ -617,37 +665,114 @@ export const PineScriptOverlay: React.FC<PineScriptOverlayProps> = ({
             if (!anchorSeries) return null;
             try {
               const relY = anchorSeries.priceToCoordinate(price);
-              return typeof relY === 'number' && Number.isFinite(relY) ? p3Top + relY : null;
+              return typeof relY === 'number' && Number.isFinite(relY) ? subTop + relY : null;
             } catch {
               return null;
             }
           };
 
-          // Sub-pane Background Regime Tint
+          // 1. Sub-pane Background Regime Tint
           if (res.bgBands.length > 0) {
             for (const bg of res.bgBands) {
               const x = timeToX(bg.time);
-              if (x === null || x < -barWidth || x > p3Width + barWidth) continue;
+              if (x === null || x < -barWidth || x > subWidth + barWidth) continue;
               ctx.fillStyle = bg.color;
-              ctx.fillRect(x - barWidth / 2, p3Top, barWidth, p3Height);
+              ctx.fillRect(x - barWidth / 2, subTop, barWidth, subHeight);
             }
           }
 
-          // Sub-pane Labels (e.g. 1D / 2D / 1W / 1M strip badges)
+          // 2. Top-left Sub-pane Name Caption with crisp pill backdrop (never blurs into bars)
+          ctx.save();
+          ctx.font = '700 9.5px "JetBrains Mono", ui-monospace, monospace';
+          const capText = res.name;
+          const capW = Math.ceil(ctx.measureText(capText).width) + 10;
+          ctx.fillStyle = 'rgba(9, 9, 11, 0.82)';
+          ctx.strokeStyle = 'rgba(63, 63, 70, 0.7)';
+          ctx.lineWidth = 1;
+          ctx.beginPath();
+          ctx.roundRect(7, subTop + 4, capW, 16, 4);
+          ctx.fill();
+          ctx.stroke();
+          ctx.fillStyle = '#e4e4e7';
+          ctx.textAlign = 'left';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(capText, 12, subTop + 12);
+          ctx.restore();
+
+          // 3. Discrete HTF Strip Rows (1D / 2D / 1W / 1M dot tiles cleanly in bottom strip zone)
+          const stripPlots = res.plots.filter(isStripPlot);
+          const bottomLegendReserve =
+            hasSubPaneLegendStrip && subHeight >= 72 ? 24 : 5;
+          const stripZoneH =
+            stripPlots.length > 0
+              ? Math.min(44, Math.max(28, Math.floor((subHeight - bottomLegendReserve) * 0.34)))
+              : 0;
+          const stripTop = subTop + subHeight - bottomLegendReserve - stripZoneH;
+
+          if (stripPlots.length > 0) {
+            // Subtle divider line separating histogram & strips
+            ctx.save();
+            ctx.strokeStyle = 'rgba(148, 163, 184, 0.22)';
+            ctx.lineWidth = 1;
+            ctx.beginPath();
+            ctx.moveTo(0, stripTop - 2);
+            ctx.lineTo(subWidth, stripTop - 2);
+            ctx.stroke();
+            ctx.restore();
+
+            const laneH = stripZoneH / stripPlots.length;
+            const tileW = Math.max(2.5, Math.min(13, barWidth * 0.68));
+            const tileH = Math.max(4.5, Math.min(7, Math.floor(laneH * 0.66)));
+            const radius = Math.min(1.5, tileH / 3);
+
+            stripPlots.forEach((sp, rowIdx) => {
+              const rowCenterY = stripTop + rowIdx * laneH + laneH / 2;
+              const tileTopY = rowCenterY - tileH / 2;
+
+              for (const pt of sp.points) {
+                const x = timeToX(pt.time);
+                if (x === null || x < -tileW || x > subWidth - 26) continue;
+                const rawCol = (pt.color || sp.color || '#6b7280').toLowerCase();
+                ctx.fillStyle = rawCol === '#6b7280' ? '#4b5563' : rawCol;
+                ctx.beginPath();
+                ctx.roundRect(x - tileW / 2, tileTopY, tileW, tileH, radius);
+                ctx.fill();
+              }
+
+              // Right-edge timeframe label (1D, 2D, 1W, 1M)
+              const tfLabel = sp.name.replace(/\s+strip$/i, '').trim() || `TF${rowIdx + 1}`;
+              const labelX = Math.min(
+                subWidth - 24,
+                (lastBarX ?? subWidth - 42) + tileW / 2 + 5
+              );
+              ctx.save();
+              ctx.font = '700 8px "JetBrains Mono", ui-monospace, monospace';
+              ctx.fillStyle = '#e4e4e7';
+              ctx.textAlign = 'left';
+              ctx.textBaseline = 'middle';
+              ctx.fillText(tfLabel, Math.max(8, labelX), rowCenterY);
+              ctx.restore();
+            });
+          }
+
+          // 4. Non-strip sub-pane labels (skip redundant 1D/2D/1W/1M strip badges drawn above)
           const subLabelYs: number[] = [];
           for (const lb of res.labels) {
+            if (stripPlots.length > 0 && /^(1D|2D|1W|1M)$/i.test(lb.text.trim())) {
+              continue;
+            }
             const rawX = resolveTimeToX(lb.time, res.lastCandleTimeSec, res.barStepSec);
             const rawY = subPriceToY(lb.y);
             if (rawX === null || rawY === null) continue;
-            if (rawY < p3Top + 4 || rawY > p3Top + p3Height - 4) continue;
+            if (rawY < subTop + 4 || rawY > subTop + subHeight - 4) continue;
             let y = rawY;
             while (subLabelYs.some((prevY) => Math.abs(prevY - y) < 10)) {
               y += 10;
             }
-            if (y > p3Top + p3Height - 5) continue;
+            if (y > subTop + subHeight - 5) continue;
             subLabelYs.push(y);
-            const size = estimateOverlayPillSize(ctx, lb.text, 7, 1);
-            const clampedX = Math.max(4, Math.min(p3Width - size.width - 4, rawX));
+            const size = estimateOverlayPillSize(ctx, lb.text, 7.5, 1.5);
+            const clampedX = Math.max(4, Math.min(subWidth - size.width - 4, rawX));
             drawOverlayPill(
               ctx,
               clampedX,
@@ -657,21 +782,30 @@ export const PineScriptOverlay: React.FC<PineScriptOverlayProps> = ({
               lb.color,
               undefined,
               'left',
-              7,
-              1
+              7.5,
+              1.5
             );
           }
 
-          // Sub-pane Shapes (Divergence triangles, Capitulation diamonds, Absorption +)
+          // 5. Sub-pane Shapes (Divergence triangles, Capitulation diamonds, Absorption +)
+          // Keep shapes strictly in the histogram region above the 1D/2D/1W/1M strip divider line
+          const shapeMinY = subTop + 22;
+          const shapeMaxY =
+            stripPlots.length > 0
+              ? Math.max(shapeMinY + 12, stripTop - 9)
+              : Math.max(shapeMinY + 12, subTop + subHeight - bottomLegendReserve - 10);
           for (const sh of res.shapes) {
             const x = timeToX(sh.time);
-            if (x === null || x < 4 || x > p3Width - 4) continue;
+            if (x === null || x < 4 || x > subWidth - 4) continue;
+            const rawPriceY = subPriceToY(sh.price);
             const y =
               sh.location === 'Top'
-                ? p3Top + 12
+                ? shapeMinY
                 : sh.location === 'Bottom'
-                  ? p3Top + p3Height - 12
-                  : subPriceToY(sh.price) ?? p3Top + p3Height / 2;
+                  ? shapeMaxY
+                  : rawPriceY !== null
+                    ? Math.max(shapeMinY, Math.min(shapeMaxY, rawPriceY))
+                    : Math.round((shapeMinY + shapeMaxY) / 2);
             ctx.save();
             ctx.fillStyle = sh.color;
             if (sh.char) {
@@ -734,7 +868,17 @@ export const PineScriptOverlay: React.FC<PineScriptOverlayProps> = ({
       }
       ro.disconnect();
     };
-  }, [chart, mainSeries, containerRef, activeResults, subPaneSeriesMap, density, reservedRects]);
+  }, [
+    chart,
+    mainSeries,
+    containerRef,
+    activeResults,
+    subPaneSeriesMap,
+    subPaneIndex,
+    density,
+    reservedRects,
+    hasSubPaneLegendStrip,
+  ]);
 
   if (activeResults.length === 0) return null;
 
@@ -745,25 +889,25 @@ export const PineScriptOverlay: React.FC<PineScriptOverlayProps> = ({
     const { key, table, title } = item;
     const pos = table.position.toLowerCase();
     const isHorizontalStrip = table.cells.length === 1 && (table.cells[0]?.length ?? 0) >= 3;
-    const isTallDashboard = table.cells.length > 8;
-    const isCollapsed = Boolean(collapsedTables[key]);
+    const isTallDashboard = table.cells.length > 10;
+    const isExpanded = Boolean(expandedTables[key]);
 
     // Horizontal Signal Legend Strips (bottom_right / bottom_left)
     if (isHorizontalStrip) {
-      if (scope === 'overlay' && paneBox.paneHeight < 250) return null;
-      if (scope === 'subpane' && (paneBox.pane3Height ?? 0) < 95) return null;
+      if (scope === 'overlay' && paneBox.paneHeight < 220) return null;
+      if (scope === 'subpane' && (paneBox.subPaneHeight ?? 0) < 70) return null;
 
       const stripStyle: React.CSSProperties = {
         right: pos.includes('left') ? undefined : `${paneBox.rightOffset}px`,
         left: pos.includes('left') ? '12px' : undefined,
-        maxWidth: `${Math.max(220, paneBox.plotWidth - 28)}px`,
+        maxWidth: `${Math.max(240, paneBox.plotWidth - 20)}px`,
         borderColor: table.borderColor,
         backgroundColor: table.bgcolor,
       };
       if (scope === 'overlay') {
-        stripStyle.bottom = `${paneBox.paneBottomOffset}px`;
-      } else if (paneBox.pane3Top !== null && paneBox.pane3Height !== null) {
-        stripStyle.top = `${paneBox.pane3Top + paneBox.pane3Height - 20}px`;
+        stripStyle.bottom = `${paneBox.paneBottomOffset + 4}px`;
+      } else if (paneBox.subPaneTop !== null && paneBox.subPaneHeight !== null) {
+        stripStyle.top = `${paneBox.subPaneTop + paneBox.subPaneHeight - 20}px`;
       } else {
         return null;
       }
@@ -773,10 +917,10 @@ export const PineScriptOverlay: React.FC<PineScriptOverlayProps> = ({
           key={key}
           data-testid="pinescript-legend-strip"
           style={stripStyle}
-          className={`absolute z-20 pointer-events-none rounded border shadow-lg backdrop-blur-sm flex flex-wrap items-center font-mono ${
+          className={`absolute z-20 pointer-events-none rounded border shadow-lg backdrop-blur-sm flex items-center overflow-x-auto no-scrollbar font-mono ${
             scope === 'subpane'
-              ? 'px-1 py-[1px] gap-x-1 gap-y-0.5 text-[8px]'
-              : 'px-1.5 py-0.5 gap-x-1.5 gap-y-0.5 text-[8.5px]'
+              ? 'px-1 py-[1px] gap-x-1 text-[8px]'
+              : 'px-1.5 py-[2px] gap-x-1.5 text-[8.5px]'
           }`}
         >
           {table.cells[0].map((cell, cIdx) => (
@@ -786,7 +930,7 @@ export const PineScriptOverlay: React.FC<PineScriptOverlayProps> = ({
                 color: cell.textColor,
                 backgroundColor: cell.bgcolor,
               }}
-              className="px-1 rounded whitespace-nowrap font-semibold"
+              className="px-1 rounded whitespace-nowrap font-semibold shrink-0"
             >
               {cell.text}
             </span>
@@ -808,21 +952,31 @@ export const PineScriptOverlay: React.FC<PineScriptOverlayProps> = ({
     }
 
     if (scope === 'subpane') {
-      if (paneBox.pane3Top === null || (paneBox.pane3Height ?? 0) < 75) return null;
-      stylePos.top = `${paneBox.pane3Top + 4}px`;
-      stylePos.maxHeight = `${Math.max(48, (paneBox.pane3Height ?? 90) - 26)}px`;
+      if (paneBox.subPaneTop === null || (paneBox.subPaneHeight ?? 0) < 54) return null;
+      stylePos.top = `${paneBox.subPaneTop + 4}px`;
+      stylePos.maxHeight = `${Math.max(46, (paneBox.subPaneHeight ?? 90) - 24)}px`;
     } else {
       if (pos.includes('bottom')) {
         stylePos.bottom = `${paneBox.paneBottomOffset}px`;
       } else if (pos.includes('middle')) {
         stylePos.top = `${Math.max(40, Math.round(paneBox.paneHeight * 0.38))}px`;
       } else {
-        stylePos.top = '6px';
+        stylePos.top = '8px';
       }
-      stylePos.maxHeight = `${Math.max(120, paneBox.paneHeight - 34)}px`;
+      stylePos.maxHeight = `${Math.max(120, paneBox.paneHeight - 36)}px`;
     }
 
-    const visibleRows = isCollapsed ? table.cells.slice(0, 4) : table.cells;
+    const coreRows = isTallDashboard
+      ? table.cells.filter((row, idx) => {
+          if (idx === 0) return true;
+          const label = (row[0]?.text || '').trim();
+          return CORE_DASHBOARD_ROW_MATCHER.test(label);
+        })
+      : table.cells;
+    const visibleRows =
+      isTallDashboard && !isExpanded && coreRows.length >= 4 ? coreRows : table.cells;
+    const hiddenRowCount = Math.max(0, table.cells.length - visibleRows.length);
+    const hasEmbeddedHeader = (table.cells[0]?.length ?? 0) >= 2 && Boolean(table.cells[0]?.[0]?.text);
 
     return (
       <div
@@ -831,42 +985,60 @@ export const PineScriptOverlay: React.FC<PineScriptOverlayProps> = ({
         style={stylePos}
         className={`absolute z-20 rounded border shadow-xl font-mono overflow-y-auto backdrop-blur-sm ${
           isTallDashboard
-            ? 'pointer-events-auto max-w-[196px] text-[8px]'
-            : 'pointer-events-none max-w-[185px] text-[8px]'
+            ? 'pointer-events-auto max-w-[218px] text-[8.5px]'
+            : 'pointer-events-none max-w-[235px] text-[8.5px]'
         }`}
       >
-        <div className="sticky top-0 px-1.5 py-[1px] text-[8.5px] font-bold text-zinc-200 bg-black/85 border-b border-white/10 flex items-center justify-between gap-2">
-          <span className="truncate">{title}</span>
-          {isTallDashboard && (
-            <button
-              type="button"
-              onClick={() =>
-                setCollapsedTables((prev) => ({ ...prev, [key]: !prev[key] }))
-              }
-              className="pointer-events-auto px-1 rounded bg-white/10 hover:bg-white/20 text-[8px] text-sky-300 font-bold shrink-0"
-              title={isCollapsed ? 'Expand all dashboard rows' : 'Compact dashboard table'}
-            >
-              {isCollapsed ? `+${table.cells.length - 4}` : 'Min'}
-            </button>
-          )}
-        </div>
+        {!hasEmbeddedHeader && (
+          <div className="sticky top-0 px-1.5 py-[1px] text-[8.5px] font-bold text-zinc-200 bg-black/85 border-b border-white/10 flex items-center justify-between gap-2">
+            <span className="truncate">{title}</span>
+          </div>
+        )}
         <table className="w-full border-collapse">
           <tbody>
             {visibleRows.map((row, rIdx) => (
               <tr key={rIdx} className="border-t border-white/10 first:border-t-0">
-                {row.map((cell, cIdx) => (
-                  <td
-                    key={cIdx}
-                    style={{
-                      color: cell.textColor,
-                      backgroundColor: cell.bgcolor,
-                      textAlign: cell.textHalign,
-                    }}
-                    className="px-1 py-[0.5px] whitespace-nowrap leading-[1.2]"
-                  >
-                    {cell.text}
-                  </td>
-                ))}
+                {row.map((cell, cIdx) => {
+                  const isToggleAnchorCell =
+                    isTallDashboard && rIdx === 0 && cIdx === row.length - 1;
+                  return (
+                    <td
+                      key={cIdx}
+                      style={{
+                        color: cell.textColor,
+                        backgroundColor: cell.bgcolor,
+                        textAlign: cell.textHalign,
+                      }}
+                      className="px-1.5 py-[1px] whitespace-nowrap leading-[1.25] font-semibold"
+                    >
+                      {isToggleAnchorCell ? (
+                        <span className="inline-flex items-center justify-end gap-1.5 w-full">
+                          <span>{cell.text}</span>
+                          <button
+                            type="button"
+                            data-testid="pinescript-table-expand-btn"
+                            onClick={() =>
+                              setExpandedTables((prev) => ({
+                                ...prev,
+                                [key]: !prev[key],
+                              }))
+                            }
+                            className="pointer-events-auto px-1 rounded bg-white/10 hover:bg-white/25 text-[8px] text-sky-300 font-bold shrink-0"
+                            title={
+                              isExpanded
+                                ? 'Show Core Gabz metrics'
+                                : `Expand all ${table.cells.length} metrics`
+                            }
+                          >
+                            {isExpanded ? 'Core' : `+${hiddenRowCount}`}
+                          </button>
+                        </span>
+                      ) : (
+                        cell.text
+                      )}
+                    </td>
+                  );
+                })}
               </tr>
             ))}
           </tbody>
@@ -888,3 +1060,4 @@ export const PineScriptOverlay: React.FC<PineScriptOverlayProps> = ({
     </>
   );
 };
+

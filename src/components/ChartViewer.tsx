@@ -47,6 +47,14 @@ import {
   executePineScriptIndicator,
   type PineExecutionResult,
 } from '../utils/pineScriptExecutor';
+import {
+  loadPineInputOverrides,
+  parsePineInputs,
+  savePineInputOverrides,
+  type PineInputDefinition,
+  type PineInputOverridesByIndicator,
+  type PineInputValue,
+} from '../utils/pineInputSettings';
 import { PineScriptOverlay } from './PineScriptOverlay';
 import { calculateHeikinAshi } from '../utils/heikinAshi';
 import { calculateOrderFlowStrategy, OfsReport } from '../utils/orderFlowStrategy';
@@ -91,6 +99,7 @@ import { fetchJsonSafe } from '../utils/safeFetchJson';
 import { useChartData } from '../hooks/useChartData';
 import { useChartShortcuts } from '../hooks/useChartShortcuts';
 import { IndicatorsPickerModal, DataAuthenticityModal } from './chart/ChartModals';
+import { IndicatorSettingsModal } from './chart/IndicatorSettingsModal';
 import { ChartToolbar } from './chart/ChartToolbar';
 import { ChartLegendStack } from './chart/ChartLegendStack';
 import { ChartTelemetryDrawer, TelemetryModuleKey } from './chart/ChartTelemetryDrawer';
@@ -153,7 +162,9 @@ export const ChartViewer: React.FC<ChartViewerProps> = ({
   const [density, setDensity] = useState<ChartDensityMode>(
     () => initialActiveLayout?.density ?? 'standard'
   );
-  const [showFloatingHud, setShowFloatingHud] = useState<boolean>(false);
+  const [showFloatingHud, setShowFloatingHud] = useState<boolean>(
+    () => initialActiveLayout?.showFloatingHud ?? true
+  );
   const [telemetryOpen, setTelemetryOpen] = useState<boolean>(false);
   const [telemetryTab, setTelemetryTab] = useState<TelemetryModuleKey>('ofs');
   const [legendReservedRect, setLegendReservedRect] = useState<OverlayRect | null>(null);
@@ -165,7 +176,11 @@ export const ChartViewer: React.FC<ChartViewerProps> = ({
     macd: boolean;
     rsi: boolean;
     custom: boolean;
-  }>({ macd: false, rsi: false, custom: false });
+  }>(() => ({
+    macd: !(initialActiveLayout?.showMacdPane ?? false),
+    rsi: !(initialActiveLayout?.showRsiPane ?? false),
+    custom: !(initialActiveLayout?.showSubPane ?? true),
+  }));
 
   const [showLuxAlgoNWE, setShowLuxAlgoNWE] = useState<boolean>(
     () => initialActiveLayout?.showLuxAlgoNWE ?? false
@@ -228,12 +243,15 @@ export const ChartViewer: React.FC<ChartViewerProps> = ({
     sl: IPriceLine;
     setup: DivergenceSetup;
   } | null>(null);
+  const setupMarkersPluginRef = useRef<any>(null);
+  const customPriceLinesApiRef = useRef<IPriceLine[]>([]);
   const fibPriceLinesRef = useRef<Array<{ line: IPriceLine; name: string; price: number }>>([]);
   const savedLogicalRangeRef = useRef<{ from: number; to: number } | null>(null);
   const lastViewportKeyRef = useRef<string>('');
   const activeDrawToolRef = useRef<string | null>(activeDrawTool);
   const [chartApi, setChartApi] = useState<IChartApi | null>(null);
   const [mainSeriesApi, setMainSeriesApi] = useState<ISeriesApi<any> | null>(null);
+  const [subPaneIndex, setSubPaneIndex] = useState<number | null>(null);
   const [ofsToggles, setOfsToggles] = useState<OfsVisualToggles>(DEFAULT_OFS_TOGGLES);
   const [qmxToggles, setQmxToggles] = useState<QmxVisualToggles>(DEFAULT_QMX_TOGGLES);
   const [superTrendToggles, setSuperTrendToggles] = useState<SuperTrendVisualToggles>(DEFAULT_SUPERTREND_TOGGLES);
@@ -253,7 +271,11 @@ export const ChartViewer: React.FC<ChartViewerProps> = ({
   const [isInstZonesHidden, setIsInstZonesHidden] = useState<boolean>(false);
   const [visibleVolumeProfile, setVisibleVolumeProfile] = useState<VolumeProfileResult | null>(null);
 
-  // Universal Pine Script runtime results keyed by indicator ID
+  // Universal Pine Script runtime results & user-customizable indicator inputs
+  const [pineInputOverrides, setPineInputOverrides] = useState<PineInputOverridesByIndicator>(() =>
+    loadPineInputOverrides()
+  );
+  const [settingsModalIndicatorId, setSettingsModalIndicatorId] = useState<string | null>(null);
   const [pineResultsMap, setPineResultsMap] = useState<Record<string, PineExecutionResult>>({});
   const [pineSubPaneSeriesMap, setPineSubPaneSeriesMap] = useState<Record<string, ISeriesApi<any>>>({});
 
@@ -420,6 +442,11 @@ export const ChartViewer: React.FC<ChartViewerProps> = ({
     return out;
   }, [candles]);
 
+  const effectiveChartCandles = useMemo(
+    () => (candleStyle === 'heikin-ashi' ? calculateHeikinAshi(uniqueChartCandles) : uniqueChartCandles),
+    [uniqueChartCandles, candleStyle]
+  );
+
   const hasRightEdgeSetupPriceLines = useMemo(() => {
     if (showFibOverlay) return true;
     if (!activeSetup || uniqueChartCandles.length === 0) return false;
@@ -446,6 +473,67 @@ export const ChartViewer: React.FC<ChartViewerProps> = ({
     return false;
   };
 
+  const parsedInputsById = useMemo(() => {
+    const map = new Map<string, PineInputDefinition[]>();
+    for (const ind of libraryIndicators) {
+      if (isFlagshipCustomId(ind.id)) continue;
+      if (!ind.pineCode?.trim()) continue;
+      const defs = parsePineInputs(ind.pineCode);
+      if (defs.length > 0) {
+        map.set(ind.id, defs);
+      }
+    }
+    return map;
+  }, [libraryIndicators]);
+
+  const configurableIndicatorIds = useMemo(
+    () => new Set<string>(parsedInputsById.keys()),
+    [parsedInputsById]
+  );
+
+  const modifiedIndicatorIds = useMemo(() => {
+    const mod = new Set<string>();
+    for (const [id, defs] of parsedInputsById.entries()) {
+      const ov = pineInputOverrides[id];
+      if (!ov) continue;
+      const hasDiff = defs.some(
+        (d) =>
+          Object.prototype.hasOwnProperty.call(ov, d.varName) &&
+          ov[d.varName] !== d.defaultValue
+      );
+      if (hasDiff) mod.add(id);
+    }
+    return mod;
+  }, [parsedInputsById, pineInputOverrides]);
+
+  const handleChangePineInputValue = (
+    indicatorId: string,
+    varName: string,
+    value: PineInputValue
+  ) => {
+    setPineInputOverrides((prev) => {
+      const next: PineInputOverridesByIndicator = {
+        ...prev,
+        [indicatorId]: {
+          ...(prev[indicatorId] || {}),
+          [varName]: value,
+        },
+      };
+      savePineInputOverrides(next);
+      return next;
+    });
+  };
+
+  const handleResetPineInputs = (indicatorId: string) => {
+    setPineInputOverrides((prev) => {
+      if (!prev[indicatorId]) return prev;
+      const next = { ...prev };
+      delete next[indicatorId];
+      savePineInputOverrides(next);
+      return next;
+    });
+  };
+
   // Dynamically compile & execute all active Pine Script indicators (built-ins + any newly imported scripts)
   useEffect(() => {
     if (uniqueChartCandles.length === 0) {
@@ -470,6 +558,7 @@ export const ChartViewer: React.FC<ChartViewerProps> = ({
           const res = await executePineScriptIndicator(ind, uniqueChartCandles, {
             symbol,
             timeframe,
+            inputOverrides: pineInputOverrides[id],
           });
           return [id, res] as const;
         })
@@ -486,7 +575,7 @@ export const ChartViewer: React.FC<ChartViewerProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [activeCustomIndicatorIds, libraryIndicators, uniqueChartCandles, symbol, timeframe]);
+  }, [activeCustomIndicatorIds, libraryIndicators, uniqueChartCandles, symbol, timeframe, pineInputOverrides]);
 
   // Live Clocks Timer
   useEffect(() => {
@@ -575,6 +664,12 @@ export const ChartViewer: React.FC<ChartViewerProps> = ({
     setShowVolumeProfile(layout.showVolumeProfile);
     setShowInstitutionalZones(layout.showInstitutionalZones);
     setDensity(layout.density ?? 'standard');
+    setCollapsedPanes({
+      macd: !(layout.showMacdPane ?? false),
+      rsi: !(layout.showRsiPane ?? false),
+      custom: !(layout.showSubPane ?? true),
+    });
+    setShowFloatingHud(layout.showFloatingHud ?? true);
     setIsInstZonesHidden(false);
     try {
       localStorage.setItem(ACTIVE_INDICATORS_STORAGE_KEY, JSON.stringify(layout.activeIndicatorIds));
@@ -600,6 +695,10 @@ export const ChartViewer: React.FC<ChartViewerProps> = ({
       showVolumeProfile,
       showInstitutionalZones,
       density,
+      showMacdPane: !collapsedPanes.macd,
+      showRsiPane: !collapsedPanes.rsi,
+      showSubPane: !collapsedPanes.custom,
+      showFloatingHud,
       timeframe,
       chartRange,
     });
@@ -787,15 +886,19 @@ export const ChartViewer: React.FC<ChartViewerProps> = ({
             : PriceScaleMode.Normal,
         scaleMargins: {
           top: 0.08,
-          bottom: 0.22,
+          bottom: 0.14,
         },
       },
       timeScale: {
         borderColor: '#27272a',
         timeVisible: true,
         secondsVisible: false,
-        rightBarStaysOnScroll: true,
-        rightOffset: isV12SuperTrendActive ? 38 : hasAnySuperTrendActive ? 18 : 2,
+        rightBarStaysOnScroll: false,
+        barSpacing: 9,
+        minBarSpacing: 1.2,
+        maxBarSpacing: 58,
+        allowShiftVisibleRangeOnWhitespaceReplacement: true,
+        rightOffset: isV12SuperTrendActive ? 34 : hasAnySuperTrendActive ? 18 : 6,
       },
     });
     chartInstanceRef.current = chart;
@@ -909,254 +1012,116 @@ export const ChartViewer: React.FC<ChartViewerProps> = ({
       }))
     );
 
-    // 3. Setup Overlays: Fibonacci Retracement PriceLines & Divergence Markers
-    setupPriceLinesRef.current = null;
-    const lastClosePrice = effectiveCandles[effectiveCandles.length - 1]?.close ?? 0;
-    const setupNearCurrentPrice =
-      activeSetup &&
-      lastClosePrice > 0 &&
-      Math.abs(activeSetup.triggerPrice - lastClosePrice) / lastClosePrice <= 0.18;
+    // 3. Allocate pane indices dynamically (omitting hidden MACD / RSI / custom sub-panes = 0px residual strips)
+    let nextPaneIdx = 1;
+    const macdPaneIdx = !collapsedPanes.macd ? nextPaneIdx++ : null;
+    const rsiPaneIdx = !collapsedPanes.rsi ? nextPaneIdx++ : null;
+    const customSubPaneIdx = !collapsedPanes.custom ? nextPaneIdx : null;
+    let actualCustomSubPaneUsed = false;
 
-    if (activeSetup && setupNearCurrentPrice) {
-      const labels = resolveSetupPriceLineLabels({
-        triggerPrice: activeSetup.triggerPrice,
-        tp1: activeSetup.targets.tp1,
-        tp2: activeSetup.targets.tp2,
-        stopLoss: activeSetup.stopLoss,
-        compact: hasSuperTrendRightHud,
-      });
+    // 4. Pillar 1: MACD Pane (only created when visible)
+    let macdSeries: ISeriesApi<any> | null = null;
+    let signalSeries: ISeriesApi<any> | null = null;
+    let histSeries: ISeriesApi<any> | null = null;
 
-      const triggerLine = mainSeries.createPriceLine({
-        price: activeSetup.triggerPrice,
-        color: '#10b981',
-        lineWidth: 2,
-        lineStyle: LineStyle.Dashed,
-        axisLabelVisible: true,
-        title: labels.trigger,
-      });
-
-      const tp1Line = mainSeries.createPriceLine({
-        price: activeSetup.targets.tp1,
+    if (macdPaneIdx !== null) {
+      macdSeries = chart.addSeries(LineSeries, {
         color: '#38bdf8',
+        lineWidth: 2,
+        priceLineVisible: false,
+      }, macdPaneIdx);
+
+      signalSeries = chart.addSeries(LineSeries, {
+        color: '#fb923c',
+        lineWidth: 1,
+        priceLineVisible: false,
+      }, macdPaneIdx);
+
+      histSeries = chart.addSeries(HistogramSeries, {
+        priceLineVisible: false,
+      }, macdPaneIdx);
+
+      const macdData = [];
+      const signalData = [];
+      const histData = [];
+
+      for (let i = 0; i < uniqueCandles.length; i++) {
+        const time = Math.floor(uniqueCandles[i].timestamp / 1000) as any;
+        const ind = indicatorPoints[i];
+        if (ind) {
+          macdData.push({ time, value: ind.macd });
+          signalData.push({ time, value: ind.signal });
+          histData.push({
+            time,
+            value: ind.histogram,
+            color: ind.histogram >= 0 ? 'rgba(16, 185, 129, 0.75)' : 'rgba(244, 63, 94, 0.75)',
+          });
+        }
+      }
+
+      macdSeries.setData(macdData);
+      signalSeries.setData(signalData);
+      histSeries.setData(histData);
+
+      histSeries.createPriceLine({
+        price: 0,
+        color: '#52525b',
+        lineWidth: 1,
+        lineStyle: LineStyle.Dotted,
+        axisLabelVisible: false,
+        title: '0',
+      });
+    }
+
+    // 5. Pillar 2: RSI Pane (only created when visible)
+    let rsiSeries: ISeriesApi<any> | null = null;
+
+    if (rsiPaneIdx !== null) {
+      rsiSeries = chart.addSeries(LineSeries, {
+        color: '#c084fc',
+        lineWidth: 2,
+        priceLineVisible: false,
+      }, rsiPaneIdx);
+
+      const rsiData = [];
+      for (let i = 0; i < uniqueCandles.length; i++) {
+        const time = Math.floor(uniqueCandles[i].timestamp / 1000) as any;
+        const ind = indicatorPoints[i];
+        if (ind) {
+          rsiData.push({ time, value: ind.rsi });
+        }
+      }
+      rsiSeries.setData(rsiData);
+
+      rsiSeries.createPriceLine({
+        price: 70,
+        color: '#f43f5e',
         lineWidth: 1,
         lineStyle: LineStyle.Dotted,
         axisLabelVisible: true,
-        title: labels.tp1,
+        title: '70 OB',
       });
 
-      const tp2Line = mainSeries.createPriceLine({
-        price: activeSetup.targets.tp2,
-        color: '#f59e0b',
-        lineWidth: 2,
+      rsiSeries.createPriceLine({
+        price: 50,
+        color: '#52525b',
+        lineWidth: 1,
         lineStyle: LineStyle.Dashed,
-        axisLabelVisible: true,
-        title: labels.tp2,
+        axisLabelVisible: false,
+        title: '50',
       });
 
-      const slLine = mainSeries.createPriceLine({
-        price: activeSetup.stopLoss,
-        color: '#f43f5e',
-        lineWidth: 2,
-        lineStyle: LineStyle.Solid,
+      rsiSeries.createPriceLine({
+        price: 30,
+        color: '#10b981',
+        lineWidth: 1,
+        lineStyle: LineStyle.Dotted,
         axisLabelVisible: true,
-        title: labels.stopLoss,
-      });
-
-      setupPriceLinesRef.current = {
-        trigger: triggerLine,
-        tp1: tp1Line,
-        tp2: tp2Line,
-        sl: slLine,
-        setup: activeSetup,
-      };
-
-      const isBull = activeSetup.type.includes('BULLISH');
-      const markers: any[] = [];
-
-      if (activeSetup.points[0]) {
-        const c = effectiveCandles[activeSetup.points[0].index];
-        if (c) {
-          markers.push({
-            time: Math.floor(c.timestamp / 1000) as any,
-            position: isBull ? 'belowBar' : 'aboveBar',
-            color: '#38bdf8',
-            shape: isBull ? 'arrowUp' : 'arrowDown',
-            text: 'P1',
-          });
-        }
-      }
-      if (activeSetup.points[1]) {
-        const c = effectiveCandles[activeSetup.points[1].index];
-        if (c) {
-          markers.push({
-            time: Math.floor(c.timestamp / 1000) as any,
-            position: isBull ? 'belowBar' : 'aboveBar',
-            color: '#a855f7',
-            shape: isBull ? 'arrowUp' : 'arrowDown',
-            text: 'P2',
-          });
-        }
-      }
-      if (activeSetup.points[2]) {
-        const c = effectiveCandles[activeSetup.points[2].index];
-        if (c) {
-          markers.push({
-            time: Math.floor(c.timestamp / 1000) as any,
-            position: isBull ? 'belowBar' : 'aboveBar',
-            color: isBull ? '#10b981' : '#f43f5e',
-            shape: isBull ? 'arrowUp' : 'arrowDown',
-            text: 'P3: TRIGGER READY',
-          });
-        }
-      }
-
-      if (markers.length > 0 && setupNearCurrentPrice) {
-        try {
-          createSeriesMarkers(mainSeries, markers);
-        } catch (e) {
-          console.warn('Series marker creation error:', e);
-        }
-      }
-    }
-
-    // Custom S/R drawings created by user
-    for (const pl of customPriceLines) {
-      mainSeries.createPriceLine({
-        price: pl.price,
-        color: pl.color,
-        lineWidth: 2,
-        lineStyle: LineStyle.Solid,
-        axisLabelVisible: true,
-        title: pl.label,
+        title: '30 OS',
       });
     }
 
-    // 4. Fibonacci Retracement Grid Overlay (if toggled)
-    fibPriceLinesRef.current = [];
-    if (showFibOverlay && effectiveCandles.length > 0) {
-      const highs = effectiveCandles.map((c) => c.high);
-      const lows = effectiveCandles.map((c) => c.low);
-      const maxH = Math.max(...highs);
-      const minL = Math.min(...lows);
-      const diff = maxH - minL;
-
-      const fibLevels = [
-        { ratio: 1.0, color: '#f43f5e', name: 'Fib 100%' },
-        { ratio: 0.786, color: '#fb923c', name: 'Fib 78.6%' },
-        { ratio: 0.618, color: '#f59e0b', name: 'Golden Pocket 61.8%' },
-        { ratio: 0.5, color: '#eab308', name: 'Fib 50.0%' },
-        { ratio: 0.382, color: '#38bdf8', name: 'Fib 38.2%' },
-        { ratio: 0.236, color: '#10b981', name: 'Fib 23.6%' },
-        { ratio: 0.0, color: '#10b981', name: 'Fib 0%' },
-      ];
-
-      for (const fib of fibLevels) {
-        const p = minL + diff * fib.ratio;
-        const line = mainSeries.createPriceLine({
-          price: p,
-          color: fib.color,
-          lineWidth: fib.ratio === 0.618 ? 2 : 1,
-          lineStyle: LineStyle.Dotted,
-          axisLabelVisible: true,
-          title: resolveFibPriceLineLabel(fib.name, p, hasSuperTrendRightHud),
-        });
-        fibPriceLinesRef.current.push({ line, name: fib.name, price: p });
-      }
-    }
-
-    // 5. Pillar 1: MACD Pane (Pane 1)
-    const macdSeries = chart.addSeries(LineSeries, {
-      color: '#38bdf8',
-      lineWidth: 2,
-      priceLineVisible: false,
-    }, 1);
-
-    const signalSeries = chart.addSeries(LineSeries, {
-      color: '#fb923c',
-      lineWidth: 1,
-      priceLineVisible: false,
-    }, 1);
-
-    const histSeries = chart.addSeries(HistogramSeries, {
-      priceLineVisible: false,
-    }, 1);
-
-    const macdData = [];
-    const signalData = [];
-    const histData = [];
-
-    for (let i = 0; i < uniqueCandles.length; i++) {
-      const time = Math.floor(uniqueCandles[i].timestamp / 1000) as any;
-      const ind = indicatorPoints[i];
-      if (ind) {
-        macdData.push({ time, value: ind.macd });
-        signalData.push({ time, value: ind.signal });
-        histData.push({
-          time,
-          value: ind.histogram,
-          color: ind.histogram >= 0 ? 'rgba(16, 185, 129, 0.75)' : 'rgba(244, 63, 94, 0.75)',
-        });
-      }
-    }
-
-    macdSeries.setData(macdData);
-    signalSeries.setData(signalData);
-    histSeries.setData(histData);
-
-    histSeries.createPriceLine({
-      price: 0,
-      color: '#52525b',
-      lineWidth: 1,
-      lineStyle: LineStyle.Dotted,
-      axisLabelVisible: false,
-      title: '0',
-    });
-
-    // 6. Pillar 2: RSI Pane (Pane 2)
-    const rsiSeries = chart.addSeries(LineSeries, {
-      color: '#c084fc',
-      lineWidth: 2,
-      priceLineVisible: false,
-    }, 2);
-
-    const rsiData = [];
-    for (let i = 0; i < uniqueCandles.length; i++) {
-      const time = Math.floor(uniqueCandles[i].timestamp / 1000) as any;
-      const ind = indicatorPoints[i];
-      if (ind) {
-        rsiData.push({ time, value: ind.rsi });
-      }
-    }
-    rsiSeries.setData(rsiData);
-
-    rsiSeries.createPriceLine({
-      price: 70,
-      color: '#f43f5e',
-      lineWidth: 1,
-      lineStyle: LineStyle.Dotted,
-      axisLabelVisible: true,
-      title: '70 OB',
-    });
-
-    rsiSeries.createPriceLine({
-      price: 50,
-      color: '#52525b',
-      lineWidth: 1,
-      lineStyle: LineStyle.Dashed,
-      axisLabelVisible: false,
-      title: '50',
-    });
-
-    rsiSeries.createPriceLine({
-      price: 30,
-      color: '#10b981',
-      lineWidth: 1,
-      lineStyle: LineStyle.Dotted,
-      axisLabelVisible: true,
-      title: '30 OS',
-    });
-
-    // 7. LuxAlgo Nadaraya-Watson Envelope (NWE) overlay
+    // 6. LuxAlgo Nadaraya-Watson Envelope (NWE) overlay
     if (showLuxAlgoNWE) {
       const nwe = calculateNadarayaWatsonEnvelope(uniqueCandles, 8.0, 2.5);
       if (nwe && nwe.yhat && nwe.yhat.length > 0) {
@@ -1196,16 +1161,18 @@ export const ChartViewer: React.FC<ChartViewerProps> = ({
       }
     }
 
-    // 8. Render Visible Custom Indicators from Library (Universal PineTS + Flagship Fallbacks)
+    // 7. Render Visible Custom Indicators from Library (Universal PineTS + Flagship Fallbacks)
     const nextSubPaneSeriesMap: Record<string, ISeriesApi<any>> = {};
     for (const customId of visibleCustomIndicatorIds) {
       if (customId.toLowerCase().includes('volume-spike')) {
+        if (customSubPaneIdx === null) continue;
         const vsRep = calculateVolumeSpikeDetector(uniqueCandles);
         if (vsRep.bars.length > 0) {
+          actualCustomSubPaneUsed = true;
           const buyHist = chart.addSeries(HistogramSeries, {
             priceFormat: { type: 'volume' },
             priceLineVisible: false,
-          }, 3);
+          }, customSubPaneIdx);
           buyHist.setData(
             vsRep.bars.map((b) => ({
               time: b.time as any,
@@ -1225,7 +1192,7 @@ export const ChartViewer: React.FC<ChartViewerProps> = ({
           const sellHist = chart.addSeries(HistogramSeries, {
             priceFormat: { type: 'volume' },
             priceLineVisible: false,
-          }, 3);
+          }, customSubPaneIdx);
           sellHist.setData(
             vsRep.bars.map((b) => ({
               time: b.time as any,
@@ -1239,7 +1206,7 @@ export const ChartViewer: React.FC<ChartViewerProps> = ({
             lineWidth: 2,
             priceFormat: { type: 'volume' },
             priceLineVisible: false,
-          }, 3);
+          }, customSubPaneIdx);
           volMaLine.setData(
             vsRep.bars.map((b) => ({
               time: b.time as any,
@@ -1284,10 +1251,26 @@ export const ChartViewer: React.FC<ChartViewerProps> = ({
       const pineRes = pineResultsMap[customId];
       if (pineRes) {
         if (!pineRes.ok) continue;
-        const paneIdx = pineRes.overlay ? 0 : 3;
+        if (!pineRes.overlay && customSubPaneIdx === null) continue;
+        const paneIdx = pineRes.overlay ? 0 : (customSubPaneIdx as number);
+        if (!pineRes.overlay) {
+          actualCustomSubPaneUsed = true;
+        }
         let subPaneAnchorSeries: ISeriesApi<any> | null = null;
 
-        for (const plot of pineRes.plots) {
+        // Filter out ST Flow 1D/2D/1W/1M strip plots from LWC when primary oscillator plots exist;
+        // PineScriptOverlay renders crisp discrete tile rows directly in the lower 34% canvas lane.
+        const isStripPlotDef = (p: { name: string; histbase?: number }) =>
+          /^\d+(?:D|W|M)\s+strip$/i.test(p.name.trim()) ||
+          (p.histbase !== undefined && p.histbase <= -100);
+        const nonStripPlots = !pineRes.overlay
+          ? pineRes.plots.filter((p) => !isStripPlotDef(p))
+          : pineRes.plots;
+        const plotsForLwc = nonStripPlots.length > 0 ? nonStripPlots : pineRes.plots;
+        const hasCanvasStrips =
+          !pineRes.overlay && nonStripPlots.length > 0 && pineRes.plots.length > nonStripPlots.length;
+
+        for (const plot of plotsForLwc) {
           if (plot.style === 'circles' || plot.style === 'cross' || plot.style === 'linebr') {
             if (pineRes.overlay) {
               // Handled on Pane 0 canvas by PineScriptOverlay
@@ -1355,6 +1338,17 @@ export const ChartViewer: React.FC<ChartViewerProps> = ({
           }
         }
 
+        // Reserve bottom space for ST Flow discrete 1D/2D/1W/1M canvas strip tiles & legend
+        if (!pineRes.overlay && subPaneAnchorSeries && hasCanvasStrips) {
+          try {
+            subPaneAnchorSeries.priceScale().applyOptions({
+              scaleMargins: { top: 0.14, bottom: 0.42 },
+            });
+          } catch {
+            // ignore
+          }
+        }
+
         // Render hline(...) levels cleanly
         if (pineRes.hlines.length > 0) {
           let hlineTarget: ISeriesApi<any> | null = pineRes.overlay
@@ -1367,7 +1361,7 @@ export const ChartViewer: React.FC<ChartViewerProps> = ({
               lineVisible: false,
               priceLineVisible: false,
               lastValueVisible: false,
-            }, 3);
+            }, paneIdx);
             anchor.setData([
               { time: Math.floor(uniqueCandles[0].timestamp / 1000) as any, value: basePrice },
               { time: Math.floor(uniqueCandles[uniqueCandles.length - 1].timestamp / 1000) as any, value: basePrice },
@@ -1394,26 +1388,6 @@ export const ChartViewer: React.FC<ChartViewerProps> = ({
           }
         }
 
-        // Render plotshape / plotchar markers on sub-pane indicators directly via series markers
-        if (!pineRes.overlay && pineRes.shapes.length > 0 && subPaneAnchorSeries) {
-          try {
-            const subMarkers = pineRes.shapes.map((sh) => ({
-              time: sh.time as any,
-              position: (sh.location === 'BelowBar' || sh.location === 'Bottom'
-                ? 'belowBar'
-                : 'aboveBar') as 'belowBar' | 'aboveBar',
-              color: sh.color,
-              shape: (sh.shape.includes('down') ? 'arrowDown' : sh.shape.includes('up') ? 'arrowUp' : 'circle') as
-                | 'arrowDown'
-                | 'arrowUp'
-                | 'circle',
-              text: sh.text || sh.char || '',
-            }));
-            createSeriesMarkers(subPaneAnchorSeries, subMarkers);
-          } catch {
-            // ignore marker collision edge cases
-          }
-        }
         if (!pineRes.overlay && subPaneAnchorSeries) {
           nextSubPaneSeriesMap[customId] = subPaneAnchorSeries;
         }
@@ -1438,12 +1412,13 @@ export const ChartViewer: React.FC<ChartViewerProps> = ({
             }))
           );
         }
-      } else {
+      } else if (customSubPaneIdx !== null) {
+        actualCustomSubPaneUsed = true;
         for (const plot of calc.plots) {
           if (plot.type === 'histogram') {
             const histSubSeries = chart.addSeries(HistogramSeries, {
               priceLineVisible: false,
-            }, 3);
+            }, customSubPaneIdx);
             histSubSeries.setData(
               plot.points.map((pt) => ({
                 time: pt.time as any,
@@ -1456,7 +1431,7 @@ export const ChartViewer: React.FC<ChartViewerProps> = ({
               color: plot.color,
               lineWidth: (plot.lineWidth as any) || 2,
               priceLineVisible: false,
-            }, 3);
+            }, customSubPaneIdx);
             lineSubSeries.setData(
               plot.points.map((pt) => ({
                 time: pt.time as any,
@@ -1468,7 +1443,9 @@ export const ChartViewer: React.FC<ChartViewerProps> = ({
       }
     }
 
-    // 9. Interactive Click-to-Place Horizontal S/R Line + Crosshair Legend Subscription
+    setSubPaneIndex(actualCustomSubPaneUsed ? customSubPaneIdx : null);
+
+    // 8. Interactive Click-to-Place Horizontal S/R Line + Crosshair Legend Subscription + Right-Axis AutoScale Unlock
     chart.subscribeClick((param) => {
       if (activeDrawToolRef.current === 'hline' && param?.point) {
         const clickedPrice = mainSeries.coordinateToPrice(param.point.y);
@@ -1479,6 +1456,21 @@ export const ChartViewer: React.FC<ChartViewerProps> = ({
       }
     });
 
+    const handlePointerDownAxis = (ev: MouseEvent) => {
+      const rect = container.getBoundingClientRect();
+      if (rect.width > 120 && rect.right - ev.clientX <= 74) {
+        setAutoScale(false);
+      }
+    };
+    const handleDblClickAxis = (ev: MouseEvent) => {
+      const rect = container.getBoundingClientRect();
+      if (rect.width > 120 && rect.right - ev.clientX <= 74) {
+        setAutoScale(true);
+      }
+    };
+    container.addEventListener('mousedown', handlePointerDownAxis);
+    container.addEventListener('dblclick', handleDblClickAxis);
+
     chart.subscribeCrosshairMove((param) => {
       if (!param || !param.time || !param.seriesData) {
         setHoverData(null);
@@ -1487,10 +1479,10 @@ export const ChartViewer: React.FC<ChartViewerProps> = ({
 
       const candleVal = param.seriesData.get(mainSeries) as any;
       const volVal = param.seriesData.get(volumeSeries) as any;
-      const macdVal = param.seriesData.get(macdSeries) as any;
-      const signalVal = param.seriesData.get(signalSeries) as any;
-      const histVal = param.seriesData.get(histSeries) as any;
-      const rsiVal = param.seriesData.get(rsiSeries) as any;
+      const macdVal = macdSeries ? (param.seriesData.get(macdSeries) as any) : undefined;
+      const signalVal = signalSeries ? (param.seriesData.get(signalSeries) as any) : undefined;
+      const histVal = histSeries ? (param.seriesData.get(histSeries) as any) : undefined;
+      const rsiVal = rsiSeries ? (param.seriesData.get(rsiSeries) as any) : undefined;
 
       if (candleVal) {
         const isOpenHighLowClose = candleVal.open !== undefined;
@@ -1509,34 +1501,25 @@ export const ChartViewer: React.FC<ChartViewerProps> = ({
       }
     });
 
-    // Allocate balanced proportional vertical stretch factors respecting collapsible sub-panes
+    // Allocate balanced proportional vertical stretch factors across created panes
     try {
       const panes = (chart as any).panes?.() || [];
-      const applyPaneCollapse = (pane: any, collapsed: boolean, stretchWhenOpen: number) => {
-        if (!pane) return;
-        if (typeof pane.setStretchFactor === 'function') {
-          pane.setStretchFactor(collapsed ? 0.001 : stretchWhenOpen);
-        }
-        if (collapsed && typeof pane.setHeight === 'function') {
-          pane.setHeight(14);
-        }
-        const seriesList = typeof pane.getSeries === 'function' ? pane.getSeries() : [];
-        if (Array.isArray(seriesList)) {
-          for (const s of seriesList) {
-            s?.applyOptions?.({ visible: !collapsed });
-          }
-        }
-      };
       if (panes.length > 0) {
         if (panes[0] && typeof panes[0].setStretchFactor === 'function') {
-          panes[0].setStretchFactor(isOfsActive || isQmxActive ? 4.8 : 4.5);
+          panes[0].setStretchFactor(isOfsActive || isQmxActive ? 4.8 : 4.6);
         }
-        applyPaneCollapse(panes[1], collapsedPanes.macd, 1.0);
-        applyPaneCollapse(panes[2], collapsedPanes.rsi, 1.0);
-        const hasStFlowSubPane = visibleCustomIndicatorIds.some((id) =>
-          id.toLowerCase().includes('st-flow')
-        );
-        applyPaneCollapse(panes[3], collapsedPanes.custom, hasStFlowSubPane ? 1.55 : 1.25);
+        if (macdPaneIdx !== null && panes[macdPaneIdx]?.setStretchFactor) {
+          panes[macdPaneIdx].setStretchFactor(1.05);
+        }
+        if (rsiPaneIdx !== null && panes[rsiPaneIdx]?.setStretchFactor) {
+          panes[rsiPaneIdx].setStretchFactor(1.05);
+        }
+        if (actualCustomSubPaneUsed && customSubPaneIdx !== null && panes[customSubPaneIdx]?.setStretchFactor) {
+          const hasStFlowSubPane = visibleCustomIndicatorIds.some((id) =>
+            id.toLowerCase().includes('st-flow')
+          );
+          panes[customSubPaneIdx].setStretchFactor(hasStFlowSubPane ? 1.85 : 1.35);
+        }
       }
     } catch {
       // ignore if unsupported
@@ -1545,7 +1528,7 @@ export const ChartViewer: React.FC<ChartViewerProps> = ({
     // Preserve user's visible logical scroll/zoom range across background data polls & overlay changes
     const viewportKey = `${symbol}:${timeframe}:${chartMode}`;
     chart.timeScale().applyOptions({
-      rightOffset: isV12SuperTrendActive ? 38 : hasAnySuperTrendActive ? 18 : isOfsActive || isQmxActive ? 6 : 4,
+      rightOffset: isV12SuperTrendActive ? 34 : hasAnySuperTrendActive ? 18 : isOfsActive || isQmxActive ? 6 : 6,
     });
     let trackRangeReady = false;
 
@@ -1559,12 +1542,12 @@ export const ChartViewer: React.FC<ChartViewerProps> = ({
         const visibleCount = isOfsActive || isQmxActive ? 46 : 120;
         chart.timeScale().setVisibleLogicalRange({
           from: Math.max(0, uniqueCandles.length - visibleCount),
-          to: uniqueCandles.length + (isV12SuperTrendActive ? 38 : 5),
+          to: uniqueCandles.length + (isV12SuperTrendActive ? 34 : 6),
         });
       } else if (isV12SuperTrendActive && uniqueCandles.length > 90) {
         chart.timeScale().setVisibleLogicalRange({
           from: Math.max(0, uniqueCandles.length - 100),
-          to: uniqueCandles.length + 38,
+          to: uniqueCandles.length + 34,
         });
       } else {
         chart.timeScale().fitContent();
@@ -1610,6 +1593,8 @@ export const ChartViewer: React.FC<ChartViewerProps> = ({
     return () => {
       cancelAnimationFrame(rafResizeId);
       window.removeEventListener('resize', handleResize);
+      container.removeEventListener('mousedown', handlePointerDownAxis);
+      container.removeEventListener('dblclick', handleDblClickAxis);
       if (ro) ro.disconnect();
       try {
         chart.timeScale().unsubscribeVisibleLogicalRangeChange(handleLogicalRangeChange);
@@ -1618,7 +1603,10 @@ export const ChartViewer: React.FC<ChartViewerProps> = ({
       }
       setChartApi(null);
       setMainSeriesApi(null);
+      setSubPaneIndex(null);
       setupPriceLinesRef.current = null;
+      setupMarkersPluginRef.current = null;
+      customPriceLinesApiRef.current = [];
       fibPriceLinesRef.current = [];
       if (chartInstanceRef.current) {
         chartInstanceRef.current.remove();
@@ -1629,49 +1617,230 @@ export const ChartViewer: React.FC<ChartViewerProps> = ({
     chartMode,
     candles,
     indicatorPoints,
-    activeSetup,
     showLuxAlgoNWE,
     activeCustomIndicatorIds,
     visibleCustomIndicatorIds,
     pineResultsMap,
-    customPriceLines,
     candleStyle,
-    showFibOverlay,
+    collapsedPanes.macd,
+    collapsedPanes.rsi,
+    collapsedPanes.custom,
   ]);
 
-  // Dynamically update setup & Fib price-line titles when SuperTrend HUD visibility toggles without rebuilding chart
+  // Incremental Setup Overlays & Divergence Markers (avoids chart teardown)
   useEffect(() => {
-    const refs = setupPriceLinesRef.current;
-    if (refs) {
-      const labels = resolveSetupPriceLineLabels({
-        triggerPrice: refs.setup.triggerPrice,
-        tp1: refs.setup.targets.tp1,
-        tp2: refs.setup.targets.tp2,
-        stopLoss: refs.setup.stopLoss,
-        compact: hasSuperTrendRightHud,
-      });
-      try {
-        refs.trigger.applyOptions({ title: labels.trigger });
-        refs.tp1.applyOptions({ title: labels.tp1 });
-        refs.tp2.applyOptions({ title: labels.tp2 });
-        refs.sl.applyOptions({ title: labels.stopLoss });
-      } catch {
-        // ignore if chart already disposed
+    const series = mainSeriesApi;
+    if (!series) return;
+
+    if (setupPriceLinesRef.current) {
+      for (const ln of [
+        setupPriceLinesRef.current.trigger,
+        setupPriceLinesRef.current.tp1,
+        setupPriceLinesRef.current.tp2,
+        setupPriceLinesRef.current.sl,
+      ]) {
+        try {
+          series.removePriceLine(ln);
+        } catch {
+          // ignore
+        }
       }
+      setupPriceLinesRef.current = null;
     }
 
-    if (fibPriceLinesRef.current.length > 0) {
-      for (const entry of fibPriceLinesRef.current) {
-        try {
-          entry.line.applyOptions({
-            title: resolveFibPriceLineLabel(entry.name, entry.price, hasSuperTrendRightHud),
+    if (setupMarkersPluginRef.current) {
+      try {
+        setupMarkersPluginRef.current.setMarkers?.([]);
+      } catch {
+        // ignore
+      }
+      setupMarkersPluginRef.current = null;
+    }
+
+    const lastClosePrice = effectiveChartCandles[effectiveChartCandles.length - 1]?.close ?? 0;
+    const setupNearCurrentPrice =
+      activeSetup &&
+      lastClosePrice > 0 &&
+      Math.abs(activeSetup.triggerPrice - lastClosePrice) / lastClosePrice <= 0.18;
+
+    if (activeSetup && setupNearCurrentPrice) {
+      const labels = resolveSetupPriceLineLabels({
+        triggerPrice: activeSetup.triggerPrice,
+        tp1: activeSetup.targets.tp1,
+        tp2: activeSetup.targets.tp2,
+        stopLoss: activeSetup.stopLoss,
+        compact: hasSuperTrendRightHud,
+      });
+
+      const triggerLine = series.createPriceLine({
+        price: activeSetup.triggerPrice,
+        color: '#10b981',
+        lineWidth: 2,
+        lineStyle: LineStyle.Dashed,
+        axisLabelVisible: true,
+        title: labels.trigger,
+      });
+
+      const tp1Line = series.createPriceLine({
+        price: activeSetup.targets.tp1,
+        color: '#38bdf8',
+        lineWidth: 1,
+        lineStyle: LineStyle.Dotted,
+        axisLabelVisible: true,
+        title: labels.tp1,
+      });
+
+      const tp2Line = series.createPriceLine({
+        price: activeSetup.targets.tp2,
+        color: '#f59e0b',
+        lineWidth: 2,
+        lineStyle: LineStyle.Dashed,
+        axisLabelVisible: true,
+        title: labels.tp2,
+      });
+
+      const slLine = series.createPriceLine({
+        price: activeSetup.stopLoss,
+        color: '#f43f5e',
+        lineWidth: 2,
+        lineStyle: LineStyle.Solid,
+        axisLabelVisible: true,
+        title: labels.stopLoss,
+      });
+
+      setupPriceLinesRef.current = {
+        trigger: triggerLine,
+        tp1: tp1Line,
+        tp2: tp2Line,
+        sl: slLine,
+        setup: activeSetup,
+      };
+
+      const isBull = activeSetup.type.includes('BULLISH');
+      const markers: any[] = [];
+      if (activeSetup.points[0]) {
+        const c = effectiveChartCandles[activeSetup.points[0].index];
+        if (c) {
+          markers.push({
+            time: Math.floor(c.timestamp / 1000) as any,
+            position: isBull ? 'belowBar' : 'aboveBar',
+            color: '#38bdf8',
+            shape: isBull ? 'arrowUp' : 'arrowDown',
+            text: 'P1',
           });
-        } catch {
-          // ignore if chart already disposed
+        }
+      }
+      if (activeSetup.points[1]) {
+        const c = effectiveChartCandles[activeSetup.points[1].index];
+        if (c) {
+          markers.push({
+            time: Math.floor(c.timestamp / 1000) as any,
+            position: isBull ? 'belowBar' : 'aboveBar',
+            color: '#a855f7',
+            shape: isBull ? 'arrowUp' : 'arrowDown',
+            text: 'P2',
+          });
+        }
+      }
+      if (activeSetup.points[2]) {
+        const c = effectiveChartCandles[activeSetup.points[2].index];
+        if (c) {
+          markers.push({
+            time: Math.floor(c.timestamp / 1000) as any,
+            position: isBull ? 'belowBar' : 'aboveBar',
+            color: isBull ? '#10b981' : '#f43f5e',
+            shape: isBull ? 'arrowUp' : 'arrowDown',
+            text: 'P3: TRIGGER READY',
+          });
+        }
+      }
+
+      if (markers.length > 0) {
+        try {
+          setupMarkersPluginRef.current = createSeriesMarkers(series, markers);
+        } catch (e) {
+          console.warn('Series marker creation error:', e);
         }
       }
     }
-  }, [hasSuperTrendRightHud]);
+  }, [mainSeriesApi, activeSetup, effectiveChartCandles, hasSuperTrendRightHud]);
+
+  // Incremental Custom S/R PriceLines (avoids chart teardown on user drawings)
+  useEffect(() => {
+    const series = mainSeriesApi;
+    if (!series) return;
+
+    for (const ln of customPriceLinesApiRef.current) {
+      try {
+        series.removePriceLine(ln);
+      } catch {
+        // ignore
+      }
+    }
+    customPriceLinesApiRef.current = [];
+
+    for (const pl of customPriceLines) {
+      try {
+        const created = series.createPriceLine({
+          price: pl.price,
+          color: pl.color,
+          lineWidth: 2,
+          lineStyle: LineStyle.Solid,
+          axisLabelVisible: true,
+          title: pl.label,
+        });
+        customPriceLinesApiRef.current.push(created);
+      } catch {
+        // ignore
+      }
+    }
+  }, [mainSeriesApi, customPriceLines]);
+
+  // Incremental Fibonacci Retracement Grid (avoids chart teardown)
+  useEffect(() => {
+    const series = mainSeriesApi;
+    if (!series) return;
+
+    for (const entry of fibPriceLinesRef.current) {
+      try {
+        series.removePriceLine(entry.line);
+      } catch {
+        // ignore
+      }
+    }
+    fibPriceLinesRef.current = [];
+
+    if (showFibOverlay && effectiveChartCandles.length > 0) {
+      const highs = effectiveChartCandles.map((c) => c.high);
+      const lows = effectiveChartCandles.map((c) => c.low);
+      const maxH = Math.max(...highs);
+      const minL = Math.min(...lows);
+      const diff = maxH - minL;
+
+      const fibLevels = [
+        { ratio: 1.0, color: '#f43f5e', name: 'Fib 100%' },
+        { ratio: 0.786, color: '#fb923c', name: 'Fib 78.6%' },
+        { ratio: 0.618, color: '#f59e0b', name: 'Golden Pocket 61.8%' },
+        { ratio: 0.5, color: '#eab308', name: 'Fib 50.0%' },
+        { ratio: 0.382, color: '#38bdf8', name: 'Fib 38.2%' },
+        { ratio: 0.236, color: '#10b981', name: 'Fib 23.6%' },
+        { ratio: 0.0, color: '#10b981', name: 'Fib 0%' },
+      ];
+
+      for (const fib of fibLevels) {
+        const p = minL + diff * fib.ratio;
+        const line = series.createPriceLine({
+          price: p,
+          color: fib.color,
+          lineWidth: fib.ratio === 0.618 ? 2 : 1,
+          lineStyle: LineStyle.Dotted,
+          axisLabelVisible: true,
+          title: resolveFibPriceLineLabel(fib.name, p, hasSuperTrendRightHud),
+        });
+        fibPriceLinesRef.current.push({ line, name: fib.name, price: p });
+      }
+    }
+  }, [mainSeriesApi, showFibOverlay, effectiveChartCandles, hasSuperTrendRightHud]);
 
   // Apply price scale mode (LIN / LOG / %) & autoScale dynamically without recreating chart or resetting scroll
   useEffect(() => {
@@ -1686,41 +1855,6 @@ export const ChartViewer: React.FC<ChartViewerProps> = ({
           : PriceScaleMode.Normal,
     });
   }, [scaleMode, autoScale]);
-
-  // Update sub-pane collapse/expand stretch factors smoothly without recreating chart
-  useEffect(() => {
-    const chart = chartInstanceRef.current;
-    if (!chart) return;
-    try {
-      const panes = (chart as any).panes?.() || [];
-      const applyPaneCollapse = (pane: any, collapsed: boolean, stretchWhenOpen: number) => {
-        if (!pane) return;
-        if (typeof pane.setStretchFactor === 'function') {
-          pane.setStretchFactor(collapsed ? 0.001 : stretchWhenOpen);
-        }
-        if (collapsed && typeof pane.setHeight === 'function') {
-          pane.setHeight(14);
-        }
-        const seriesList = typeof pane.getSeries === 'function' ? pane.getSeries() : [];
-        if (Array.isArray(seriesList)) {
-          for (const s of seriesList) {
-            s?.applyOptions?.({ visible: !collapsed });
-          }
-        }
-      };
-      if (panes[0] && typeof panes[0].setStretchFactor === 'function') {
-        panes[0].setStretchFactor(isOfsActive || isQmxActive ? 4.8 : 4.5);
-      }
-      applyPaneCollapse(panes[1], collapsedPanes.macd, 1.0);
-      applyPaneCollapse(panes[2], collapsedPanes.rsi, 1.0);
-      const hasStFlowSubPane = visibleCustomIndicatorIds.some((id) =>
-        id.toLowerCase().includes('st-flow')
-      );
-      applyPaneCollapse(panes[3], collapsedPanes.custom, hasStFlowSubPane ? 1.55 : 1.25);
-    } catch {
-      // ignore if unsupported
-    }
-  }, [collapsedPanes, isOfsActive, isQmxActive, visibleCustomIndicatorIds]);
 
   // Smoothly resize existing chart instance after fullscreen/layout/telemetry transitions settle
   useEffect(() => {
@@ -2469,6 +2603,9 @@ export const ChartViewer: React.FC<ChartViewerProps> = ({
                       onRemoveIndicator={toggleIndicator}
                       onToggleInstZonesVisibility={() => setIsInstZonesHidden((prev) => !prev)}
                       onInspectIndicator={handleInspectIndicator}
+                      configurableIndicatorIds={configurableIndicatorIds}
+                      modifiedIndicatorIds={modifiedIndicatorIds}
+                      onOpenIndicatorSettings={(id) => setSettingsModalIndicatorId(id)}
                       ofsToggles={ofsToggles}
                       onToggleOfsLayer={(key) =>
                         setOfsToggles((prev) => ({ ...prev, [key]: !prev[key] }))
@@ -2480,6 +2617,20 @@ export const ChartViewer: React.FC<ChartViewerProps> = ({
                       superTrendToggles={superTrendToggles}
                       onToggleSuperTrendLayer={(key) =>
                         setSuperTrendToggles((prev) => ({ ...prev, [key]: !prev[key] }))
+                      }
+                      reserveTopRightTable={
+                        showFloatingHud &&
+                        activePineOverlayResults.some(
+                          (res) =>
+                            res.ok &&
+                            res.overlay &&
+                            res.tables.some(
+                              (tb) =>
+                                !(tb.cells.length === 1 && (tb.cells[0]?.length ?? 0) >= 3) &&
+                                !tb.position.toLowerCase().includes('left') &&
+                                !tb.position.toLowerCase().includes('bottom')
+                            )
+                        )
                       }
                       onMeasuredRect={setLegendReservedRect}
                     />
@@ -2621,6 +2772,7 @@ export const ChartViewer: React.FC<ChartViewerProps> = ({
                         containerRef={chartContainerRef}
                         results={activePineOverlayResults}
                         subPaneSeriesMap={pineSubPaneSeriesMap}
+                        subPaneIndex={subPaneIndex}
                         density={density}
                         showFloatingHud={showFloatingHud}
                         reservedRects={reservedRects}
@@ -2731,10 +2883,10 @@ export const ChartViewer: React.FC<ChartViewerProps> = ({
                   onClick={() => setCollapsedPanes((p) => ({ ...p, macd: !p.macd }))}
                   className={`flex items-center gap-1 px-2 py-0.5 rounded border text-[10.5px] font-mono transition ${
                     collapsedPanes.macd
-                      ? 'bg-zinc-950 text-zinc-500 border-zinc-800'
-                      : 'bg-zinc-950 text-sky-300 border-zinc-800 hover:border-sky-500/40'
+                      ? 'bg-zinc-950 text-zinc-500 border-zinc-800 hover:text-zinc-300'
+                      : 'bg-sky-500/15 text-sky-300 border-sky-500/40'
                   }`}
-                  title={collapsedPanes.macd ? 'Expand MACD pane' : 'Collapse MACD pane'}
+                  title={collapsedPanes.macd ? 'Show MACD pane' : 'Hide MACD pane'}
                 >
                   <span>MACD</span>
                   {collapsedPanes.macd ? <ChevronUp className="w-3 h-3" /> : <ChevronDown className="w-3 h-3" />}
@@ -2746,10 +2898,10 @@ export const ChartViewer: React.FC<ChartViewerProps> = ({
                   onClick={() => setCollapsedPanes((p) => ({ ...p, rsi: !p.rsi }))}
                   className={`flex items-center gap-1 px-2 py-0.5 rounded border text-[10.5px] font-mono transition ${
                     collapsedPanes.rsi
-                      ? 'bg-zinc-950 text-zinc-500 border-zinc-800'
-                      : 'bg-zinc-950 text-purple-300 border-zinc-800 hover:border-purple-500/40'
+                      ? 'bg-zinc-950 text-zinc-500 border-zinc-800 hover:text-zinc-300'
+                      : 'bg-purple-500/15 text-purple-300 border-purple-500/40'
                   }`}
-                  title={collapsedPanes.rsi ? 'Expand RSI pane' : 'Collapse RSI pane'}
+                  title={collapsedPanes.rsi ? 'Show RSI pane' : 'Hide RSI pane'}
                 >
                   <span>RSI</span>
                   {collapsedPanes.rsi ? <ChevronUp className="w-3 h-3" /> : <ChevronDown className="w-3 h-3" />}
@@ -2762,10 +2914,10 @@ export const ChartViewer: React.FC<ChartViewerProps> = ({
                     onClick={() => setCollapsedPanes((p) => ({ ...p, custom: !p.custom }))}
                     className={`flex items-center gap-1 px-2 py-0.5 rounded border text-[10.5px] font-mono transition ${
                       collapsedPanes.custom
-                        ? 'bg-zinc-950 text-zinc-500 border-zinc-800'
-                        : 'bg-zinc-950 text-emerald-300 border-zinc-800 hover:border-emerald-500/40'
+                        ? 'bg-zinc-950 text-zinc-500 border-zinc-800 hover:text-zinc-300'
+                        : 'bg-emerald-500/15 text-emerald-300 border-emerald-500/40'
                     }`}
-                    title={collapsedPanes.custom ? 'Expand lower oscillator sub-pane' : 'Collapse lower oscillator sub-pane'}
+                    title={collapsedPanes.custom ? 'Show lower oscillator sub-pane' : 'Hide lower oscillator sub-pane'}
                   >
                     <span>Sub-Pane</span>
                     {collapsedPanes.custom ? <ChevronUp className="w-3 h-3" /> : <ChevronDown className="w-3 h-3" />}
@@ -2850,9 +3002,35 @@ export const ChartViewer: React.FC<ChartViewerProps> = ({
         filteredIndicators={filteredIndicators}
         activeCustomIndicatorIds={activeCustomIndicatorIds}
         onToggleIndicator={toggleIndicator}
+        configurableIndicatorIds={configurableIndicatorIds}
+        onOpenIndicatorSettings={(id) => setSettingsModalIndicatorId(id)}
       />
 
-      {/* 6. DATA AUTHENTICITY & VERIFICATION MODAL */}
+      {/* 6. TRADINGVIEW-STYLE INDICATOR SETTINGS MODAL */}
+      <IndicatorSettingsModal
+        isOpen={Boolean(settingsModalIndicatorId)}
+        indicatorId={settingsModalIndicatorId}
+        indicatorName={
+          libraryIndicators.find((l) => l.id === settingsModalIndicatorId)?.name ||
+          settingsModalIndicatorId ||
+          'Indicator'
+        }
+        inputs={
+          settingsModalIndicatorId
+            ? parsedInputsById.get(settingsModalIndicatorId) ?? []
+            : []
+        }
+        values={
+          settingsModalIndicatorId
+            ? pineInputOverrides[settingsModalIndicatorId] ?? {}
+            : {}
+        }
+        onChangeValue={handleChangePineInputValue}
+        onResetDefaults={handleResetPineInputs}
+        onClose={() => setSettingsModalIndicatorId(null)}
+      />
+
+      {/* 7. DATA AUTHENTICITY & VERIFICATION MODAL */}
       <DataAuthenticityModal
         isOpen={showDataAuthModal}
         onClose={() => setShowDataAuthModal(false)}

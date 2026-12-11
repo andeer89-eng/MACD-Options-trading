@@ -1,6 +1,10 @@
 import { PineTS } from 'pinets';
 import type { Candle } from './trullasStrategy';
 import { validatePineScriptHeader } from './indicatorLibrary';
+import {
+  applyPineInputOverrides,
+  type PineInputValue,
+} from './pineInputSettings';
 
 export interface PinePlotPoint {
   time: number; // unix seconds
@@ -225,7 +229,7 @@ const EXTENDED_COLORS: Record<string, string> = {
   'color.indigo': '#6366f1',
 };
 
-function transformCodeSegment(segment: string, upgradeV4: boolean): string {
+function transformCodeSegment(segment: string, upgradeV4: boolean, symbol?: string): string {
   let out = segment;
 
   // Extended color aliases often pasted from modern snippets
@@ -233,6 +237,12 @@ function transformCodeSegment(segment: string, upgradeV4: boolean): string {
     /\bcolor\.(?:cyan|emerald|rose|sky|amber|gold|violet|indigo)\b/g,
     (m) => EXTENDED_COLORS[m] ?? m
   );
+
+  // PineTS does not populate syminfo.ticker / syminfo.tickerid when running on raw OHLCV arrays
+  if (symbol && symbol.trim()) {
+    const symbolLiteral = JSON.stringify(symbol.trim());
+    out = out.replace(/(?<![.\w])syminfo\.(?:tickerid|ticker|root)(?![\w])/g, symbolLiteral);
+  }
 
   if (upgradeV4) {
     out = out.replace(/(?<![.\w])study\s*\(/g, 'indicator(');
@@ -251,7 +261,7 @@ function transformCodeSegment(segment: string, upgradeV4: boolean): string {
  * Normalizes TradingView Pine Script v4/v5/v6 code safely while preserving string literals
  * and comments untouched so PineTS v0.13.1 executes community scripts reliably.
  */
-export function preprocessPineScript(rawCode: string): string {
+export function preprocessPineScript(rawCode: string, symbol?: string): string {
   if (!rawCode) return '';
 
   const hasV4 = /\/\/\s*@version\s*=\s*[34]\b/.test(rawCode) || (!/\/\/\s*@version\s*=/.test(rawCode) && /\bstudy\s*\(/.test(rawCode));
@@ -274,7 +284,7 @@ export function preprocessPineScript(rawCode: string): string {
 
   const flushCode = () => {
     if (codeBuf.length > 0) {
-      out += transformCodeSegment(codeBuf, hasV4);
+      out += transformCodeSegment(codeBuf, hasV4, symbol);
       codeBuf = '';
     }
   };
@@ -387,9 +397,17 @@ export interface PineExecutableDescriptor {
 export async function executePineScriptIndicator(
   indicator: PineExecutableDescriptor,
   candles: Candle[],
-  options: { symbol?: string; timeframe?: string } = {}
+  options: {
+    symbol?: string;
+    timeframe?: string;
+    inputOverrides?: Record<string, PineInputValue>;
+  } = {}
 ): Promise<PineExecutionResult> {
-  const header = validatePineScriptHeader(indicator.pineCode);
+  const effectiveSource =
+    options.inputOverrides && Object.keys(options.inputOverrides).length > 0
+      ? applyPineInputOverrides(indicator.pineCode, options.inputOverrides)
+      : indicator.pineCode;
+  const header = validatePineScriptHeader(effectiveSource);
   const declaredOverlay = header.valid ? header.overlay : (indicator.overlay ?? true);
 
   if (!candles || candles.length === 0) {
@@ -428,7 +446,13 @@ export async function executePineScriptIndicator(
   }
 
   const last = unique[unique.length - 1];
-  const cacheKey = `${indicator.id}|${hashString(indicator.pineCode)}|${options.symbol || ''}|${options.timeframe || ''}|${unique.length}|${last.timestamp}|${last.close}`;
+  const overridesKey = options.inputOverrides
+    ? Object.keys(options.inputOverrides)
+        .sort()
+        .map((k) => `${k}=${String(options.inputOverrides![k])}`)
+        .join('&')
+    : '';
+  const cacheKey = `${indicator.id}|${hashString(effectiveSource)}|${overridesKey}|${options.symbol || ''}|${options.timeframe || ''}|${unique.length}|${last.timestamp}|${last.close}`;
   const cached = EXECUTION_CACHE.get(cacheKey);
   if (cached) return cached;
 
@@ -468,7 +492,7 @@ export async function executePineScriptIndicator(
   });
 
   try {
-    const normalizedCode = preprocessPineScript(indicator.pineCode);
+    const normalizedCode = preprocessPineScript(effectiveSource, options.symbol || 'TICKER');
     const pts = new PineTS(ohlcv, options.symbol || 'TICKER', options.timeframe || '1d');
     const ctx = await pts.run(normalizedCode);
 

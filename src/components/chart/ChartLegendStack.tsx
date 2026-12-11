@@ -48,6 +48,9 @@ interface ChartLegendStackProps {
   onRemoveIndicator: (id: string) => void;
   onToggleInstZonesVisibility: () => void;
   onInspectIndicator?: (indicatorId: string) => void;
+  configurableIndicatorIds?: Set<string>;
+  modifiedIndicatorIds?: Set<string>;
+  onOpenIndicatorSettings?: (indicatorId: string) => void;
 
   // Sub-layer settings popovers for flagship overlays
   ofsToggles: OfsVisualToggles;
@@ -56,6 +59,7 @@ interface ChartLegendStackProps {
   onToggleQmxLayer: (key: keyof QmxVisualToggles) => void;
   superTrendToggles: SuperTrendVisualToggles;
   onToggleSuperTrendLayer: (key: keyof SuperTrendVisualToggles) => void;
+  reserveTopRightTable?: boolean;
 
   onMeasuredRect?: (rect: OverlayRect | null) => void;
 }
@@ -86,12 +90,16 @@ export const ChartLegendStack: React.FC<ChartLegendStackProps> = ({
   onRemoveIndicator,
   onToggleInstZonesVisibility,
   onInspectIndicator,
+  configurableIndicatorIds,
+  modifiedIndicatorIds,
+  onOpenIndicatorSettings,
   ofsToggles,
   onToggleOfsLayer,
   qmxToggles,
   onToggleQmxLayer,
   superTrendToggles,
   onToggleSuperTrendLayer,
+  reserveTopRightTable = false,
   onMeasuredRect,
 }) => {
   const stackRef = useRef<HTMLDivElement>(null);
@@ -165,7 +173,9 @@ export const ChartLegendStack: React.FC<ChartLegendStackProps> = ({
     <div
       ref={stackRef}
       data-testid="chart-legend-stack"
-      className="absolute top-2 left-2 z-20 pointer-events-none flex flex-col gap-1 max-w-[calc(100%-82px)] select-none"
+      className={`absolute top-2 left-2 z-20 pointer-events-none flex flex-col gap-1 select-none ${
+        reserveTopRightTable ? 'max-w-[calc(100%-244px)]' : 'max-w-[calc(100%-82px)]'
+      }`}
     >
       {/* ROW 0: Live OHLCV + MACD + RSI Readout (TradingView-style top-left overlay strip) */}
       <div className="pointer-events-auto inline-flex flex-wrap items-center gap-x-2 gap-y-0.5 px-2 py-1 rounded-md bg-zinc-950/78 backdrop-blur-sm border border-zinc-800/80 text-[11px] font-mono tabular-nums text-zinc-300 shadow-sm w-fit">
@@ -293,20 +303,41 @@ export const ChartLegendStack: React.FC<ChartLegendStackProps> = ({
                     </button>
                   )}
 
-                  {settingsKind && (
+                  {configurableIndicatorIds?.has(ind.id) && onOpenIndicatorSettings ? (
                     <button
                       type="button"
-                      onClick={() => setOpenSettingsId((prev) => (prev === ind.id ? null : ind.id))}
-                      className={`p-0.5 rounded transition ${
-                        isSettingsOpen
-                          ? 'bg-sky-500/20 text-sky-300'
+                      data-testid={`indicator-settings-btn-${ind.id}`}
+                      onClick={() => onOpenIndicatorSettings(ind.id)}
+                      className={`p-0.5 rounded transition relative ${
+                        modifiedIndicatorIds?.has(ind.id)
+                          ? 'bg-sky-500/20 text-sky-300 hover:bg-sky-500/30'
                           : 'text-zinc-400 hover:text-white hover:bg-zinc-800'
                       }`}
-                      aria-label={`Sub-layer settings for ${ind.name}`}
-                      title={`Toggle ${ind.name} sub-layers`}
+                      aria-label={`Settings for ${ind.name}`}
+                      title={`Settings for ${ind.name}`}
                     >
                       <Settings2 className="w-3 h-3" />
+                      {modifiedIndicatorIds?.has(ind.id) && (
+                        <span className="absolute -top-0.5 -right-0.5 w-1.5 h-1.5 rounded-full bg-sky-400" />
+                      )}
                     </button>
+                  ) : (
+                    settingsKind && (
+                      <button
+                        type="button"
+                        data-testid={`indicator-settings-btn-${ind.id}`}
+                        onClick={() => setOpenSettingsId((prev) => (prev === ind.id ? null : ind.id))}
+                        className={`p-0.5 rounded transition ${
+                          isSettingsOpen
+                            ? 'bg-sky-500/20 text-sky-300'
+                            : 'text-zinc-400 hover:text-white hover:bg-zinc-800'
+                        }`}
+                        aria-label={`Sub-layer settings for ${ind.name}`}
+                        title={`Toggle ${ind.name} sub-layers`}
+                      >
+                        <Settings2 className="w-3 h-3" />
+                      </button>
+                    )
                   )}
 
                   <button
